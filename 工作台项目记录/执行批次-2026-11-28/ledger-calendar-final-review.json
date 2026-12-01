@@ -1,0 +1,47 @@
+{
+  "criteria": [
+    {
+      "id": "c1",
+      "status": "pass",
+      "evidence": [
+        {
+          "source": "reviewer_inspection",
+          "detail": "Final converter and tests are confined to two declared files; no new dependency or external IO. Executor permission denial for undeclared_write preserved; controller did not retry the denied target."
+        }
+      ]
+    },
+    {
+      "id": "c2",
+      "status": "pass",
+      "evidence": [
+        {
+          "source": "reviewer_test",
+          "detail": "18 converter and HTTP checks pass after main takeover: UTC+8 boundaries, 1..366 days, 10000 calls, unknown/zero, imported/pending exclusion, model/profile/version/account/source group separation and unknown identity isolation. Browser actual input27/output228/requestunknown, seven historical imports excluded.",
+          "exit_code": 0
+        }
+      ]
+    },
+    {
+      "id": "c3",
+      "status": "pass",
+      "evidence": [
+        {
+          "source": "reviewer_test",
+          "detail": "Independent checks preserve each hourly observation, reject conflicts/duplicate call IDs, deduplicate identical source observations, exclude prompt bodies, preserve input and keep daily value null. No duration/request/quota inference.",
+          "exit_code": 0
+        }
+      ]
+    },
+    {
+      "id": "c4",
+      "status": "pass",
+      "evidence": [
+        {
+          "source": "reviewer_test",
+          "detail": "18 calendar checks passed; other12 direct audit/ledger/recovery tests passed. JS syntax passes. Live bound-project browser confirms month reload, output228 vs input27, unknown requests and no snapshot287 contamination.",
+          "exit_code": 0
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "identity": {
+    "account": "local-ollama",
+    "model": "ds7b-fast:latest",
+    "executor": "ollama-native",
+    "preset": "classification-4096-512-t0",
+    "version": "2a56cfec26b1d70951a619fd2dc9c6b4d287af3ef9613a4df261cf74eef19346"
+  },
+  "decision": "eligible",
+  "reason": "matching_independent_evidence",
+  "resource": {
+    "account": "local-ollama",
+    "model": "ds7b-fast:latest",
+    "state": "warning",
+    "reason": "quota_unknown",
+    "quota": "unknown",
+    "context": "estimated",
+    "dispatch": true,
+    "handoff": false
+  },
+  "cost": "unknown",
+  "evidence": [
+    "local7b-calibration-2026-11-29.json"
+  ],
+  "automatic_dispatch": false
+}

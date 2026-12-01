@@ -1,0 +1,49 @@
+======================================================================
+FAIL: test_cancelled_pause_cannot_be_handed_off (test_checkpoints_independent.CheckpointReview.test_cancelled_pause_cannot_be_handed_off)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\Users\LENOVO\Documents\ChatGPT\������̨\Э������\test_checkpoints_independent.py", line 29, in test_cancelled_pause_cannot_be_handed_off
+    with self.assertRaises(CheckpointError):
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: CheckpointError not raised
+
+======================================================================
+FAIL: test_changed_recorded_artifact_cannot_skip_verification (test_checkpoints_independent.CheckpointReview.test_changed_recorded_artifact_cannot_skip_verification)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\Users\LENOVO\Documents\ChatGPT\������̨\Э������\test_checkpoints_independent.py", line 24, in test_changed_recorded_artifact_cannot_skip_verification
+    with self.assertRaises(CheckpointError):
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: CheckpointError not raised
+
+======================================================================
+FAIL: test_identity_is_required_for_handoff (test_checkpoints_independent.CheckpointReview.test_identity_is_required_for_handoff)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\Users\LENOVO\Documents\ChatGPT\������̨\Э������\test_checkpoints_independent.py", line 33, in test_identity_is_required_for_handoff
+    with self.assertRaises((CheckpointError, TypeError)):
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: (<class 'checkpoints.CheckpointError'>, <class 'TypeError'>) not raised
+
+======================================================================
+FAIL: test_record_directory_case_alias_rejected (test_checkpoints_independent.CheckpointReview.test_record_directory_case_alias_rejected)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\Users\LENOVO\Documents\ChatGPT\������̨\Э������\test_checkpoints_independent.py", line 42, in test_record_directory_case_alias_rejected
+    with self.assertRaises(CheckpointError):
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: CheckpointError not raised
+
+======================================================================
+FAIL: test_task_id_cannot_read_outside_store (test_checkpoints_independent.CheckpointReview.test_task_id_cannot_read_outside_store)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\Users\LENOVO\Documents\ChatGPT\������̨\Э������\test_checkpoints_independent.py", line 38, in test_task_id_cannot_read_outside_store
+    with self.assertRaises(CheckpointError):
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: CheckpointError not raised
+
+----------------------------------------------------------------------
+Ran 5 tests in 0.152s
+
+FAILED (failures=5)

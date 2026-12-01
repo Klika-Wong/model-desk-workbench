@@ -1,0 +1,175 @@
+{
+  "schema": 1,
+  "date": "2026-11-28",
+  "timezone": "Asia/Singapore",
+  "project": "C:\\Users\\LENOVO\\Documents\\ChatGPT\\个人中台",
+  "workbuddy": {
+    "version": "5.11.3",
+    "transport_ready": true,
+    "catalog": {
+      "models": [
+        {
+          "model_id": "glm-5v-turbo",
+          "name": "GLM-5v-Turbo"
+        },
+        {
+          "model_id": "glm-5.1",
+          "name": "GLM-5.1"
+        },
+        {
+          "model_id": "glm-5.0-turbo",
+          "name": "GLM-5.0-Turbo"
+        },
+        {
+          "model_id": "glm-5.0",
+          "name": "GLM-5.0"
+        },
+        {
+          "model_id": "glm-4.7",
+          "name": "GLM-4.7"
+        },
+        {
+          "model_id": "kimi-k2.5",
+          "name": "Kimi-K2.5"
+        },
+        {
+          "model_id": "minimax-m2.7",
+          "name": "MiniMax-M2.7"
+        },
+        {
+          "model_id": "deepseek-v3-2-volc",
+          "name": "DeepSeek-V3.2"
+        },
+        {
+          "model_id": "hy3",
+          "name": "Hy3"
+        },
+        {
+          "model_id": "kimi-k2.6",
+          "name": "Kimi-K2.6"
+        },
+        {
+          "model_id": "deepseek-v4-flash",
+          "name": "Deepseek-V4-Flash"
+        },
+        {
+          "model_id": "deepseek-v4.1-flash",
+          "name": "deepseek-v4.1-flash"
+        }
+      ],
+      "updated_at": "2026-11-27T21:24:32.659199+00:00"
+    },
+    "quota_remaining": null,
+    "quota_source": "not_returned",
+    "hy4_flash_present": false,
+    "real_tasks": [
+      "20261128-052609-5535da",
+      "20261128-052842-b2dffb"
+    ],
+    "acceptance": "Codex final-accept after 1 failed corrective round; 59 tests, 5 physical symlink skips. Native remaining quota unknown."
+  },
+  "antigravity": {
+    "source": "native model selector and View Usage observed 2026-11-28 approx 05:31 Asia/Singapore",
+    "plan_label": "Antigravity Starter Quota",
+    "current_model": "Claude Opus 4.6 (Thinking)",
+    "claude_gpt_week_remaining_percent": 92,
+    "claude_gpt_5h_remaining_percent": 92,
+    "gemini_week_remaining_percent": 100,
+    "gemini_candidates": [
+      {
+        "name": "Gemini 4 Hydrogen",
+        "selectable": true,
+        "thinking_observed": "Medium"
+      },
+      {
+        "name": "Gemini 4 Carbon",
+        "selectable": false,
+        "reason": "plan_not_included"
+      },
+      {
+        "name": "Gemini 4 Argon",
+        "selectable": false,
+        "reason": "plan_not_included"
+      },
+      {
+        "name": "Gemini 4 Neon",
+        "selectable": false,
+        "reason": "plan_not_included"
+      }
+    ],
+    "official_reference": "https://antigravity.google/docs/models",
+    "quota_note": "UI percent snapshot, not token count or future guarantee",
+    "later_observation": {
+      "checked_local": "2026-11-28 17:22 Asia/Singapore",
+      "current_model": "Gemini 4 Hydrogen Medium",
+      "claude_error": "Third-party quota reached",
+      "source": "native conversation history",
+      "note": "User explicitly confirmed manually switching to Gemini and continuing; not automatic workbench or Codex failover.",
+      "switch_actor": "user"
+    }
+  },
+  "opencode": {
+    "model": "opencode-go/deepseek-v4.1-flash",
+    "real_call": "success",
+    "session": "ses_de1158296ffeB4DgormMnHcxoG",
+    "usage_reported": {
+      "input": 5069,
+      "output": 52,
+      "reasoning": 85,
+      "cache_read": 1920
+    },
+    "remaining_quota": null,
+    "assessment": "Correctly distinguishes network reset from exhaustion; HTTP 429 alone still requires rate-limit vs quota distinction",
+    "resource_review": {
+      "session": "ses_de112b778ffe6KZeB1TPm7HMye",
+      "completed": true,
+      "transport_reset_seen": true,
+      "findings": [
+        "unknown limits reported within_known_limits",
+        "unknown context skips capacity check",
+        "thinking string substring match"
+      ],
+      "reported_usage_final_step": {
+        "input": 42,
+        "output": 728,
+        "reasoning": 31628,
+        "cache_read": 7808
+      },
+      "note": "Final step only, not a complete retry-inclusive usage total."
+    }
+  },
+  "local_ds": {
+    "model": "deepseek-r1:7b",
+    "installed": true,
+    "first_probe": {
+      "done_reason": "length",
+      "response_empty": true,
+      "prompt_eval_count": 42,
+      "eval_count": 256,
+      "seconds": 51.39
+    },
+    "assessment": "Connectivity and constrained echo passed; original classification had no final answer. Not a code-review or reasoning capability pass. Native DSH execution readiness unverified.",
+    "corrective_probe": {
+      "prompt": "Output only NETWORK_ERROR.",
+      "response": "NETWORK_ERROR",
+      "done_reason": "stop",
+      "prompt_eval_count": 8,
+      "eval_count": 323,
+      "seconds": 10.08
+    }
+  },
+  "codex": {
+    "role": "lead and independent acceptance",
+    "source": "Codex get_usage_limits live tool",
+    "plan": "plus",
+    "primary_used_percent": 8,
+    "secondary_used_percent": 95,
+    "primary_window_minutes": 300,
+    "secondary_window_minutes": 10080,
+    "primary_resets_at_epoch": 1795875711,
+    "secondary_resets_at_epoch": 1796218353,
+    "ordinary_usage_allowed": true,
+    "note": "Account shared limits, not this task alone. No reset credit used.",
+    "checked_local": "2026-11-28 17:22 Asia/Singapore"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "date": "2026-11-29",
+  "preflight_ready": false,
+  "delivery_verified": false,
+  "listener_started": false,
+  "error_type": "NotificationError",
+  "reason": "当前宿主未提供通知入口，未启用后台通知"
+}

@@ -1,0 +1,11 @@
+/.runtime/
+/.workbench/
+/.workbench-connector/
+/.workbench-memory/
+/.workbench-pool-demo/
+/.workbench-review/
+/.model-desk/
+__pycache__/
+*.pyc
+/工作台新界面/calendar.json
+/工作台项目记录/交接包/*.zip

@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "date": "2026-11-29",
+  "task_id": "20261129-022910-a9845c",
+  "source": "workflow_assist packet --json",
+  "packet_project_matches": true,
+  "execution_status": "completed",
+  "usage_related_fields": [
+    {
+      "field": "execution.model_calls",
+      "value": null
+    }
+  ],
+  "conclusion": "Public packet has no verified native token counters; keep unknown, no account/transcript inspection",
+  "models_called": false
+}

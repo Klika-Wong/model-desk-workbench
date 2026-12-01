@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "zip_name": "恢复包-2026-11-29-86ac7fb.zip",
+  "zip_bytes": 254008,
+  "ok": true,
+  "files": 83,
+  "source_git_head": "86ac7fb5bdaf385053b67d5e638e640c89f70bd9",
+  "sha256": "0b1a20539047361ef1d5b168dbb95b2da4924c01886c396add035faca44ac842",
+  "source_files": 81,
+  "metadata_snapshots": 2,
+  "call_records": 9,
+  "task_counts": {
+    "accepted": 1
+  },
+  "runtime_counts_preserved": true,
+  "quota_source": "user_report",
+  "quota_accounts_unspecified": true,
+  "scope": "working file snapshot and metadata exports; no runtime DB or Git history; no automatic restore",
+  "new_cloud_worker_dispatches": 0,
+  "new_local_generations": 0,
+  "coordinator_usage": "not available; never assume zero"
+}

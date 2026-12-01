@@ -1,0 +1,21 @@
+{
+  "model": "ds7b-fast:latest",
+  "task_kind": "error_classification",
+  "expected": "NETWORK_ERROR",
+  "actual": "NETWORK_ERROR",
+  "accepted": true,
+  "elapsed_ms": 11313,
+  "input_tokens": 27,
+  "output_tokens": 224,
+  "done_reason": "stop",
+  "scope": "One tiny fixed-input classification; no code capability or tool use proven.",
+  "identity": {
+    "account": "local-ollama",
+    "model": "ds7b-fast:latest",
+    "executor": "ollama-native",
+    "preset": "classification-4096-512-t0",
+    "version": "2a56cfec26b1d70951a619fd2dc9c6b4d287af3ef9613a4df261cf74eef19346"
+  },
+  "independent_verification": "Exact final answer independently equals NETWORK_ERROR; fixed input has no files/tools.",
+  "actual_output_tokens": 224
+}

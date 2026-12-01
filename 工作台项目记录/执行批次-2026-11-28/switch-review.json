@@ -1,0 +1,45 @@
+{
+  "criteria": [
+    {
+      "id": "c1",
+      "status": "pass",
+      "evidence": [
+        {
+          "source": "reviewer_inspection",
+          "detail": "Worker changed only the two assigned files; Codex import correction explicitly recorded."
+        }
+      ]
+    },
+    {
+      "id": "c2",
+      "status": "pass",
+      "evidence": [
+        {
+          "source": "reviewer_inspection",
+          "detail": "Inspected pure read-only contract; automatic=False, completes_switch=False; no execution or account APIs."
+        }
+      ]
+    },
+    {
+      "id": "c3",
+      "status": "pass",
+      "evidence": [
+        {
+          "source": "reviewer_inspection",
+          "detail": "Single bounded buffer supplies JSON and SHA256; goal/stage/task/revision and protected paths validated. Physical link coverage has explicit skips."
+        }
+      ]
+    },
+    {
+      "id": "c4",
+      "status": "pass",
+      "evidence": [
+        {
+          "source": "reviewer_test",
+          "detail": "Independent core suite: 176 tests OK, 8 skipped; report heatmap-and-core-tests.txt. Corrective import failure required Codex takeover.",
+          "exit_code": 0
+        }
+      ]
+    }
+  ]
+}

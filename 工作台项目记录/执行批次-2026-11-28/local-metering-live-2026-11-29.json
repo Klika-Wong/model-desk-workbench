@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "call_id": "429f4261d42a43e3b3fd2e1c0e1a4d54",
+  "model": "ds7b-fast:latest",
+  "version": "2a56cfec26b1d70951a619fd2dc9c6b4d287af3ef9613a4df261cf74eef19346",
+  "expected_response_match": true,
+  "response_sha256": "4dd1431080cdc65a020424422b512be259622b668ce2fb3fe66bfdbd9529b49e",
+  "duration_ms": 5109,
+  "observations": [
+    {
+      "id": "429f4261d42a43e3b3fd2e1c0e1a4d54:input_tokens",
+      "metric": "input_tokens",
+      "quality": "actual",
+      "source": "ollama-generate-v1",
+      "value": 27
+    },
+    {
+      "id": "429f4261d42a43e3b3fd2e1c0e1a4d54:output_tokens",
+      "metric": "output_tokens",
+      "quality": "actual",
+      "source": "ollama-generate-v1",
+      "value": 228
+    },
+    {
+      "id": "429f4261d42a43e3b3fd2e1c0e1a4d54:requests",
+      "metric": "requests",
+      "quality": "unknown",
+      "source": "ollama-generate-v1",
+      "value": null
+    }
+  ],
+  "review": "accepted",
+  "note": "One live no-tool fixed-input metering probe. No A/B ranking or general code capability inferred."
+}

@@ -1,0 +1,5 @@
+给个人中台用量页接入只读调用台账。仅修改 工作台新界面/index.html、app.js、styles.css，保持日历/任务/交接，沿用现有视觉，不新增依赖、不改后端、不访问.model-desk、不嵌套委派。依据frontend-design现有项目风格保持简洁，不搞大规模重做。
+在用量日历下方增加“调用记录”区域，刷新按钮，加载/无记录/未连接/失败状态。GET /api/workbench/calls?limit=50&offset=0 返回 {schema:1,project,granularity:'client_invocation',coverage:'instrumented entries only',total,limit,offset,calls:[{id,recorded_at,metadata:{task_id,phase,attempt,agent,model,usage_profile,version?,record_origin?},result:null|{outcome,duration_ms,cost:null,provider_request_count:null,observations:[{id,metric,value,quality,source}]},review:null|{verdict,evidence_digest}}]}。
+列表可点击看详情，至少显示模型/执行入口、阶段/尝试、执行状态、独立验收、耗时。详情显示task_id/call_id/版本/usage_profile、input/output/reasoning/cache_read/cache_write分项、来源和历史导入标记。result=null表示未终结，review=null未验收；null/缺失显示未知，真实0保留0。每项计数多个观测就逐项显示，不求总Token，不把完成当质量通过，不按原生计数排模型。只读，没有自动调用/验收按钮。
+总数大于当前页明确显示“展示最近50条中的...，项目共N条”等准确分页范围，提供上一页/下一页按钮，offset按50。API project须与页面已知项目一致，不匹配拒绝显示，错误时清除旧记录，避免串项目。DOM用textContent生成内容，不引入window调试状态。320px无横向溢出，列表按钮键盘可选。此接口尚未上线时应正常显示未连接，不破坏日历。
+验收c1仅三份UI文件；c2请求/分页/项目校验与错误状态；c3未知/零/多观测不相加/执行验收分离；c4可访问和窄屏布局、node --check app.js通过。主脑会另做真实浏览验收，报告实际检查。

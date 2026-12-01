@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "personal-workbench": {
+      "command": "C:\\Users\\LENOVO\\Documents\\ChatGPT\\个人中台\\.runtime\\venv\\Scripts\\python.exe",
+      "args": [
+        "C:\\Users\\LENOVO\\Documents\\ChatGPT\\个人中台\\协作核心\\project_connector.py",
+        "--project",
+        "C:\\Users\\LENOVO\\Documents\\ChatGPT\\个人中台",
+        "serve"
+      ]
+    }
+  }
+}

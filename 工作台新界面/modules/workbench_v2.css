@@ -1,0 +1,662 @@
+/* 工作台 v2 模块样式：模型看板 + 记忆与共享池
+   沿用 styles.css 的 CSS 变量，实现双栏网格、卡片、档次分段按钮、分级文件夹树与状态徽标。 */
+
+/* 通用容器与卡片 */
+.wb2-module {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.wb2-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+  min-width: 0;
+}
+
+.wb2-card {
+  background: var(--surface-bg);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 14px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.wb2-card-full {
+  grid-column: 1 / -1;
+}
+
+.wb2-card-title {
+  margin: 0 0 10px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.wb2-card-sub {
+  margin: 0 0 10px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+
+/* 等待路由就绪 / 错误状态 */
+.wb2-state {
+  margin-top: 8px;
+  padding: 12px;
+  border: 1px dashed var(--border-color);
+  border-radius: 6px;
+  background: #fbfcfd;
+  color: var(--text-secondary);
+  font-size: 13px;
+  word-break: break-word;
+}
+
+.wb2-state.is-error {
+  border-style: solid;
+  border-color: #fecdca;
+  background: #fef3f2;
+  color: #b42318;
+}
+
+/* 键值信息列表 */
+.wb2-kv {
+  display: grid;
+  grid-template-columns: minmax(110px, 150px) minmax(0, 1fr);
+  gap: 4px 10px;
+  margin: 0;
+  font-size: 12.5px;
+}
+
+.wb2-kv dt {
+  color: var(--text-secondary);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.wb2-kv dd {
+  margin: 0;
+  color: var(--text-primary);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.wb2-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  word-break: break-all;
+}
+
+/* 表单控件 */
+.wb2-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 10px;
+  min-width: 0;
+}
+
+.wb2-field-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.wb2-select,
+.wb2-input {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  font-family: inherit;
+  font-size: 13px;
+  background: var(--surface-bg);
+  color: var(--text-primary);
+}
+
+.wb2-select:focus-visible,
+.wb2-input:focus-visible {
+  outline: 2px solid var(--accent-blue);
+  outline-offset: 1px;
+}
+
+.wb2-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* 档次分段按钮 */
+.wb2-segmented {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.wb2-seg-btn {
+  min-height: 30px;
+  padding: 2px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  background: var(--surface-bg);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.wb2-seg-btn:hover {
+  border-color: #b6c2d6;
+}
+
+.wb2-seg-btn.is-active {
+  border-color: var(--accent-blue);
+  background: #eef4ff;
+  color: var(--accent-blue);
+  font-weight: 600;
+}
+
+/* 切换结果 / 步骤列表 */
+.wb2-steps {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.wb2-steps li {
+  word-break: break-word;
+}
+
+.wb2-checkpoint {
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  word-break: break-all;
+}
+
+.wb2-result {
+  margin-top: 10px;
+  padding: 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  word-break: break-word;
+  white-space: pre-wrap;
+  border: 1px solid var(--border-color);
+  background: var(--workspace-bg);
+}
+
+.wb2-result.is-rejected {
+  border-color: #fecdca;
+  background: #fef3f2;
+  color: #b42318;
+}
+
+.wb2-result.is-ok {
+  border-color: #b7e0c4;
+  background: #f2fbf5;
+  color: #157347;
+}
+
+/* 租约列表 */
+.wb2-lease-list {
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.wb2-lease-item {
+  padding: 10px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--surface-bg);
+  min-width: 0;
+}
+
+.wb2-lease-item.is-conflict {
+  border-color: #f59e0b;
+  background: #fffbeb;
+}
+
+.wb2-lease-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wb2-lease-title {
+  font-weight: 600;
+  word-break: break-word;
+}
+
+.wb2-lease-meta {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+
+.wb2-verdict-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+/* 看板（进度 / Token / 额度） */
+.wb2-board-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border-color);
+  font-size: 13px;
+  min-width: 0;
+}
+
+.wb2-board-row:last-child {
+  border-bottom: 0;
+}
+
+.wb2-board-label {
+  color: var(--text-secondary);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.wb2-board-value {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.wb2-board-value.is-unknown {
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+.wb2-observed {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 记忆与共享池双栏 */
+.wb2-memory-layout {
+  display: grid;
+  grid-template-columns: minmax(240px, 340px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+  min-width: 0;
+}
+
+/* 分级文件夹树 */
+.wb2-tree {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 520px;
+  overflow-y: auto;
+  min-width: 0;
+}
+
+.wb2-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.wb2-tree-toggle {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  text-align: center;
+  line-height: 20px;
+}
+
+.wb2-tree-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+  padding: 4px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 13px;
+  word-break: break-word;
+}
+
+.wb2-tree-label:hover {
+  background: #f2f4f8;
+}
+
+.wb2-tree-label input[type="checkbox"] {
+  flex-shrink: 0;
+  margin: 0;
+}
+
+.wb2-tree-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.wb2-tree-name.is-folder {
+  font-weight: 600;
+}
+
+.wb2-tree-children {
+  margin-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.wb2-tree-children[hidden] {
+  display: none;
+}
+
+.wb2-pool-note {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+
+/* 记忆流 */
+.wb2-memory-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 10px;
+  min-width: 0;
+}
+
+.wb2-memory-settings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
+  padding: 8px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--workspace-bg);
+  font-size: 12.5px;
+  margin-bottom: 10px;
+  min-width: 0;
+}
+
+.wb2-memory-settings-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.wb2-stage-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 10px;
+  min-width: 0;
+}
+
+.wb2-stage-btn {
+  min-height: 28px;
+  padding: 2px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  background: var(--surface-bg);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.wb2-stage-btn.is-active {
+  border-color: var(--accent-blue);
+  background: #eef4ff;
+  color: var(--accent-blue);
+  font-weight: 600;
+}
+
+.wb2-memory-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.wb2-memory-item {
+  padding: 10px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--surface-bg);
+  min-width: 0;
+}
+
+.wb2-memory-item.is-discarded {
+  background: #fbfcfd;
+  border-style: dashed;
+}
+
+.wb2-memory-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.wb2-memory-kind {
+  font-weight: 600;
+  word-break: break-word;
+}
+
+.wb2-memory-body {
+  margin-top: 4px;
+  font-size: 13px;
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+
+.wb2-memory-meta {
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+
+.wb2-memory-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  min-width: 0;
+}
+
+.wb2-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 20px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  border: 1px solid var(--border-color);
+  background: #f3f4f6;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.wb2-badge.is-active {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  color: #1e40af;
+}
+
+.wb2-badge.is-candidate {
+  background: #f5f3ff;
+  border-color: #ddd6fe;
+  color: #5b21b6;
+}
+
+.wb2-badge.is-needs_review {
+  background: #fffbeb;
+  border-color: #fde68a;
+  color: #92400e;
+}
+
+.wb2-badge.is-discarded {
+  background: #f3f4f6;
+  border-color: #d1d5db;
+  color: #4b5563;
+}
+
+/* 新增提议表单 */
+.wb2-propose-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--workspace-bg);
+  min-width: 0;
+}
+
+.wb2-msg {
+  margin: 0 0 10px;
+  font-size: 12.5px;
+  word-break: break-word;
+  color: var(--text-secondary);
+}
+
+.wb2-msg.is-error {
+  color: #b42318;
+}
+
+.wb2-msg.is-ok {
+  color: #157347;
+}
+
+/* 响应式：960px 单列 */
+@media (max-width: 960px) {
+  .wb2-grid,
+  .wb2-memory-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .wb2-card-full {
+    grid-column: auto;
+  }
+}
+
+/* 响应式：420px 窄屏零横向溢出 */
+@media (max-width: 420px) {
+  .wb2-card {
+    padding: 10px 8px;
+  }
+
+  .wb2-kv {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+
+  .wb2-kv dd {
+    margin-bottom: 4px;
+  }
+
+  .wb2-actions .btn {
+    flex: 1 1 auto;
+  }
+
+  .wb2-select,
+  .wb2-input {
+    font-size: 12px;
+  }
+
+  .wb2-verdict-actions .btn,
+  .wb2-memory-actions .btn {
+    flex: 1 1 auto;
+  }
+
+  .wb2-tree-children {
+    margin-left: 14px;
+  }
+
+  .wb2-memory-item,
+  .wb2-lease-item {
+    padding: 8px;
+  }
+
+  .wb2-memory-settings {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .wb2-memory-settings-item {
+    flex-wrap: wrap;
+  }
+
+  .wb2-stage-filter,
+  .wb2-segmented {
+    gap: 3px;
+  }
+}
+
+/* 全局溢出兜底 */
+.wb2-module,
+.wb2-grid,
+.wb2-card,
+.wb2-memory-layout,
+.wb2-tree,
+.wb2-memory-list,
+.wb2-lease-list,
+.wb2-kv,
+.wb2-field,
+.wb2-result,
+.wb2-memory-item,
+.wb2-lease-item,
+.wb2-memory-toolbar {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

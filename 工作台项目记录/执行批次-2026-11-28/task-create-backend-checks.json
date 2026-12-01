@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "date": "2026-11-29",
+  "checks": [
+    {
+      "scope": "task creation / persistent request deduplication / HTTP validation",
+      "tests": 6,
+      "exit_code": 0
+    },
+    {
+      "scope": "existing connector and official MCP roundtrip",
+      "tests": 18,
+      "exit_code": 0,
+      "RUN_MCP_STDIO": "1"
+    },
+    {
+      "scope": "recovery and handoff / HTTP origin boundaries",
+      "tests": 6,
+      "exit_code": 0
+    }
+  ],
+  "models_called_by_tests": false,
+  "note": "Independent controller checks; UI and worker acceptance pending."
+}

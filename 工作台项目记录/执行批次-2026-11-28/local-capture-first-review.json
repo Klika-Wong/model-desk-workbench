@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "task_id": "20261129-021007-4869de",
+  "independent_tests": 19,
+  "failures": 3,
+  "errors": 2,
+  "verdict": "rejected",
+  "reason": "CLI mock isolation, exception fixture, wrong assertions; exact response/config metadata gaps recorded for correction"
+}

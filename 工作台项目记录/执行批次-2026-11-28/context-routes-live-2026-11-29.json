@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "project": "C:\\Users\\LENOVO\\Documents\\ChatGPT\\个人中台",
+  "routes": 1,
+  "sources": 2,
+  "unavailable": 0,
+  "source": "协作核心/call_ledger.py",
+  "bytes": 9249,
+  "sha256": "d8170a68ade2832109b9319ee632773821ee82a537708a3edc77fd77f3911304",
+  "body_not_persisted": true,
+  "models_called": false
+}

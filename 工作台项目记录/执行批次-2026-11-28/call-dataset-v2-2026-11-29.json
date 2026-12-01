@@ -1,0 +1,297 @@
+{
+  "schema": 1,
+  "project": "C:\\Users\\LENOVO\\Documents\\ChatGPT\\个人中台",
+  "granularity": "client_invocation",
+  "coverage": "instrumented entries only; no full-host coverage claim",
+  "calls": [
+    {
+      "id": "429f4261d42a43e3b3fd2e1c0e1a4d54",
+      "metadata": {
+        "agent": "ollama-native",
+        "arm": null,
+        "attempt": 1,
+        "configuration_digest": "e4a7f71b050bc193dd3191208b808742880e64be549f877fd15959b2742f6470",
+        "difficulty": "fixed-low-risk-case-v1",
+        "environment_digest": "8730ccdf036601ad7a442648b3b43203ee0c5435b00eb42da986bc5079bae1e7",
+        "executor": "ollama-native",
+        "experiment_id": null,
+        "model": "ds7b-fast:latest",
+        "phase": "calibration",
+        "prompt_digest": "10fdfb227dba4176da53b3a75edb8434e7a1bd5112d3a773ddc0bba47d48fc9d",
+        "rubric_digest": "ce813b3b392dc3fa284b9fe143b713e6c9cbe48acd3705bbdc9071d5de897d3d",
+        "task_digest": "b2aa1db6e8f8660eb58d99e179d951a2fd5eb0af1e6a9fa4716d39be020dd3e4",
+        "task_id": "error-classification-metering-v1",
+        "task_kind": "error_classification",
+        "usage_profile": "ollama-generate-v1",
+        "version": "2a56cfec26b1d70951a619fd2dc9c6b4d287af3ef9613a4df261cf74eef19346"
+      },
+      "recorded_at": "2026-11-28T18:15:45.380949+00:00",
+      "result": {
+        "cost": null,
+        "duration_ms": 5109,
+        "observations": [
+          {
+            "id": "429f4261d42a43e3b3fd2e1c0e1a4d54:input_tokens",
+            "metric": "input_tokens",
+            "quality": "actual",
+            "source": "ollama-generate-v1",
+            "value": 27
+          },
+          {
+            "id": "429f4261d42a43e3b3fd2e1c0e1a4d54:output_tokens",
+            "metric": "output_tokens",
+            "quality": "actual",
+            "source": "ollama-generate-v1",
+            "value": 228
+          },
+          {
+            "id": "429f4261d42a43e3b3fd2e1c0e1a4d54:requests",
+            "metric": "requests",
+            "quality": "unknown",
+            "source": "ollama-generate-v1",
+            "value": null
+          }
+        ],
+        "outcome": "completed",
+        "provider_request_count": null
+      },
+      "review": {
+        "evidence_digest": "514968fc809e3e786db7a4db85659858d8efcd62ce1b2bf602a9cc772ad6d2e7",
+        "verdict": "accepted"
+      }
+    },
+    {
+      "id": "historical-local7b-20261129",
+      "metadata": {
+        "agent": "ollama",
+        "attempt": 1,
+        "executor": "ollama-native",
+        "model": "ds7b-fast:latest",
+        "phase": "calibration",
+        "record_origin": "historical_import",
+        "task_id": "local7b-error-classification-20261129",
+        "task_kind": "error_classification",
+        "thinking": null,
+        "usage_profile": "ollama-generate-v1",
+        "version": "2a56cfec26b1d70951a619fd2dc9c6b4d287af3ef9613a4df261cf74eef19346"
+      },
+      "recorded_at": "2026-11-28T17:16:59.494610+00:00",
+      "result": {
+        "cost": null,
+        "duration_ms": 11313,
+        "observations": [
+          {
+            "id": "reported-input_tokens",
+            "metric": "input_tokens",
+            "quality": "actual",
+            "source": "ollama-generate",
+            "value": 27
+          },
+          {
+            "id": "reported-output_tokens",
+            "metric": "output_tokens",
+            "quality": "actual",
+            "source": "ollama-generate",
+            "value": 224
+          }
+        ],
+        "outcome": "completed",
+        "provider_request_count": null
+      },
+      "review": {
+        "evidence_digest": "bc54bd3ccef7159a16bdb6d1003692d9a55e70e8a74709745eb4e753f6f592db",
+        "verdict": "accepted"
+      }
+    },
+    {
+      "id": "historical-opencode-policy-20261129",
+      "metadata": {
+        "agent": "opencode",
+        "attempt": 1,
+        "model": "opencode-go/deepseek-v4.1-flash",
+        "phase": "review",
+        "record_origin": "historical_import",
+        "task_id": "candidate-policy-review-20261129",
+        "task_kind": "code_review",
+        "thinking": null,
+        "usage_profile": "opencode-step-finish-v1"
+      },
+      "recorded_at": "2026-11-28T17:16:59.510210+00:00",
+      "result": {
+        "cost": null,
+        "duration_ms": null,
+        "observations": [
+          {
+            "id": "0:cache_read_tokens",
+            "metric": "cache_read_tokens",
+            "quality": "actual",
+            "source": "opencode-step-finish",
+            "value": 2688
+          },
+          {
+            "id": "0:cache_write_tokens",
+            "metric": "cache_write_tokens",
+            "quality": "actual",
+            "source": "opencode-step-finish",
+            "value": 0
+          },
+          {
+            "id": "0:input_tokens",
+            "metric": "input_tokens",
+            "quality": "actual",
+            "source": "opencode-step-finish",
+            "value": 5109
+          },
+          {
+            "id": "0:output_tokens",
+            "metric": "output_tokens",
+            "quality": "actual",
+            "source": "opencode-step-finish",
+            "value": 117
+          },
+          {
+            "id": "0:reasoning_tokens",
+            "metric": "reasoning_tokens",
+            "quality": "actual",
+            "source": "opencode-step-finish",
+            "value": 22830
+          }
+        ],
+        "outcome": "completed",
+        "provider_request_count": null
+      },
+      "review": {
+        "evidence_digest": "980dc6e3533ceae9d07ed184ac1b56ae0a44ccf935d3b34238b1ae38b607f05f",
+        "verdict": "accepted"
+      }
+    },
+    {
+      "id": "workbuddy-task:20261129-021007-4869de",
+      "metadata": {
+        "agent": "workbuddy",
+        "attempt": 1,
+        "executor": "workbuddy",
+        "model": "deepseek-v4.1-flash",
+        "phase": "implement",
+        "record_origin": "controller_task_import",
+        "task_id": "20261129-021007-4869de",
+        "task_kind": "local_adapter_implementation",
+        "thinking": null,
+        "usage_profile": "workbuddy-native-unknown-v1",
+        "version": null
+      },
+      "recorded_at": "2026-11-28T18:13:28.342105+00:00",
+      "result": {
+        "cost": null,
+        "duration_ms": null,
+        "observations": [
+          {
+            "id": "workbuddy-task:20261129-021007-4869de:cache_read_tokens",
+            "metric": "cache_read_tokens",
+            "quality": "unknown",
+            "source": "workbuddy-native-unreported",
+            "value": null
+          },
+          {
+            "id": "workbuddy-task:20261129-021007-4869de:cache_write_tokens",
+            "metric": "cache_write_tokens",
+            "quality": "unknown",
+            "source": "workbuddy-native-unreported",
+            "value": null
+          },
+          {
+            "id": "workbuddy-task:20261129-021007-4869de:input_tokens",
+            "metric": "input_tokens",
+            "quality": "unknown",
+            "source": "workbuddy-native-unreported",
+            "value": null
+          },
+          {
+            "id": "workbuddy-task:20261129-021007-4869de:output_tokens",
+            "metric": "output_tokens",
+            "quality": "unknown",
+            "source": "workbuddy-native-unreported",
+            "value": null
+          },
+          {
+            "id": "workbuddy-task:20261129-021007-4869de:reasoning_tokens",
+            "metric": "reasoning_tokens",
+            "quality": "unknown",
+            "source": "workbuddy-native-unreported",
+            "value": null
+          }
+        ],
+        "outcome": "completed",
+        "provider_request_count": null
+      },
+      "review": {
+        "evidence_digest": "dd59375be58faf6a0b2c69dcee4941440497c04bb573ce757b021f53d9ba4038",
+        "verdict": "rejected"
+      }
+    },
+    {
+      "id": "workbuddy-task:20261129-021255-2ac99d",
+      "metadata": {
+        "agent": "workbuddy",
+        "attempt": 2,
+        "executor": "workbuddy",
+        "model": "deepseek-v4.1-flash",
+        "phase": "repair",
+        "record_origin": "controller_task_import",
+        "task_id": "20261129-021007-4869de",
+        "task_kind": "local_adapter_implementation",
+        "thinking": null,
+        "usage_profile": "workbuddy-native-unknown-v1",
+        "version": null
+      },
+      "recorded_at": "2026-11-28T18:13:28.365111+00:00",
+      "result": {
+        "cost": null,
+        "duration_ms": null,
+        "observations": [
+          {
+            "id": "workbuddy-task:20261129-021255-2ac99d:cache_read_tokens",
+            "metric": "cache_read_tokens",
+            "quality": "unknown",
+            "source": "workbuddy-native-unreported",
+            "value": null
+          },
+          {
+            "id": "workbuddy-task:20261129-021255-2ac99d:cache_write_tokens",
+            "metric": "cache_write_tokens",
+            "quality": "unknown",
+            "source": "workbuddy-native-unreported",
+            "value": null
+          },
+          {
+            "id": "workbuddy-task:20261129-021255-2ac99d:input_tokens",
+            "metric": "input_tokens",
+            "quality": "unknown",
+            "source": "workbuddy-native-unreported",
+            "value": null
+          },
+          {
+            "id": "workbuddy-task:20261129-021255-2ac99d:output_tokens",
+            "metric": "output_tokens",
+            "quality": "unknown",
+            "source": "workbuddy-native-unreported",
+            "value": null
+          },
+          {
+            "id": "workbuddy-task:20261129-021255-2ac99d:reasoning_tokens",
+            "metric": "reasoning_tokens",
+            "quality": "unknown",
+            "source": "workbuddy-native-unreported",
+            "value": null
+          }
+        ],
+        "outcome": "failed",
+        "provider_request_count": null
+      },
+      "review": {
+        "evidence_digest": "cd0bd8d40e96bfe07c2d035caa7030f059f6a7f3320706293a28807bcf3aaf54",
+        "verdict": "inconclusive"
+      }
+    }
+  ]
+}

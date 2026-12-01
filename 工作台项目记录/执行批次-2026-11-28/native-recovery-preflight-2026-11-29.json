@@ -1,0 +1,17 @@
+{
+  "project_matches": true,
+  "tool_names": [
+    "workbench_claim",
+    "workbench_context_plan",
+    "workbench_context_read",
+    "workbench_get",
+    "workbench_project_brief",
+    "workbench_status",
+    "workbench_submit"
+  ],
+  "tool_count": 7,
+  "status_call_ok": true,
+  "desktop_app_verified": false,
+  "model_called": false,
+  "task_dispatched": false
+}

@@ -1,0 +1,1 @@
+{"schema":1,"task_id":"20261129-035456-737390","executor_status":"completed","independent_tests":32,"failures":11,"errors":9,"verdict":"rejected","subsequent_stage_outcome":"controller takeover accepted after scoped fixes","note":"Preserve corrective model quality result separately from final stage acceptance; native usage unknown."}

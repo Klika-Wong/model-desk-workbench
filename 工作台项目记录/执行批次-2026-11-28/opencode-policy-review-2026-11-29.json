@@ -1,0 +1,27 @@
+{
+  "model": "opencode-go/deepseek-v4.1-flash",
+  "session": "ses_ddcedacc5ffefJ9TsHN4y9WqLD",
+  "exit_code": 0,
+  "review": "发现 1 个实际缺陷：额度侧只校验 `resource.model`，未校验 `executor/preset/version`。同一 model 下不同候选可共用同一 `ResourceSample` 及 `decide` 结果，形成“B 的证据 + A 的额度”跨身份组合；观察记录本身按四字段匹配，漏洞在资源侧。若额度本就按 model 共享，应在契约中明确；否则需补齐资源身份校验。其余 kind、risk、尺寸、independent/current 校验未发现串用。",
+  "usage": [
+    {
+      "input": 5109,
+      "output": 117,
+      "reasoning": 22830,
+      "cache": {
+        "read": 2688,
+        "write": 0
+      }
+    }
+  ],
+  "errors": [],
+  "accepted": false,
+  "note": "Executor review is a claim; controller must verify findings.",
+  "controller_review": {
+    "finding": "resource metadata not bound to exact candidate execution identity",
+    "verdict": "confirmed for context/config provenance; quotas themselves remain account/model scoped",
+    "fix": "explicit resource_identity binding required; missing/mismatched binding holds; account validation also added",
+    "independent_checks": "9 candidate tests pass; 7 existing resource tests passed in this batch",
+    "resubmitted": false
+  }
+}

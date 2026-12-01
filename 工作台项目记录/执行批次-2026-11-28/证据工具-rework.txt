@@ -1,0 +1,1 @@
+Correct only the independent review findings. Preserve strict traversal rejection. Keep implementation small and scoped. Do not touch resource_state.py or its tests.

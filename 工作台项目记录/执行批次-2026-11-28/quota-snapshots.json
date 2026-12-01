@@ -1,0 +1,24 @@
+[
+  {
+    "id": "codex-1813-primary",
+    "timestamp": "2026-11-28T18:13:00+08:00",
+    "provider": "codex",
+    "account_scope": "current-host-account",
+    "bucket": "codex",
+    "window_minutes": 300,
+    "resets_at": null,
+    "used_percent": 23,
+    "source": "codex-get_usage_limits-observed-in-current-chat"
+  },
+  {
+    "id": "codex-1813-week",
+    "timestamp": "2026-11-28T18:13:00+08:00",
+    "provider": "codex",
+    "account_scope": "current-host-account",
+    "bucket": "codex",
+    "window_minutes": 10080,
+    "resets_at": null,
+    "used_percent": 4,
+    "source": "codex-get_usage_limits-observed-in-current-chat"
+  }
+]

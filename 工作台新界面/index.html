@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>个人中台工作区（C盘自包含版）</title>
+  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./modules/workbench_v2.css">
+</head>
+<body>
+  <div class="app-shell">
+    <div id="sidebarBackdrop" class="sidebar-backdrop" hidden></div>
+
+    <aside id="sidebar" class="sidebar" aria-label="主导航">
+      <div class="sidebar-header">
+        <div class="project-badge">
+          <span class="project-dot" aria-hidden="true"></span>
+          <div class="project-meta">
+            <span id="sidebarProjectName" class="project-name">个人中台</span>
+            <span class="prototype-tag">交互原型</span>
+          </div>
+        </div>
+        <button id="closeSidebarBtn" class="icon-btn sidebar-close-btn" type="button" aria-label="收起侧栏">
+          <span aria-hidden="true">×</span>
+        </button>
+      </div>
+
+      <nav class="sidebar-nav" aria-label="工作区视图">
+        <button class="nav-item" type="button" data-view="project">
+          <span class="nav-dot" aria-hidden="true"></span>
+          <span>项目</span>
+        </button>
+        <button class="nav-item" type="button" data-view="files">
+          <span class="nav-dot" aria-hidden="true"></span>
+          <span>文件与规则</span>
+        </button>
+        <button class="nav-item" type="button" data-view="tasks">
+          <span class="nav-dot" aria-hidden="true"></span>
+          <span>任务</span>
+        </button>
+        <button class="nav-item" type="button" data-view="models">
+          <span class="nav-dot" aria-hidden="true"></span>
+          <span>模型与看板</span>
+        </button>
+        <button class="nav-item" type="button" data-view="memory">
+          <span class="nav-dot" aria-hidden="true"></span>
+          <span>记忆与共享池</span>
+        </button>
+        <button class="nav-item is-active" type="button" data-view="usage" aria-current="page">
+          <span class="nav-dot" aria-hidden="true"></span>
+          <span>用量</span>
+        </button>
+        <button class="nav-item" type="button" data-view="handoff">
+          <span class="nav-dot" aria-hidden="true"></span>
+          <span>交接</span>
+        </button>
+      </nav>
+    </aside>
+
+    <div class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="openSidebarBtn" class="icon-btn sidebar-toggle-btn" type="button" aria-label="展开侧栏" aria-controls="sidebar" aria-expanded="false">
+            <span aria-hidden="true">☰</span>
+          </button>
+          <div class="topbar-title-group">
+            <span id="topbarProject" class="topbar-project">个人中台</span>
+            <span class="topbar-sep" aria-hidden="true">/</span>
+            <h1 id="topbarTitle" class="topbar-title">用量</h1>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <span id="dataStatusPill" class="status-pill is-neutral">等待加载数据</span>
+          <button id="reloadDataBtn" class="btn btn-secondary" type="button">重新读取数据</button>
+        </div>
+      </header>
+
+      <main class="workspace-content">
+        <!-- 用量视图（默认） -->
+        <section id="view-usage" class="view-panel is-active" aria-labelledby="topbarTitle">
+          <div class="usage-toolbar">
+            <div class="month-controls" role="group" aria-label="月份切换">
+              <button id="prevMonthBtn" class="btn btn-secondary" type="button" aria-label="上一月">← 上一月</button>
+              <button id="currentMonthBtn" class="btn btn-secondary" type="button">本月</button>
+              <button id="nextMonthBtn" class="btn btn-secondary" type="button" aria-label="下一月">下一月 →</button>
+              <span id="monthLabel" class="month-label" aria-live="polite">2026年11月</span>
+            </div>
+
+            <div class="filter-controls">
+              <label class="field-inline" id="agentSelectWrap" hidden>
+                <span class="field-label">计量组</span>
+                <select id="agentSelect" class="select-input"></select>
+              </label>
+              <label class="field-inline">
+                <span class="field-label">模型</span>
+                <select id="modelSelect" class="select-input" disabled>
+                  <option value="">暂无可用模型</option>
+                </select>
+              </label>
+              <label class="field-inline">
+                <span class="field-label">指标</span>
+                <select id="metricSelect" class="select-input" disabled>
+                  <option value="">暂无可用指标</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
+          <p id="calendarProvenance" class="empty-desc" role="status"></p>
+          <details>
+            <summary>查看计量口径与来源</summary>
+            <p id="calendarGroupInfo" class="empty-desc context-audit"></p>
+          </details>
+
+          <div id="usageEmptyState" class="empty-state" hidden>
+            <h2 id="emptyStateTitle" class="empty-title">暂无用量数据</h2>
+            <p id="emptyStateDesc" class="empty-desc">
+              未检测到同目录 <code>calendar.json</code>，或数据为空。本原型不会虚构或填充示例用量数据。
+            </p>
+            <button id="emptyRetryBtn" class="btn btn-primary" type="button">重新读取日历</button>
+          </div>
+
+          <div id="usageMainGrid" class="usage-layout">
+            <div class="calendar-panel">
+              <div id="monthSummaryBar" class="month-summary-bar" aria-live="polite"></div>
+
+              <div class="calendar-weekdays" aria-hidden="true">
+                <div>周一</div>
+                <div>周二</div>
+                <div>周三</div>
+                <div>周四</div>
+                <div>周五</div>
+                <div>周六</div>
+                <div>周日</div>
+              </div>
+
+              <div id="calendarGrid" class="calendar-grid" role="grid" aria-label="月度用量日历"></div>
+
+              <div class="calendar-legend" aria-label="数据状态图例">
+                <span class="legend-item"><span class="legend-swatch swatch-actual"></span>实测</span>
+                <span class="legend-item"><span class="legend-swatch swatch-estimated"></span>估算</span>
+                <span class="legend-item"><span class="legend-swatch swatch-mixed"></span>混合（不合计）</span>
+                <span class="legend-item"><span class="legend-swatch swatch-zero"></span>实际为 0</span>
+                <span class="legend-item"><span class="legend-swatch swatch-unknown"></span>未知</span>
+                <span class="legend-item"><span class="legend-swatch swatch-nodata"></span>无观测</span>
+              </div>
+
+              <details class="data-notes-disclosure">
+                <summary class="disclosure-summary">展开数据口径说明</summary>
+                <div class="disclosure-body">
+                  <ul>
+                    <li><strong>实测（actual）</strong>：来自真实观测记录；实际为 <code>0</code> 表示观测结果为零，不等同于缺失。</li>
+                    <li><strong>估算（estimated）</strong>：基于规则或部分信息推算，与实测分开统计，不混合合计。</li>
+                    <li><strong>未知（unknown）</strong>：存在记录或区间声明但当前无法确认数值。</li>
+                    <li><strong>无观测</strong>：该日期无观测记录（缺失不是 0）。</li>
+                    <li><strong>指标边界</strong>：不把额度换算为 Token；选择器仅列出当前数据支持的组合。</li>
+                  </ul>
+                </div>
+              </details>
+            </div>
+
+            <aside id="detailPanel" class="detail-panel" aria-label="日期小时详情">
+              <div id="detailEmpty" class="detail-empty">
+                <h2 class="detail-title">选择日期查看详情</h2>
+                <p class="detail-subtitle">点击日历中的任意日期，或使用方向键移动并按 Enter 查看当天小时明细与来源；按 Esc 可关闭详情。</p>
+              </div>
+              <div id="detailContent" hidden>
+                <div class="detail-header">
+                  <div>
+                    <h2 id="detailDateTitle" class="detail-title">2026-11-28</h2>
+                    <div id="detailMetaLine" class="detail-subtitle"></div>
+                    <div id="detailIdLine" class="detail-id-line"></div>
+                  </div>
+                  <span id="detailQualityBadge" class="quality-badge"></span>
+                </div>
+
+                <div id="detailSummaryBox" class="detail-summary-box"></div>
+
+                <div class="detail-section">
+                  <h3 class="detail-section-title">当日来源 / 观测摘要</h3>
+                  <div id="detailSources" class="detail-sources"></div>
+                </div>
+
+                <div class="detail-section">
+                  <div class="detail-section-header">
+                    <h3 class="detail-section-title">小时明细 (00:00–23:00)</h3>
+                    <button id="toggleAllHoursBtn" class="btn-link" type="button">仅看有记录时段</button>
+                  </div>
+                  <div id="detailHoursList" class="hours-list"></div>
+                </div>
+              </div>
+            </aside>
+          </div>
+
+          <!-- 调用记录（只读，独立于日历加载状态） -->
+          <section id="callsSection" class="calls-section" aria-labelledby="callsHeading">
+            <div class="panel-heading-row">
+              <div class="calls-heading-group">
+                <h2 id="callsHeading" class="panel-heading">调用记录</h2>
+                <span id="callsStatusPill" class="status-pill is-neutral">等待加载</span>
+              </div>
+              <div class="calls-toolbar">
+                <button id="callsRefreshBtn" class="btn btn-secondary" type="button">刷新调用记录</button>
+              </div>
+            </div>
+
+            <p class="calls-lead">
+              只读台账：来自本地工作台 <code>/api/workbench/calls</code> 的已埋点调用条目。不合并多观测计数、不把执行完成视为质量通过、不按原生计数排名模型。
+            </p>
+
+            <p id="callsRangeBar" class="calls-range-bar" aria-live="polite"></p>
+
+            <div id="callsLoadingState" class="calls-state" hidden>
+              正在读取调用记录…
+            </div>
+            <div id="callsUnconnectedState" class="calls-state" hidden>
+              未连接本地工作台服务（<code>/api/workbench/calls</code> 尚未可用）。日历与任务数据不受影响。
+            </div>
+            <div id="callsEmptyState" class="calls-state" hidden>
+              当前项目暂无调用记录。
+            </div>
+            <div id="callsErrorState" class="calls-state is-error" hidden role="alert"></div>
+
+            <div id="callsBody" class="calls-body">
+              <ul id="callsList" class="calls-list"></ul>
+
+              <div id="callsDetailPanel" class="detail-panel calls-detail-panel" aria-label="调用详情">
+                <div id="callsDetailEmpty" class="detail-empty">
+                  <h3 class="detail-title">选择一条调用查看详情</h3>
+                  <p class="detail-subtitle">点击左侧记录查看执行入口、阶段、执行状态、独立验收与分项计数明细。列表项与详情均为只读。</p>
+                </div>
+                <div id="callsDetailContent" hidden>
+                  <div class="detail-header">
+                    <div class="calls-detail-head" tabindex="-1">
+                      <h3 id="callsDetailTitle" class="detail-title"></h3>
+                      <div id="callsDetailMeta" class="detail-subtitle"></div>
+                      <div id="callsDetailId" class="detail-id-line"></div>
+                    </div>
+                  </div>
+                  <div id="callsDetailFlags" class="calls-flag-row"></div>
+                  <div id="callsDetailBody" class="task-detail-body"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="calls-pager">
+              <button id="callsPrevBtn" class="btn btn-secondary" type="button" aria-controls="callsList" aria-label="上一页调用记录">上一页</button>
+              <span id="callsPageLabel" class="calls-page-label"></span>
+              <button id="callsNextBtn" class="btn btn-secondary" type="button" aria-controls="callsList" aria-label="下一页调用记录">下一页</button>
+            </div>
+          </section>
+        </section>
+
+        <!-- 项目视图 -->
+        <section id="view-project" class="view-panel" hidden>
+          <div class="panel-box">
+            <h2 class="panel-heading">当前项目与连接状态</h2>
+            <dl class="info-list">
+              <div class="info-row">
+                <dt>当前项目</dt>
+                <dd>
+                  <span id="projectViewName">个人中台</span>
+                  <details id="projectPathDisclosure" class="path-disclosure" hidden>
+                    <summary class="disclosure-summary">查看完整项目路径</summary>
+                    <div id="projectFullPath" class="path-value"></div>
+                  </details>
+                </dd>
+              </div>
+              <div class="info-row">
+                <dt>用量日历数据</dt>
+                <dd id="projectViewDataStatus">等待读取本地数据</dd>
+              </div>
+              <div class="info-row">
+                <dt>本地工作台服务</dt>
+                <dd id="projectWorkbenchStatus"><span class="status-pill is-neutral">检测中</span> 正在连接本地任务服务</dd>
+              </div>
+              <div class="info-row">
+                <dt>任务队列概览</dt>
+                <dd id="projectTaskSummary">等待读取任务状态</dd>
+              </div>
+              <div class="info-row">
+                <dt>宿主对话与模型切换</dt>
+                <dd id="projectHostCapabilities"><span class="status-pill is-unconnected">人工操作</span> 自动唤醒：不支持；模型切换：请在 Antigravity 原生界面手动切换</dd>
+              </div>
+            </dl>
+            <section class="project-brief" aria-labelledby="projectBriefHeading">
+              <div class="panel-heading-row">
+                <h2 id="projectBriefHeading" class="panel-heading">项目说明与按需资料</h2>
+                <button id="projectBriefRefresh" class="btn btn-secondary" type="button">刷新项目说明</button>
+              </div>
+              <p id="projectBriefStatus" aria-live="polite">正在读取项目说明…</p>
+              <p id="projectBriefSummary"></p>
+              <details id="projectBriefDetails" hidden>
+                <summary>查看资料指针与执行约定</summary>
+                <pre id="projectBriefContent"></pre>
+                <p id="projectBriefMeta"></p>
+              </details>
+            </section>
+          </div>
+        </section>
+
+        <!-- 任务视图 -->
+        <section id="view-tasks" class="view-panel" hidden>
+          <div id="tasksDisconnectedState" class="empty-state">
+            <span class="status-pill is-unconnected">未连接工作台服务</span>
+            <h2 class="empty-title">当前为静态预览模式</h2>
+            <p id="tasksDisconnectedDesc" class="empty-desc">
+              未检测到本地工作台接口（<code>/api/workbench/status</code>）。请使用 <code>project_connector.py --project &lt;项目路径&gt; ui</code> 启动工作台服务后再刷新。
+            </p>
+            <button id="tasksRetryBtn" class="btn btn-primary" type="button">重新检测工作台服务</button>
+          </div>
+
+          <div id="tasksConnectedLayout" class="tasks-layout" hidden>
+            <div class="panel-box tasks-list-panel">
+              <div class="panel-heading-row">
+                <h2 class="panel-heading">项目任务队列</h2>
+                <div class="task-toolbar-actions">
+                  <button id="taskCreateOpenBtn" class="btn btn-primary" type="button">新建任务</button>
+                  <button id="tasksRefreshBtn" class="btn btn-secondary" type="button">刷新任务</button>
+                </div>
+              </div>
+
+              <form id="taskCreateForm" class="task-create-form" aria-labelledby="taskCreateHeading" novalidate hidden>
+                <div class="panel-heading-row">
+                  <h3 id="taskCreateHeading" class="detail-section-title">新建任务（入队待 Agent 领取）</h3>
+                  <span class="status-pill is-unconnected">不会自动启动模型</span>
+                </div>
+                <div class="task-create-field">
+                  <label class="task-create-label" for="taskTitleInput">
+                    标题 <span class="task-create-hint">必填，最多 160 字符</span>
+                  </label>
+                  <input id="taskTitleInput" class="text-input" type="text" maxlength="160" autocomplete="off"
+                         aria-describedby="taskTitleError" required>
+                  <p id="taskTitleError" class="task-create-error" aria-live="polite"></p>
+                </div>
+
+                <div class="task-create-field">
+                  <label class="task-create-label" for="taskGoalInput">
+                    目标 <span class="task-create-hint">必填，最多 8000 字符</span>
+                  </label>
+                  <textarea id="taskGoalInput" class="text-input task-textarea" rows="5" maxlength="8000"
+                            aria-describedby="taskGoalError" required></textarea>
+                  <p id="taskGoalError" class="task-create-error" aria-live="polite"></p>
+                </div>
+
+                <div class="task-create-field">
+                  <label class="task-create-label" for="taskFilesInput">
+                    文件范围 <span class="task-create-hint">每行一个已存在的项目相对路径，1–30 行</span>
+                  </label>
+                  <textarea id="taskFilesInput" class="text-input task-textarea" rows="5"
+                            spellcheck="false" aria-describedby="taskFilesHelp taskFilesError" required></textarea>
+                  <p id="taskFilesHelp" class="task-create-help">路径相对于项目根目录，例如 <code>src/app.js</code>；不支持绝对路径、<code>..</code> 或目录。</p>
+                  <p id="taskFilesError" class="task-create-error" aria-live="polite"></p>
+                </div>
+
+                <div class="task-create-field">
+                  <label class="task-create-label" for="taskAcceptanceInput">
+                    验收条件 <span class="task-create-hint">每行一项，1–20 项，每项不超过 500 字符</span>
+                  </label>
+                  <textarea id="taskAcceptanceInput" class="text-input task-textarea" rows="4" maxlength="10000"
+                            aria-describedby="taskAcceptanceError" required></textarea>
+                  <p id="taskAcceptanceError" class="task-create-error" aria-live="polite"></p>
+                </div>
+
+                <div class="task-create-actions">
+                  <button id="taskCreateSubmitBtn" class="btn btn-primary" type="submit">提交任务</button>
+                  <button id="taskCreateCancelBtn" class="btn btn-secondary" type="button">取消</button>
+                </div>
+                <p id="taskCreateErrorMsg" class="task-create-error" aria-live="polite"></p>
+              </form>
+
+              <p id="taskCreateStatusMsg" class="task-create-status" aria-live="polite" hidden></p>
+
+              <div id="tasksCountBar" class="month-summary-bar"></div>
+              <div id="tasksList" class="tasks-list" role="list"></div>
+            </div>
+
+            <aside id="taskDetailPanel" class="detail-panel" aria-label="任务详情">
+              <div id="taskDetailEmpty" class="detail-empty">
+                <h2 class="detail-title">选择任务查看详情</h2>
+                <p class="detail-subtitle">点击左侧任务查看目标、白名单文件、验收条件、提交摘要及中断恢复操作。</p>
+              </div>
+              <div id="taskDetailContent" hidden>
+                <div class="detail-header">
+                  <div>
+                    <h2 id="taskDetailTitle" class="detail-title"></h2>
+                    <div id="taskDetailMeta" class="detail-subtitle"></div>
+                  </div>
+                  <span id="taskDetailStatePill" class="status-pill"></span>
+                </div>
+                <div id="taskDetailBody" class="task-detail-body"></div>
+                <div id="taskClaimBox" class="task-claim-box" hidden>
+                  <div class="panel-heading-row">
+                    <h3 class="detail-section-title">领取指令（只读）</h3>
+                    <span id="taskClaimStatePill" class="status-pill"></span>
+                  </div>
+                  <p id="taskClaimHint" class="task-claim-hint"></p>
+                  <pre id="taskClaimText" class="task-claim-text"></pre>
+                  <p class="task-create-help">在 Antigravity 原生界面手动新建对话并切换到项目目录后使用；本页面只展示文本，不会自动启动或唤醒任何模型。</p>
+                </div>
+                <div id="taskRecoverBox" class="task-recover-box" hidden>
+                  <h3 class="detail-section-title">中断恢复（仅限执行中 / 受阻任务）</h3>
+                  <p class="detail-subtitle">请先确认原执行者已停止。重新入队不会终止原进程；旧领取记录将失效。</p>
+                  <label class="task-recover-label" for="taskRecoverReason">恢复原因</label>
+                  <input id="taskRecoverReason" class="text-input" type="text" maxlength="200" placeholder="例如：原对话中断，重新入队交接">
+                  <div class="task-recover-actions">
+                    <button id="taskRequeueBtn" class="btn btn-primary" type="button">重新入队</button>
+                    <button id="taskCancelBtn" class="btn btn-secondary" type="button">取消任务</button>
+                  </div>
+                  <p id="taskRecoverMsg" class="task-recover-msg" aria-live="polite"></p>
+                </div>
+              </div>
+            </aside>
+          </div>
+        </section>
+
+        <!-- 交接视图 -->
+        <section id="view-handoff" class="view-panel" hidden>
+          <div class="handoff-layout">
+            <div class="panel-box">
+              <div class="panel-heading-row">
+                <h2 class="panel-heading">可校验交接包</h2>
+                <span id="handoffStatusPill" class="status-pill is-neutral">等待读取</span>
+              </div>
+              <p class="panel-lead">
+                由本地工作台连接器直接生成当前项目的任务与边界摘要，不虚构自动唤醒或自动切模型。
+              </p>
+              <pre id="handoffSummaryBox" class="handoff-summary-box">等待连接本地工作台服务…</pre>
+              <div class="handoff-actions">
+                <button id="handoffRefreshBtn" class="btn btn-secondary" type="button">刷新交接摘要</button>
+                <button id="handoffCopyBtn" class="btn btn-primary" type="button" disabled>复制交接摘要</button>
+                <span id="handoffCopyMsg" class="task-recover-msg" aria-live="polite"></span>
+              </div>
+            </div>
+
+            <div class="panel-box">
+              <div class="panel-heading-row">
+                <h2 class="panel-heading">Antigravity 人工交接步骤</h2>
+                <span class="status-pill is-unconnected">未接入自动唤醒</span>
+              </div>
+              <p class="panel-lead">
+                本界面不伪造自动新建对话或自动切换模型。需要交接给下一位 Agent 或切换模型时，请直接在 Antigravity 原应用中按以下步骤人工操作：
+              </p>
+              <ol class="manual-steps">
+                <li>
+                  <strong>确认当前项目边界</strong>
+                  <p>确保在可信项目目录（<code>个人中台</code>）内开展新会话，避免误操作早期基线或隔离原型目录。</p>
+                </li>
+                <li>
+                  <strong>在 Antigravity 中新建对话</strong>
+                  <p>于 Antigravity 原应用主界面手动点击「新建对话（New Conversation）」，以干净上下文开始交接任务。</p>
+                </li>
+                <li>
+                  <strong>手动切换目标模型</strong>
+                  <p>在 Antigravity 对话输入区的模型选择器中手动切换所需模型；本网页不会也无法代为更改宿主模型设置。</p>
+                </li>
+                <li>
+                  <strong>粘贴上方交接摘要并明确任务边界</strong>
+                  <p>在新对话首条消息中附上上方复制的交接摘要与交接记录，由新 Agent 确认读取后再执行。</p>
+                </li>
+              </ol>
+            </div>
+          </div>
+        </section>
+
+        <!-- 文件与规则视图（P1：多级工作区树、规则继承、文件查看与修改差异） -->
+        <section id="view-files" class="view-panel" hidden>
+          <div id="filesDisconnectedState" class="empty-state">
+            <span class="status-pill is-unconnected">未连接工作台服务</span>
+            <h2 class="empty-title">工作区文件树暂不可用</h2>
+            <p class="empty-desc">
+              请通过 <code>project_connector.py --project &lt;项目路径&gt; ui</code> 启动本机回环服务后浏览多级目录、生效规则与修改差异。
+            </p>
+            <button id="filesRetryBtn" class="btn btn-primary" type="button">重新读取目录树</button>
+          </div>
+
+          <div id="filesConnectedLayout" class="files-layout" hidden>
+            <div class="panel-box files-tree-panel">
+              <div class="panel-heading-row">
+                <h2 class="panel-heading">工作区树</h2>
+                <div class="files-toolbar">
+                  <button id="filesFilterChangedBtn" class="btn btn-secondary" type="button" aria-pressed="false">仅看改动</button>
+                  <button id="filesRefreshBtn" class="btn btn-secondary" type="button">刷新</button>
+                </div>
+              </div>
+              <p id="filesTreeSummary" class="calls-range-bar" aria-live="polite"></p>
+              <div id="filesTreeRoot" class="tree-container" role="tree" aria-label="工作区多级目录树"></div>
+            </div>
+
+            <div class="detail-panel files-inspector-panel" aria-label="规则继承与文件详情">
+              <div class="rules-card">
+                <div class="panel-heading-row">
+                  <h3 id="rulesScopeHeading" class="detail-section-title">当前目录规则继承</h3>
+                  <span id="rulesProjectBadge" class="status-pill is-neutral">普通目录</span>
+                </div>
+                <p class="calls-note">二至四级子目录默认沿用上级 <code>.workbench/rules.md</code>，修改约定需用户单次授权（内置说明见 <code>协作核心/设置说明书.md</code>）。</p>
+                <dl id="rulesKvList" class="calls-kv-list rules-kv-list"></dl>
+              </div>
+
+              <div id="fileViewerEmpty" class="detail-empty">
+                <h3 class="detail-title">选择文件查看源码或修改差异</h3>
+                <p class="detail-subtitle">支持查看下层源码（含 <code>.py</code>）及文档，已修改文件可切换查看与基线/Git HEAD 的差异对比（只读）。</p>
+              </div>
+
+              <div id="fileViewerContent" hidden>
+                <div class="detail-header">
+                  <div>
+                    <h3 id="fileViewerTitle" class="detail-title"></h3>
+                    <div id="fileViewerMeta" class="detail-subtitle"></div>
+                  </div>
+                  <span id="fileViewerStatusPill" class="status-pill"></span>
+                </div>
+                <div class="file-viewer-tabs" role="tablist">
+                  <button id="fileTabDiffBtn" class="btn btn-secondary is-active" type="button">修改差异 (Diff)</button>
+                  <button id="fileTabSourceBtn" class="btn btn-secondary" type="button">文件内容</button>
+                </div>
+                <pre id="fileViewerPre" class="file-viewer-pre"></pre>
+              </div>
+            </div>
+          </div>
+        </section>
+        <!-- 模型与看板视图（v2：主脑/执行端强度与切换、多主脑分配、环境与额度看板） -->
+        <section id="view-models" class="view-panel" hidden>
+          <div id="modelsModuleMount" class="panel-box">正在加载模型与看板模块…</div>
+        </section>
+
+        <!-- 记忆与共享池视图（v2：流动式记忆事件流、30天回收区、共享池分级树导入） -->
+        <section id="view-memory" class="view-panel" hidden>
+          <div id="memoryModuleMount" class="panel-box">正在加载记忆与共享池模块…</div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <script src="./app.js"></script>
+  <script src="./modules/strength_and_board.js"></script>
+  <script src="./modules/memory_and_pool.js"></script>
+</body>
+</html>

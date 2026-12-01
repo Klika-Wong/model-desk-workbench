@@ -1,0 +1,1 @@
+{"schema":1,"case_id":"error-classification-v1","task_kind":"error_classification","expected":"NETWORK_ERROR","judge":"exact_response_strip","risk":"low","scope":"One fixed no-tool error classification; no general coding capability inference","comparison":"metering acceptance only; no A/B winner inference"}

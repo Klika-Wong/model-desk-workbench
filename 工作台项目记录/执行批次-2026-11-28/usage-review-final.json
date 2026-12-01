@@ -1,0 +1,45 @@
+{
+  "criteria": [
+    {
+      "id": "c1",
+      "status": "pass",
+      "evidence": [
+        {
+          "source": "reviewer_inspection",
+          "detail": "Inspected only assigned importer and test files for worker contribution; lead separately added capture and pipeline scripts."
+        }
+      ]
+    },
+    {
+      "id": "c2",
+      "status": "pass",
+      "evidence": [
+        {
+          "source": "reviewer_inspection",
+          "detail": "Output is strict metric metadata; body omission fixture passed; protected names rejected lexically without creating protected targets."
+        }
+      ]
+    },
+    {
+      "id": "c3",
+      "status": "pass",
+      "evidence": [
+        {
+          "source": "reviewer_inspection",
+          "detail": "Real top-level OpenCode events, explicit model, JSONL output, dedup, unknown/zero and timezone verified in 32 focused checks."
+        }
+      ]
+    },
+    {
+      "id": "c4",
+      "status": "pass",
+      "evidence": [
+        {
+          "source": "reviewer_test",
+          "detail": "208 core tests passed with 8 skips; 2 later capture checks passed; real OpenCode CLI capture exited zero with 4 metric records; HTML generated from actual captured metrics.",
+          "exit_code": 0
+        }
+      ]
+    }
+  ]
+}

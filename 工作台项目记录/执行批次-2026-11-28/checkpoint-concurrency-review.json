@@ -1,0 +1,11 @@
+{
+  "check": "two reads of revision zero before serialized atomic replacements",
+  "outcomes": [
+    "success",
+    "success"
+  ],
+  "final_revision": 1,
+  "expected": "one success and one version conflict",
+  "passed": false,
+  "note": "Deterministic interleaving via barriers; ordinary files, no real project records."
+}

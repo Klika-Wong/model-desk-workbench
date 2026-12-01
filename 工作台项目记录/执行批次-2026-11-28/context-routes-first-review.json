@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "task_id": "20261129-035123-ce3084",
+  "tests": 26,
+  "failures": 5,
+  "errors": 1,
+  "verdict": "rejected",
+  "reason": "Invalid pointer blocked valid sources; duplicates/unavailable route entries; matching and test inconsistencies."
+}

@@ -1,0 +1,113 @@
+{
+  "schema": 1,
+  "project": "C:\\Users\\LENOVO\\Documents\\ChatGPT\\个人中台",
+  "granularity": "client_invocation",
+  "coverage": "instrumented entries only; no full-host coverage claim",
+  "calls": [
+    {
+      "id": "historical-local7b-20261129",
+      "metadata": {
+        "agent": "ollama",
+        "attempt": 1,
+        "executor": "ollama-native",
+        "model": "ds7b-fast:latest",
+        "phase": "calibration",
+        "record_origin": "historical_import",
+        "task_id": "local7b-error-classification-20261129",
+        "task_kind": "error_classification",
+        "thinking": null,
+        "usage_profile": "ollama-generate-v1",
+        "version": "2a56cfec26b1d70951a619fd2dc9c6b4d287af3ef9613a4df261cf74eef19346"
+      },
+      "recorded_at": "2026-11-28T17:16:59.494610+00:00",
+      "result": {
+        "cost": null,
+        "duration_ms": 11313,
+        "observations": [
+          {
+            "id": "reported-input_tokens",
+            "metric": "input_tokens",
+            "quality": "actual",
+            "source": "ollama-generate",
+            "value": 27
+          },
+          {
+            "id": "reported-output_tokens",
+            "metric": "output_tokens",
+            "quality": "actual",
+            "source": "ollama-generate",
+            "value": 224
+          }
+        ],
+        "outcome": "completed",
+        "provider_request_count": null
+      },
+      "review": {
+        "evidence_digest": "bc54bd3ccef7159a16bdb6d1003692d9a55e70e8a74709745eb4e753f6f592db",
+        "verdict": "accepted"
+      }
+    },
+    {
+      "id": "historical-opencode-policy-20261129",
+      "metadata": {
+        "agent": "opencode",
+        "attempt": 1,
+        "model": "opencode-go/deepseek-v4.1-flash",
+        "phase": "review",
+        "record_origin": "historical_import",
+        "task_id": "candidate-policy-review-20261129",
+        "task_kind": "code_review",
+        "thinking": null,
+        "usage_profile": "opencode-step-finish-v1"
+      },
+      "recorded_at": "2026-11-28T17:16:59.510210+00:00",
+      "result": {
+        "cost": null,
+        "duration_ms": null,
+        "observations": [
+          {
+            "id": "0:cache_read_tokens",
+            "metric": "cache_read_tokens",
+            "quality": "actual",
+            "source": "opencode-step-finish",
+            "value": 2688
+          },
+          {
+            "id": "0:cache_write_tokens",
+            "metric": "cache_write_tokens",
+            "quality": "actual",
+            "source": "opencode-step-finish",
+            "value": 0
+          },
+          {
+            "id": "0:input_tokens",
+            "metric": "input_tokens",
+            "quality": "actual",
+            "source": "opencode-step-finish",
+            "value": 5109
+          },
+          {
+            "id": "0:output_tokens",
+            "metric": "output_tokens",
+            "quality": "actual",
+            "source": "opencode-step-finish",
+            "value": 117
+          },
+          {
+            "id": "0:reasoning_tokens",
+            "metric": "reasoning_tokens",
+            "quality": "actual",
+            "source": "opencode-step-finish",
+            "value": 22830
+          }
+        ],
+        "outcome": "completed",
+        "provider_request_count": null
+      },
+      "review": {
+        "evidence_digest": "980dc6e3533ceae9d07ed184ac1b56ae0a44ccf935d3b34238b1ae38b607f05f",
+        "verdict": "accepted"
+      }
+    }
+  ]
+}

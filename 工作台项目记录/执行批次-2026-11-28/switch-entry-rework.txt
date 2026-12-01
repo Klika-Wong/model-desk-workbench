@@ -1,0 +1,1 @@
+Repair the recorded review findings within the same two files. Preserve manual-only no-side-effect contract; do not touch other core modules or records.

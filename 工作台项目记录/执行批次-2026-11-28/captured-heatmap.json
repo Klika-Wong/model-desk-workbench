@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "project": "C:\\Users\\LENOVO\\Documents\\ChatGPT\\个人中台",
+  "offset_minutes": 480,
+  "cells": [
+    {
+      "date": "2026-11-28",
+      "hour": 18,
+      "agent": "opencode",
+      "model": "opencode-go/deepseek-v4.1-flash",
+      "metric": "cache_read_tokens",
+      "quality": "actual",
+      "value": 1920,
+      "observations": 1
+    },
+    {
+      "date": "2026-11-28",
+      "hour": 18,
+      "agent": "opencode",
+      "model": "opencode-go/deepseek-v4.1-flash",
+      "metric": "input_tokens",
+      "quality": "actual",
+      "value": 5048,
+      "observations": 1
+    },
+    {
+      "date": "2026-11-28",
+      "hour": 18,
+      "agent": "opencode",
+      "model": "opencode-go/deepseek-v4.1-flash",
+      "metric": "output_tokens",
+      "quality": "actual",
+      "value": 287,
+      "observations": 1
+    },
+    {
+      "date": "2026-11-28",
+      "hour": 18,
+      "agent": "opencode",
+      "model": "opencode-go/deepseek-v4.1-flash",
+      "metric": "reasoning_tokens",
+      "quality": "actual",
+      "value": 206,
+      "observations": 1
+    }
+  ],
+  "note": "Only observed buckets; missing hours are no data, never zero. Not hardware FLOPS or subscription quota."
+}

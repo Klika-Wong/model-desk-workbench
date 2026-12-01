@@ -1,0 +1,1 @@
+Correct the independent failures and real event schema incompatibility; use explicit --model for CLI, import_events(events,project,model) for API. Respect two-file scope.

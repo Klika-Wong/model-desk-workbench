@@ -1,0 +1,270 @@
+{
+  "schema": 1,
+  "project": "C:\\Users\\LENOVO\\Documents\\ChatGPT\\个人中台",
+  "git_commit": "99f8268",
+  "snapshot": "selected current working files; includes explicitly listed uncommitted docs and generated calendar; no Git history or runtime databases",
+  "files": [
+    {
+      "path": ".agents/mcp_config.json",
+      "bytes": 380,
+      "sha256": "c04abaf894269f46350dd0796ce2d6ecb6dea41e98054e8b954723c697ef70e4"
+    },
+    {
+      "path": ".gitignore",
+      "bytes": 23,
+      "sha256": "8da7aed1950bc9a837e74ddf560484a6873e0b1bda2e79957bdda739bb903c2a"
+    },
+    {
+      "path": "协作核心/README.md",
+      "bytes": 4442,
+      "sha256": "9fb5e36aa626fb73487033d717701c811688b0776f1565542a86935aacf57160"
+    },
+    {
+      "path": "协作核心/antigravity_switch.py",
+      "bytes": 16275,
+      "sha256": "f5fed7638d0011caadbbab9ef3eaf05d9cb7ef374370ccb4cec02ad21fd1fbdb"
+    },
+    {
+      "path": "协作核心/calendar_data.py",
+      "bytes": 6121,
+      "sha256": "cac715064d2009c45bb93a31ba7038ada55aae6f71e26b473a6b43aed334615c"
+    },
+    {
+      "path": "协作核心/capture_opencode.py",
+      "bytes": 2795,
+      "sha256": "bd7f8464c9ee274668da8388b34e1d6346d350ace2fb0c07d12d853012178736"
+    },
+    {
+      "path": "协作核心/checkpoints.py",
+      "bytes": 26587,
+      "sha256": "5d9c881f9b6b6fd510f8abb3727c6b16abc8ee60de632fff6ce6261bdbc18e8c"
+    },
+    {
+      "path": "协作核心/evidence.py",
+      "bytes": 18463,
+      "sha256": "b9ab5ca82b9057658d289b656255e04cf98b1143c5696b2adc58db06449faf30"
+    },
+    {
+      "path": "协作核心/heatmap.py",
+      "bytes": 6755,
+      "sha256": "17522780f5672b62f0de8638e12bbfadde4dfbef10283094f50e5abaca196008"
+    },
+    {
+      "path": "协作核心/project_connector.py",
+      "bytes": 9788,
+      "sha256": "84ff7245293afd63b9cc450ffaa5c9e34b64f791f16e49d723b7184e5227a617"
+    },
+    {
+      "path": "协作核心/quota_report.py",
+      "bytes": 8237,
+      "sha256": "737451282497957459695f2833316cfdc681947fee9ca3f6e6bf9a5a1f180677"
+    },
+    {
+      "path": "协作核心/quota_timeline.py",
+      "bytes": 4250,
+      "sha256": "29b62731d2f8899ce81bf2d1164b439abd978893e067f30e75e31ddf17791b46"
+    },
+    {
+      "path": "协作核心/report_hub.py",
+      "bytes": 14384,
+      "sha256": "abce30a8293b8cdfcd3e5cf3b85ab7c7658402671c4e19fce75a116f3e5466a3"
+    },
+    {
+      "path": "协作核心/resource_state.py",
+      "bytes": 3854,
+      "sha256": "51b1286364eac9c3b9adaeb59cf2d5b8d3fab5f4b0668259fcef70801054a543"
+    },
+    {
+      "path": "协作核心/run_heatmap.ps1",
+      "bytes": 1421,
+      "sha256": "646376f9dbf8b299c00b92bdedb776f3e24d06f19b4e919494c24f8de933d3f2"
+    },
+    {
+      "path": "协作核心/test_antigravity_switch.py",
+      "bytes": 20329,
+      "sha256": "28d991aa705b7aad6ab38631eb826dd9d12013d6d2557da74e8e03585cee13a5"
+    },
+    {
+      "path": "协作核心/test_calendar_data.py",
+      "bytes": 9086,
+      "sha256": "20752a4c9e0587442068f0c6fe3e4349bd75c7abdf108e5c319c68a7d0e44b84"
+    },
+    {
+      "path": "协作核心/test_capture_opencode.py",
+      "bytes": 2556,
+      "sha256": "14c508042b5a01094b1dca58b97f92b750fde491cc32822c0022ac6ba47946e4"
+    },
+    {
+      "path": "协作核心/test_checkpoints.py",
+      "bytes": 18598,
+      "sha256": "c816b87d460a4baa8d1872eac790aa13e02f4044eb71503a7552119a1d7a0962"
+    },
+    {
+      "path": "协作核心/test_checkpoints_independent.py",
+      "bytes": 4145,
+      "sha256": "9a843e255840f0106c62d4f9a92b0f6010ad7b32f2b878824769e7fb16a65c7d"
+    },
+    {
+      "path": "协作核心/test_connector_acceptance.py",
+      "bytes": 3628,
+      "sha256": "b2e5184e1337b7e9b4abe0b26df2f6fcb8a904d923ab942db24cb4e5e756fa84"
+    },
+    {
+      "path": "协作核心/test_evidence.py",
+      "bytes": 21346,
+      "sha256": "df51f433a199911cce0a289628f2400b30a8b66d8269afd0acf4e895d3f65359"
+    },
+    {
+      "path": "协作核心/test_evidence_independent.py",
+      "bytes": 1510,
+      "sha256": "5f030435d9a4b847801e64ce62de034de3ca70e4cab72431e3ecebdf491f3a33"
+    },
+    {
+      "path": "协作核心/test_heatmap.py",
+      "bytes": 1988,
+      "sha256": "215aebb5c2e5c41da68701de7b97bec4e6f4cb088a96a30613c72eccc31cd771"
+    },
+    {
+      "path": "协作核心/test_project_connector.py",
+      "bytes": 13798,
+      "sha256": "42392b490000e309a5ed6bfd6fea93e4cc5de766458d05e787c563e35e3b9161"
+    },
+    {
+      "path": "协作核心/test_quota_report.py",
+      "bytes": 11860,
+      "sha256": "3efba1829ad67a58ddc1ca3a53a4bfabf7d20a03da13769647aeca11d937f080"
+    },
+    {
+      "path": "协作核心/test_quota_timeline.py",
+      "bytes": 1965,
+      "sha256": "fc2d41ca4529714b6b2a85e45f9765dfbf5dfe09581818e218c23202d73bccf9"
+    },
+    {
+      "path": "协作核心/test_report_hub.py",
+      "bytes": 7907,
+      "sha256": "3c2ea15e05783a75038d54e76d2d7bb5a259267bd6e52c9c69a64ad3604f8002"
+    },
+    {
+      "path": "协作核心/test_report_integration_independent.py",
+      "bytes": 2110,
+      "sha256": "5024f98f8bcc769dab4cef904b038518d9eb44d40c98aab4979aee583466c642"
+    },
+    {
+      "path": "协作核心/test_resource_state.py",
+      "bytes": 2583,
+      "sha256": "a91067f10a3cdf75239a87597be3defadba871a9bab6e2279602f29dfd92d95f"
+    },
+    {
+      "path": "协作核心/test_usage_import.py",
+      "bytes": 19550,
+      "sha256": "3721bad57106fcb49346292d93da1b32040e22164be1498fccdd16bd04342208"
+    },
+    {
+      "path": "协作核心/test_usage_pipeline_independent.py",
+      "bytes": 2403,
+      "sha256": "5febfb57a1dc76d3cc61e7d12e397bf54ad0cae1f6b83d2986c12d2ea72025ad"
+    },
+    {
+      "path": "协作核心/usage_import.py",
+      "bytes": 12665,
+      "sha256": "c5b218d647a5b31f963ddac390357e0301e45fbdffebe204a5638211f8d64bda"
+    },
+    {
+      "path": "协作核心/连接器使用.md",
+      "bytes": 4134,
+      "sha256": "cf90f830353c23b8b5efe2cd999bf35ea0e3ab35200b3e3850b8f08d3ebe1873"
+    },
+    {
+      "path": "工作台新界面/app.js",
+      "bytes": 37486,
+      "sha256": "198ade589c4d0dc3993c9b79c6a81d93dcee2fcc22e15931de114f57a539421e"
+    },
+    {
+      "path": "工作台新界面/calendar.json",
+      "bytes": 3705,
+      "sha256": "9e12cca7bdfcfdbee6c93d8dfce47f09af2fab93cf3d27ad398bf2170264ab0d"
+    },
+    {
+      "path": "工作台新界面/index.html",
+      "bytes": 13131,
+      "sha256": "cbd4b867d22c621415a20bdcb167e5df8d5626237d3bd2d82fdb8f4a9368a7de"
+    },
+    {
+      "path": "工作台新界面/styles.css",
+      "bytes": 18530,
+      "sha256": "63451815a99caed68ba22a8f36c56a35369fbd556af2ec9cfabc7066ae7b0bab"
+    },
+    {
+      "path": "工作台项目记录/Antigravity与热力图需求-2026-11-28.md",
+      "bytes": 2719,
+      "sha256": "7dcd50f85314b5661deba0438089a40f620b0eddad7bc40b7312843bee4b91d2"
+    },
+    {
+      "path": "工作台项目记录/Antigravity专用连接器-2026-11-28.md",
+      "bytes": 3198,
+      "sha256": "709d252faa477895c2c085b7f6d00fb3a34268e18189ffa71b22493c9c4e7f2f"
+    },
+    {
+      "path": "工作台项目记录/UIUX重做与最初设想对照-2026-11-28.md",
+      "bytes": 5286,
+      "sha256": "12a5024c39147f92956e6072207e111fe7b49b48ab6d298c9bb11970fb904395"
+    },
+    {
+      "path": "工作台项目记录/三端协作任务板-2026-11-28.md",
+      "bytes": 3278,
+      "sha256": "dd5534f3f85e18802642e20f47f26986e1f911b2c97053b7b1921978013b66b6"
+    },
+    {
+      "path": "工作台项目记录/下次对话交接-2026-11-28.md",
+      "bytes": 14956,
+      "sha256": "7b90bf96dfeb870f65bebf9672de14e3295a84071d834ed1623047d95930347a"
+    },
+    {
+      "path": "工作台项目记录/协作实施复盘-2026-11-28.md",
+      "bytes": 2791,
+      "sha256": "eba236d80edd0372f365adc079591e6c1db121dadfe8fe723cb02adcd7df5c20"
+    },
+    {
+      "path": "工作台项目记录/执行批次-2026-11-28/connector-review.json",
+      "bytes": 1234,
+      "sha256": "361b7a29925e4df2a4fe1999c2d193eb8cf9ab8f292e96fa733e1946cda2c5ba"
+    },
+    {
+      "path": "工作台项目记录/执行批次-2026-11-28/connector-test-routing.json",
+      "bytes": 658,
+      "sha256": "bfa2d0c6b85bf61f87e2ff40db221efe6d0eab3e4d8eaf48ec2b5fa369199a79"
+    },
+    {
+      "path": "工作台项目记录/执行批次-2026-11-28/connector-test-task.txt",
+      "bytes": 1060,
+      "sha256": "60e7f60c4ff8258fec65d4ecc17d0f16ffb03f5ce643933a66df664ab7948fbb"
+    },
+    {
+      "path": "工作台项目记录/持续协作与自动复审需求-2026-11-28.md",
+      "bytes": 5639,
+      "sha256": "4f5c5df85fb4d592b536972a21e2aea99e34e3c238f5a9d2affc0e939184e39e"
+    },
+    {
+      "path": "工作台项目记录/整改清单-2026-11-27.md",
+      "bytes": 15916,
+      "sha256": "e809003bffd6e265d7bee0e49fc917d704e63429351c970c7ddc581220b73230"
+    },
+    {
+      "path": "工作台项目记录/最新交接-2026-11-28.md",
+      "bytes": 9942,
+      "sha256": "916a4be3c1834f45ffec574262f3bcb92df77f58904b5fde6f8ef88669b83e3d"
+    },
+    {
+      "path": "工作台项目记录/本轮改动明细-2026-11-28.md",
+      "bytes": 1930,
+      "sha256": "6a2ca0613eb78b206a2221b2a9d07472e442a43392fd7bcdc3348c3a84782ac9"
+    },
+    {
+      "path": "工作台项目记录/算力热力图设计与借鉴-2026-11-28.md",
+      "bytes": 2665,
+      "sha256": "1c5878453662a546229987b5e88386b3f201efd778159a3beeb831a5ba07262d"
+    }
+  ],
+  "archive_sha256": "8aa0fe26967fc87c5cb5b1a80dbea2b7de3acee652bd386b09d3317546c9cbe8",
+  "archive": "交接包-2026-11-28-99f8268.zip"
+}

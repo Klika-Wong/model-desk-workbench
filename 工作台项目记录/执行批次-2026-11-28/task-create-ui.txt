@@ -1,0 +1,5 @@
+实现当前工作台任务创建表单，仅修改 工作台新界面/index.html、app.js、styles.css。保持现有Codex风格侧栏与日历/任务/交接功能，不引入依赖、不改后端、不访问.model-desk，不嵌套委派。
+任务页新增“新建任务”按钮和默认收起的内联表单，可取消。字段：标题(title maxlength160)、目标(goal maxlength8000)、文件范围(files 每行一个已存在项目相对路径，1..30)、验收条件(acceptance 每行一项，1..20，每项不超过500)。标签清晰，可键盘操作，窄屏不横向溢出；沿用现有组件，禁止占位假任务/假模型。
+后端接口约定 POST /api/workbench/tasks，Content-Type:application/json，body={request_id,title,goal,files,acceptance}，成功201 JSON{ok:true,task:{id,state:'queued',...}}；错误4xx JSON{error:中文说明}。request_id使用crypto.randomUUID()，同一份表单重试保留同一ID；内容变化可用新ID，提交中禁用提交按钮防连点，失败保留内容，不自动重试。成功后刷新loadWorkbenchData、选中新任务并显示“已创建，等待 Agent 领取”，不要暗示模型启动或自动唤醒。
+额外在选中任务详情显示只读领取指令文本，完整任务ID和绑定项目路径，要求原生Antigravity先workbench_status核对项目再workbench_get/claim，完成后submit等待主脑复审。展示文本即可，无需剪贴板工具。没有任务时不显示指令。仅为queued显示建议领取，其他状态明确不得重复派发。
+验收：c1仅三份UI文件；c2表单校验/提交中防重/失败保留/成功选中新任务；c3生成完整ID和项目的真实指令，不声称自动启动；c4 node --check app.js通过、键盘与窄屏结构合理。自行读相关UI文件，报告实测而非猜测。

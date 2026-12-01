@@ -1,0 +1,184 @@
+"""C-drive self-contained Model Cards, Workflow Settings, and Zero-Token WorkBuddy ACP Refresh.
+
+Replaces E-drive `models.json`, `workflow_settings.py`, and `workbuddy_worker.refresh_catalog`
+with zero dependency on `E:\\multi-agent-collaboration-main`.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+import model_strength_switch as mss
+
+__all__ = ["ModelCardsStore", "refresh_workbuddy_catalog_standalone"]
+
+DEFAULT_WORKFLOW = {
+    "version": 2,
+    "enabled": True,
+    "paid_allowed": True,
+    "enforce_paid_budget": False,
+    "enforce_model_call_limit": False,
+    "task_budget_cny": 1.0,
+    "daily_budget_cny": 5.0,
+    "max_model_calls": 6,
+    "model_scope": "all",
+}
+
+
+class ModelCardsStore:
+    """Manages `.workbench/models.json`, `.workbench/workflow.json`, and `.workbench/workbuddy.json`."""
+
+    def __init__(self, project):
+        self.project = Path(project).resolve(strict=True)
+        self.wb_dir = self.project / ".workbench"
+        self.wb_dir.mkdir(exist_ok=True)
+        self.models_file = self.wb_dir / "models.json"
+        self.workflow_file = self.wb_dir / "workflow.json"
+        self.wb_cfg_file = self.wb_dir / "workbuddy.json"
+        self._ensure_defaults()
+
+    def _ensure_defaults(self) -> None:
+        if not self.workflow_file.exists():
+            self.workflow_file.write_text(json.dumps(DEFAULT_WORKFLOW, ensure_ascii=False, indent=2), encoding="utf-8")
+        if not self.wb_cfg_file.exists():
+            self.wb_cfg_file.write_text(
+                json.dumps({"home": r"D:\workbuddy", "profile": str(Path.home() / ".workbuddy"), "models": []}, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        if not self.models_file.exists():
+            seed = {
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+                "cards": [
+                    {"id": "wb-dsv4pro", "host": "workbuddy", "model": "deepseek-v4-pro", "tier": "flagship", "default_effort": "high", "enabled": True},
+                    {"id": "wb-hy4flash", "host": "workbuddy", "model": "hy4flash", "tier": "fast", "default_effort": "enabled", "enabled": True},
+                    {"id": "wb-dsv41flash", "host": "workbuddy", "model": "deepseek-v4.1-flash", "tier": "fast", "default_effort": "enabled", "enabled": True},
+                    {"id": "cx-astra", "host": "codex", "model": "gpt-6-astra", "tier": "flagship", "default_effort": "medium", "enabled": True},
+                    {"id": "oc-dsv41flash", "host": "opencode", "model": "opencode-go/deepseek-v4.1-flash", "tier": "fast", "default_effort": "medium", "enabled": True},
+                    {"id": "local-ds7b", "host": "local", "model": "ds7b-fast:latest", "tier": "local", "default_effort": "default", "enabled": True},
+                ],
+            }
+            self.models_file.write_text(json.dumps(seed, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def list_cards(self) -> list[dict]:
+        data = json.loads(self.models_file.read_text(encoding="utf-8"))
+        return list(data.get("cards") or [])
+
+    def upsert_card(self, card: dict) -> list[dict]:
+        data = json.loads(self.models_file.read_text(encoding="utf-8"))
+        cards = list(data.get("cards") or [])
+        cid = str(card.get("id") or f"{card.get('host','custom')}-{card.get('model','m')}")
+        clean = {
+            "id": cid,
+            "host": str(card.get("host") or "api"),
+            "model": str(card.get("model") or ""),
+            "tier": str(card.get("tier") or "standard"),
+            "default_effort": str(card.get("default_effort") or "default"),
+            "enabled": bool(card.get("enabled", True)),
+        }
+        replaced = False
+        for i, existing in enumerate(cards):
+            if existing.get("id") == cid:
+                cards[i] = clean
+                replaced = True
+                break
+        if not replaced:
+            cards.append(clean)
+        data["cards"] = cards
+        data["updated_at"] = datetime.now(timezone.utc).isoformat()
+        self.models_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        return cards
+
+    def get_workflow_settings(self) -> dict:
+        return json.loads(self.workflow_file.read_text(encoding="utf-8"))
+
+    def get_workbuddy_config(self) -> dict:
+        return json.loads(self.wb_cfg_file.read_text(encoding="utf-8"))
+
+    def save_workbuddy_catalog(self, catalog_info: dict) -> None:
+        cfg = self.get_workbuddy_config()
+        cfg.update(catalog_info)
+        cfg["updated_at"] = datetime.now(timezone.utc).isoformat()
+        self.wb_cfg_file.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def refresh_workbuddy_catalog_standalone(wb_home: str, wb_profile: str) -> dict:
+    """Zero-token standalone ACP handshake with WorkBuddy to refresh models & thought_level."""
+    home = Path(wb_home).resolve(strict=True)
+    profile = Path(wb_profile).resolve(strict=True)
+    exe = home / "WorkBuddy.exe"
+    cli = home / "resources/app.asar.unpacked/cli/bin/codebuddy"
+    if not exe.is_file() or not cli.is_file():
+        raise ValueError(f"WorkBuddy installation incomplete at {home}")
+
+    pre = mss.discover_workbuddy_models(str(profile), None)
+    env = {
+        k: v for k, v in os.environ.items()
+        if not any(tok in k.upper() for tok in ("TOKEN", "SECRET", "API_KEY", "ELECTRON", "NODE_"))
+    }
+    env.update({
+        "CODEBUDDY_CONFIG_DIR": str(profile),
+        "WORKBUDDY_CONFIG_DIR": str(profile),
+        "ELECTRON_RUN_AS_NODE": "1",
+        "CODEBUDDY_FORCE_LITE_WB_BUNDLE": "1",
+        "CODEBUDDY_DISABLE_COMPILE_CACHE": "1",
+        "DISABLE_TELEMETRY": "1",
+        "CODEBUDDY_DISABLE_IDE": "1",
+        "SERVER__PORT": "0",
+        "SERVER__HOST": "127.0.0.1",
+    })
+    if pre.get("acc_product_config_path"):
+        env["ACC_PRODUCT_CONFIG_PATH"] = pre["acc_product_config_path"]
+
+    args = [
+        str(exe), str(cli), "--serve", "--acp", "--no-session-persistence",
+        "--tools", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+    ]
+    with tempfile.TemporaryDirectory(prefix="wb-c-catalog-") as tmp:
+        proc = subprocess.Popen(
+            args,
+            cwd=tmp,
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+
+        def _rpc(req_id: int, method: str, params: dict) -> dict:
+            proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}) + "\n")
+            proc.stdin.flush()
+            while True:
+                line = proc.stdout.readline()
+                if not line:
+                    raise RuntimeError("WorkBuddy ACP closed unexpectedly")
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    continue
+                if msg.get("id") == req_id:
+                    return msg.get("result") or {}
+
+        try:
+            _rpc(1, "initialize", {
+                "protocolVersion": 1,
+                "clientInfo": {"name": "c-workbench-catalog", "version": "2.3"},
+                "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False},
+            })
+            session_res = _rpc(2, "session/new", {"cwd": tmp, "mcpServers": []})
+            parsed = mss.discover_workbuddy_models(str(profile), session_res)
+            return parsed
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except Exception:
+                proc.kill()

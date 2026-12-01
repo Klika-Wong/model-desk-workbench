@@ -1,0 +1,46 @@
+{
+  "criteria": [
+    {
+      "id": "c1",
+      "status": "pass",
+      "evidence": [
+        {
+          "source": "reviewer_inspection",
+          "detail": "Inspected actual two-file worker scope; main fixes confined to type guard and inconsistent tests."
+        }
+      ]
+    },
+    {
+      "id": "c2",
+      "status": "pass",
+      "evidence": [
+        {
+          "source": "reviewer_test",
+          "detail": "10 independent directional tests now pass: inclusive dates/leap year/range bounds, exact filter, sorted copied hours and CLI.",
+          "exit_code": 0
+        }
+      ]
+    },
+    {
+      "id": "c3",
+      "status": "pass",
+      "evidence": [
+        {
+          "source": "reviewer_inspection",
+          "detail": "Real captured data:November30 days,one observed day,value287; other dates remain null,zero observations. Unknown requires null and actual0 remains0."
+        }
+      ]
+    },
+    {
+      "id": "c4",
+      "status": "pass",
+      "evidence": [
+        {
+          "source": "reviewer_test",
+          "detail": "Reviewer ran10 tests exit0 and independently generated real calendar.json; worker corrective suite originally failed, main takeover retained.",
+          "exit_code": 0
+        }
+      ]
+    }
+  ]
+}
