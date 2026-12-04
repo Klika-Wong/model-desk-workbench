@@ -15,6 +15,17 @@ export default function ContextStudio() {
   layoutRef.current = { nodes, edges };
   const reload = useCallback(async () => { const current = ++generation.current; const result = await request<MemoryData>('/memory?stage=all&q='); if (current !== generation.current) return; setMemory(result); setSettings(result.settings); setNodes(previous => { const saved = initialized.current ? previous : result.canvas_layout?.nodes || []; const folders = saved.filter(n => n.type === 'folder'); const entries = result.entries.map((entry, i) => { const existing = saved.find(n => n.id === entry.id || (n.data?.entry as MemoryEntry)?.id === entry.id); return { ...existing, id: entry.id, type: 'memory', position: existing?.position || { x: 70 + (i % 3) * 280, y: 95 + Math.floor(i / 3) * 220 }, data: { ...existing?.data, entry }, style: { width: 246 } } as Node; }); return [...folders, ...entries]; }); if (!initialized.current) setEdges(result.canvas_layout?.edges || []); initialized.current = true; }, []);
   useEffect(() => { void act(reload); void act(async () => setRules(await request<FileTree>('/files/tree?only_changed=false'))); return () => { generation.current++; }; }, [act, reload, epoch]);
+  useEffect(() => {
+    if (!drawer || importing) return;
+    const dismiss = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.isComposing && !document.querySelector('[aria-modal="true"]')) {
+        setDrawer(false);
+        e.stopPropagation();
+      }
+    };
+    document.addEventListener('keydown', dismiss);
+    return () => document.removeEventListener('keydown', dismiss);
+  }, [drawer, importing]);
   const persist = useCallback((layout: { nodes: Node[]; edges: Edge[] }) => { const clean = { version: 1, nodes: layout.nodes.map(({ selected: _selected, dragging: _dragging, hidden: _hidden, ...node }) => node), edges: layout.edges.map(({ selected: _selected, hidden: _hidden, ...edge }) => edge) }; saveQueue.current = saveQueue.current.then(async () => { await request('/memory/canvas', { layout: clean }); setSaveStatus('布局已同步'); }).catch(e => { setSaveStatus('保存失败，点击重试'); notify(e.message, true); }); }, [notify]);
   useEffect(() => { if (!dirty) return; setSaveStatus('正在保存布局…'); const timer = window.setTimeout(() => persist(layoutRef.current), 650); return () => clearTimeout(timer); }, [dirty, persist]);
 

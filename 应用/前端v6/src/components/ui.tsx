@@ -1,8 +1,32 @@
 import { useEffect, useRef, type ReactNode, type PointerEvent } from 'react';
 import { X } from 'lucide-react';
+export function useDialogFocus<T extends HTMLElement>(close: () => void) {
+  const ref = useRef<T>(null);
+  const onClose = useRef(close);
+  onClose.current = close;
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    const previous = document.activeElement as HTMLElement | null;
+    const selector = 'button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled),[tabindex="0"]';
+    (dialog.querySelector<HTMLElement>('[data-autofocus]') || dialog.querySelector<HTMLElement>(selector))?.focus();
+    function handle(e: KeyboardEvent) {
+      if (e.isComposing || !dialog?.contains(document.activeElement)) return;
+      if (e.key === 'Escape') { e.stopPropagation(); onClose.current(); return; }
+      if (e.key !== 'Tab') return;
+      const items = [...dialog.querySelectorAll<HTMLElement>(selector)].filter(item => item.getClientRects().length);
+      const first = items[0], last = items.at(-1);
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last?.focus(); }
+      if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first?.focus(); }
+    }
+    document.addEventListener('keydown', handle);
+    return () => { document.removeEventListener('keydown', handle); if (previous?.isConnected) previous.focus(); };
+  }, []);
+  return ref;
+}
+
 export function Modal({ title, close, children, wide = false }: { title: string; close: () => void; children: ReactNode; wide?: boolean }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => { const previous = document.activeElement as HTMLElement; (ref.current?.querySelector<HTMLElement>('[data-autofocus]') || ref.current?.querySelector<HTMLElement>('input,textarea,select,button'))?.focus(); const handler = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } if (e.key === 'Tab') { const nodes = [...(ref.current?.querySelectorAll<HTMLElement>('button:not(:disabled),input,textarea,select,[tabindex="0"]') || [])]; const first = nodes[0], last = nodes[nodes.length - 1]; if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last?.focus(); } else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first?.focus(); } } }; document.addEventListener('keydown', handler); return () => { document.removeEventListener('keydown', handler); previous?.focus(); }; }, [close]);
+  const ref = useDialogFocus<HTMLDivElement>(close);
   return <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) close(); }}><div ref={ref} role="dialog" aria-modal="true" aria-label={title} className={`modal ${wide ? 'wide' : ''}`}><div className="pane-heading"><strong>{title}</strong><button className="icon-button" onClick={close} aria-label="关闭"><X size={16}/></button></div><div className="modal-body">{children}</div></div></div>;
 }
 export function Empty({ icon, title, children }: { icon?: ReactNode; title: string; children?: ReactNode }) { return <div className="empty">{icon && <div className="empty-icon">{icon}</div>}<strong>{title}</strong><div className="muted">{children}</div></div>; }
