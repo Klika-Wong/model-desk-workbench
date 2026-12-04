@@ -267,3 +267,7 @@
 Token 年度和小时统计支持 `quality=actual|estimated`。默认仅累计实测值；选择 estimated 后 value 与 measured 分别为该口径的和及有值的记录数。逐次明细的输入输出始终为实测值。
 
 年度视图附 `model_slots`，键为型号、值为持久化的配色编号。桌面按色相自上而下排布，地图和折线按同一型号合并宿主。模型颜色与日用量亮度在浅、深主题中共用。
+
+### 产物恢复核验
+
+`recover(action=submit)` 保存本次调用 ID、原异常、读取端 PID、路径及预期产物的 SHA-256。在有原调用 ID 且每个预期文件均有原始变更哈希的失败阶段，可提交相同文件供人工验收。恢复只读取产物。Windows 文件占用或权限拒绝时，阶段保留原状态并记录 evidence_failure。用户接受阶段时重新校验已恢复文件，成功后 acceptance_receipt 保存调用 ID、目标分支和文件哈希。artifact_acceptance.py 支持从桌面外复查同一次操作。

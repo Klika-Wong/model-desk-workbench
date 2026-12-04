@@ -318,7 +318,35 @@ class V6BackendTests(unittest.TestCase):
         self.assertEqual(recovered["state"], "submitted")
         self.assertEqual(len(calls), 1)
         self.assertEqual(len(recovered["stages"][0]["recovery_log"]), 1)
+        original = (self.root / "proof.txt").read_bytes()
+        entry = recovered["stages"][0]["recovery_log"][0]
+        self.assertEqual(entry["call_id"], recovered["stages"][0]["call_id"])
+        self.assertEqual(entry["artifacts"]["proof.txt"], hashlib.sha256(original).hexdigest())
+        (self.root / "proof.txt").write_text("different", encoding="utf8")
+        with self.assertRaisesRegex(ValueError, "产物已改变"):
+            manager.verdict(rid, "s1", dict(action="accept"))
+        (self.root / "proof.txt").write_bytes(original)
         self.assertEqual(manager.verdict(rid, "s1", dict(action="accept"))["state"], "accepted")
+
+    def test_failed_call_may_submit_only_its_original_artifact(self):
+        self.init_git()
+        def execute(selection, cwd, prompt, emit, cancel_event, **kwargs):
+            (cwd / "proof.txt").write_bytes(b"original")
+            return dict(ok=False, output="partial", error="connection closed")
+        manager = self.manager(execute)
+        spec = stage(expected_artifacts=["proof.txt"])
+        rid = manager.create(dict(stages=[spec], allow_failover=False, isolate_worktree=True))["run_id"]
+        run = manager.wait(rid)
+        self.assertEqual(run["state"], "failed")
+        proof = Path(run["worktree_path"]) / "proof.txt"
+        data = dict(action="submit", expected_attempt=1, notes="核对已有文件")
+        proof.write_bytes(b"replacement")
+        with self.assertRaisesRegex(ValueError, "哈希不一致"):
+            manager.recover(rid, "s1", data)
+        proof.write_bytes(b"original")
+        result = manager.recover(rid, "s1", data)
+        self.assertEqual(result["state"], "submitted")
+        self.assertEqual(result["stages"][0]["call_id"], run["stages"][0]["call_id"])
 
     def test_cancelled_run_recovers_stage_and_unstarted_dependents(self):
         started = threading.Event()
@@ -529,6 +557,11 @@ class V6BackendTests(unittest.TestCase):
         self.assertEqual(accepted["state"], "accepted")
         self.assertTrue((self.root / "new.txt").is_file())
         self.assertFalse(wt.exists())
+        from artifact_acceptance import report
+        audit = report(self.root, run["run_id"], "s1")
+        self.assertTrue(audit["reference_matches"])
+        self.assertTrue(audit["committed_files_match"])
+        self.assertEqual(audit["committed_sha256"]["new.txt"], new["sha256"])
         self.assertEqual(self.git("branch", "--show-current"), original_branch)
 
     def test_chinese_multiword_memory_and_single_use_internal_grants(self):
@@ -607,6 +640,7 @@ class V6BackendTests(unittest.TestCase):
         script = ("import json,sys,time\n"
                   "print(json.dumps({'type':'thread.started','thread_id':'native-own'}),flush=True)\n"
                   "print(json.dumps({'type':'item.completed','item':{'id':'a','type':'agent_message','text':'first'}}),flush=True)\n"
+                  "print(json.dumps({'type':'error','message':'Reconnecting... 1/5'}),flush=True)\n"
                   "print('stderr-live',file=sys.stderr,flush=True)\n"
                   "time.sleep(.4)\n"
                   "print(json.dumps({'type':'turn.completed','usage':{'input_tokens':25,'output_tokens':5}}),flush=True)\n")

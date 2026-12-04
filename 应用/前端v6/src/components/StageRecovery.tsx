@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { RefreshCw } from 'lucide-react';
-import type { Run, Stage } from '../types/v6';
+import type { EvidenceFailure, Run, Stage } from '../types/v6';
 import { Badge } from './ui';
 
 export function StageInputs({ stage }: { stage: Stage }) {
@@ -13,10 +13,15 @@ export function StageInputs({ stage }: { stage: Stage }) {
       <p>此轮尚无派发快照。</p>}</details>;
 }
 
+function ReadFailure({failure}:{failure:EvidenceFailure}) {
+  return <p className="small">取证进程 PID {failure.process_id} · {failure.winerror!=null ? "WinError "+failure.winerror : "errno "+failure.errno}<br/><code>{failure.path}</code></p>;
+}
+
 export function StageHistory({ stage }: { stage: Stage }) {
-  if (!stage.attempt_history?.length && !stage.recovery_log?.length) return null;
+  if (!stage.evidence_failure && !stage.attempt_history?.length && !stage.recovery_log?.length) return null;
   return <details className="thinking">
     <summary>执行与恢复记录 · 当前第 {stage.attempt || 1} 轮</summary>
+    {stage.evidence_failure && <ReadFailure failure={stage.evidence_failure}/>}
     {stage.attempt_history?.map((old, i) => <details key={i}>
       <summary>第 {old.attempt || 1} 轮 <Badge state={old.state}/></summary>
       <StageInputs stage={old}/>
@@ -25,9 +30,11 @@ export function StageHistory({ stage }: { stage: Stage }) {
       <pre>{old.output || '无输出记录'}</pre>
       {old.stderr && <pre className="stderr">{old.stderr}</pre>}
     </details>)}
-    {stage.recovery_log?.map((record, i) => <p key={i} className="small">
+    {stage.recovery_log?.map((record, i) => <div key={i} className="small">
       {new Date(record.at).toLocaleString('zh-CN')} · {record.action === 'retry' ? '重新执行' : '恢复待验收'}：{record.notes}
-    </p>)}
+      {record.call_id && <p>调用 ID · <code>{record.call_id}</code></p>}
+      {Object.entries(record.artifacts || {}).map(([path,hash])=><p key={path}>{path} · SHA-256<br/><code>{hash}</code></p>)}
+    </div>)}
   </details>;
 }
 
@@ -41,7 +48,9 @@ export default function StageRecovery({ run, stage, busy, action }: {
   if (run.worktree_closed) return <div className="error-inline">隔离工作区已关闭，请新建任务。</div>;
   const dependencies = Array.isArray(stage.depends_on) ? stage.depends_on : stage.depends_on ? [stage.depends_on] : [];
   const upstreamReady = dependencies.every(id => run.stages.some(s => s.stage_id === id && s.state === 'accepted'));
-  const canSubmit = ['pending_recovery', 'cancelled', 'submitted'].includes(stage.state);
+  const recorded = new Set(stage.changed_files?.filter(file=>file.sha256).map(file=>file.path));
+  const canSubmit = ['pending_recovery', 'cancelled', 'submitted'].includes(stage.state) ||
+    (stage.state === 'failed' && !!stage.call_id && stage.expected_artifacts.length>0 && stage.expected_artifacts.every(path=>recorded.has(path)));
   const disabled = busy || !notes.trim() || !upstreamReady || run.stages.some(s => ['running', 'reviewing'].includes(s.state));
   const recover = (mode: string) => action('recover', { action: mode, notes: notes.trim(), expected_attempt: stage.attempt || 1 });
   return <div className="acceptance stage-recovery">

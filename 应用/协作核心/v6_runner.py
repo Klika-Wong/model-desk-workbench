@@ -19,6 +19,7 @@ import uuid
 import httpx
 from pool_router import route_with_failover
 import stage_executors
+from artifact_acceptance import inspect_artifacts
 import worktree_runner
 from workspace_tree import resolve_effective_rules
 from v6_store import V6Store, dependencies, digest, dumps, now, safe_relative
@@ -188,6 +189,7 @@ class StreamingExecutor:
         ended = set()
         started = time.monotonic()
         failure = ""
+        reconnect_error = ""
         try:
             while len(ended) < 2:
                 if cancel_event.is_set():
@@ -217,8 +219,12 @@ class StreamingExecutor:
                     on_native_session(event.get("thread_id", ""))
                 if kind in ("error", "turn.failed"):
                     detail = event.get("error") or event.get("message") or event
-                    failure = dumps(detail) if isinstance(detail, dict) else str(detail)
-                    emit("stderr", failure + "\n")
+                    message = dumps(detail) if isinstance(detail, dict) else str(detail)
+                    if host == "codex" and kind == "error" and message.startswith("Reconnecting..."):
+                        reconnect_error = message
+                    else:
+                        failure = message
+                    emit("stderr", message + "\n")
                 text, channel = "", "stdout"
                 if host == "codex":
                     item = event.get("item") or {}
@@ -233,6 +239,8 @@ class StreamingExecutor:
                         text = text[len(previous):] if text.startswith(previous) else text
                     elif item:
                         channel, text = "tool", dumps(item) + "\n"
+                    if kind == "turn.completed":
+                        reconnect_error = ""
                     raw_usage = event.get("usage")
                     if isinstance(raw_usage, dict) and kind == "turn.completed":
                         self._usage_add(usage, raw_usage)
@@ -272,9 +280,10 @@ class StreamingExecutor:
             kill_process_tree(proc)
             for worker in readers:
                 worker.join(2)
+        failure = failure or reconnect_error
         return dict(ok=code == 0 and not failure and not cancel_event.is_set(), output="".join(output),
                     stderr="".join(errors), error=failure or ("" if code == 0 else "".join(errors) or f"{host} exit={code}"),
-                    usage=usage, cancelled=cancel_event.is_set(), result_unknown="结果未知" in failure)
+                    usage=usage, cancelled=cancel_event.is_set(), result_unknown=bool(reconnect_error) or "结果未知" in failure)
 
     @staticmethod
     def _usage_add(target, source):
@@ -459,15 +468,31 @@ class RunManager:
             if any(s["stage_id"] != stage_id and s["stage_id"] in downstream and
                    s["state"] not in ("waiting", "ready", "cancelled") for s in run["stages"]):
                 raise ValueError("下游已有执行结果，请新建任务重做以保留已有验收记录")
-            if action == "submit" and stage["state"] not in ("pending_recovery", "cancelled", "submitted"):
-                raise ValueError("失败或退回阶段须重新执行")
-            evidence = self.diff(run_id)
-            if action == "submit":
-                for rel in stage["expected_artifacts"]:
-                    if not safe_relative(Path(run["worktree_path"] or self.store.project), rel).is_file():
-                        raise ValueError(f"预期产物不存在：{rel}")
+            failed_manifest = {item["path"]: item.get("sha256") for item in stage.get("changed_files", [])}
+            if action == "submit" and stage["state"] == "failed":
+                if not (stage.get("call_id") and stage["expected_artifacts"] and
+                        all(failed_manifest.get(p) for p in stage["expected_artifacts"])):
+                    raise ValueError("失败阶段缺少原调用的产物证据，须重新执行")
+            elif action == "submit" and stage["state"] not in ("pending_recovery", "cancelled", "submitted"):
+                raise ValueError("退回阶段须重新执行")
+            try:
+                evidence = self.diff(run_id)
+                artifacts = inspect_artifacts(Path(run["worktree_path"] or self.store.project),
+                                              stage["expected_artifacts"]) if action == "submit" else {}
+            except PermissionError as exc:
+                failure = self._read_failure(exc)
+                self._update(run_id, lambda r: self._stage(r, stage_id).update(evidence_failure=failure))
+                raise ValueError("当前进程无法读取产物，请解除文件占用或恢复读权后重试") from exc
+            if action == "submit" and stage["state"] == "failed" and any(
+                    sha != failed_manifest.get(rel) for rel, sha in artifacts.items()):
+                raise ValueError("现有产物与原调用记录的哈希不一致")
             record = dict(action=action, notes=notes.strip(), from_state=stage["state"],
-                          previous_error=stage.get("error", ""), at=now(), attempt=stage.get("attempt", 1))
+                          previous_error=stage.get("error", ""), at=now(), attempt=stage.get("attempt", 1),
+                          call_id=stage.get("call_id", ""))
+            if action == "submit":
+                record["artifacts"] = artifacts
+                if stage.get("evidence_failure"):
+                    record["evidence_failure"] = stage["evidence_failure"]
             def change(r):
                 s = self._stage(r, stage_id)
                 if action == "retry":
@@ -479,6 +504,7 @@ class RunManager:
                              usage={**{k: None for k in TOKEN_FIELDS}, "quality": "unknown"},
                              handoff_sha256="", changed_files=[], review=None, verdict_notes="",
                              accepted_evidence_sha256="", interrupted_from="", input_audit=None,
+                             evidence_failure=None, acceptance_receipt=None,
                              retry_context=dict(notes=notes.strip(), verdict_notes=snapshot.get("verdict_notes", ""),
                                                 previous_error=snapshot.get("error", ""),
                                                 previous_output=snapshot.get("output", "")[-8000:]))
@@ -589,6 +615,11 @@ class RunManager:
                       output=result.get("output") or "".join(chunks), error="" if route["ok"] else route["reason"])
         return result
 
+    @staticmethod
+    def _read_failure(exc):
+        return dict(at=now(), operation="read_evidence", process_id=os.getpid(), path=str(exc.filename or ""),
+                    errno=exc.errno, winerror=getattr(exc, "winerror", None))
+
     def _execute_stage(self, run, stage, cancel):
         rid, sid = run["run_id"], stage["stage_id"]
         def claim(r):
@@ -630,11 +661,13 @@ class RunManager:
         self._update(rid, lambda r: self._stage(r, sid).update(input_audit=audit))
         result = self._call(run, stage, prompt, cancel)
         evidence_error = ""
+        failure = None
         try:
             evidence = self.diff(rid)
         except PermissionError as exc:
             evidence = None
             filename = Path(exc.filename).name if exc.filename else "变更文件"
+            failure = self._read_failure(exc)
             evidence_error = f"无法读取产物 {filename}。请核对文件访问权限后恢复验收。"
 
         def finish(r):
@@ -647,7 +680,7 @@ class RunManager:
                 "submitted" if result["ok"] else "pending_recovery" if route["needs_manual_recovery"] else "failed")
             if evidence_error and state == "submitted":
                 state = "pending_recovery"
-            s.update(state=state, call_id=result["call_id"], duration_ms=result["duration_ms"],
+            s.update(state=state, evidence_failure=failure, call_id=result["call_id"], duration_ms=result["duration_ms"],
                      output=result["output"], stderr=result["stderr"], error=evidence_error or result["error"],
                      requested_config=route["requested_config"], applied_config=route["applied_config"],
                      failover_attempts=route["failover_attempts"], usage=usage, changed_files=evidence["files"] if evidence else [],
@@ -726,9 +759,16 @@ class RunManager:
             if run["state"] == "cancelled" or stage["state"] != "submitted":
                 raise ValueError("只能验收已提交阶段")
             evidence = self.diff(run_id)
-            for rel in data.get("artifact_paths", []) or stage["expected_artifacts"]:
-                if action == "accept" and not safe_relative(Path(run["worktree_path"] or self.store.project), rel).is_file():
-                    raise ValueError(f"预期产物不存在：{rel}")
+            receipt = None
+            if action == "accept":
+                hashes = inspect_artifacts(Path(run["worktree_path"] or self.store.project),
+                                           [*stage["expected_artifacts"], *(data.get("artifact_paths") or [])])
+                restored = next((r for r in reversed(stage.get("recovery_log", []))
+                                 if r["action"] == "submit" and r.get("attempt") == stage.get("attempt", 1)), {})
+                if any(hashes.get(rel) != sha for rel, sha in restored.get("artifacts", {}).items()):
+                    raise ValueError("恢复后产物已改变，请重新核对或退回重做")
+                receipt = dict(at=now(), call_id=stage.get("call_id"), artifacts=hashes,
+                               target_branch=run.get("original_branch"))
             if data.get("merge_worktree"):
                 if action != "accept" or any(s["state"] != "accepted" for s in run["stages"] if s["stage_id"] != stage_id):
                     raise ValueError("合并前必须验收全部阶段")
@@ -736,6 +776,8 @@ class RunManager:
                 if current != run.get("original_branch"):
                     raise ValueError("原分支已切换，拒绝合并")
                 if run["worktree_path"]:
+                    receipt["git_blob_ids"] = {rel: worktree_runner._git(Path(run["worktree_path"]), "hash-object",
+                        "--path=" + Path(rel).as_posix(), "--", rel).stdout.strip() for rel in receipt["artifacts"]}
                     worktree_runner.merge_worktree(self.store.project, run_id)
             if data.get("discard_worktree"):
                 if action != "reject":
@@ -744,7 +786,7 @@ class RunManager:
                     worktree_runner.discard_worktree(self.store.project, run_id)
             def change(r):
                 self._stage(r, stage_id).update(state="accepted" if action == "accept" else "rejected",
-                                               verdict_notes=data.get("notes", ""), accepted_evidence_sha256=digest(evidence))
+                                               verdict_notes=data.get("notes", ""), acceptance_receipt=receipt, accepted_evidence_sha256=digest(evidence))
                 r["evidence"] = evidence
                 if data.get("merge_worktree") or data.get("discard_worktree"):
                     r["worktree_path"] = ""
