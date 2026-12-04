@@ -187,6 +187,20 @@ class V6BackendTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             manager.start(dag["run_id"], "s1")
 
+    def test_unreadable_artifact_retains_applied_config_and_dispatch_evidence(self):
+        manager = self.manager()
+        with patch.object(manager, "diff", side_effect=PermissionError(13, "permission denied", "proof.txt")):
+            run = manager.create(dict(stages=[stage()], isolate_worktree=False))
+            run = manager.wait(run["run_id"])
+        item = run["stages"][0]
+        self.assertEqual(item["state"], "pending_recovery")
+        self.assertTrue(item["call_id"])
+        self.assertTrue(item["applied_config"]["model"])
+        self.assertEqual(item["input_audit"]["rules"][0]["directory"], ".")
+        self.assertEqual(item["handoff_sha256"], "")
+        self.assertIn("proof.txt", item["error"])
+        self.assertEqual(len(self.store.ledger.export()["calls"]), 1)
+
     def test_rejected_upstream_never_unlocks_downstream(self):
         manager = self.manager()
         run = manager.create(dict(stages=[stage(), stage("s2", "s1")], isolate_worktree=False))
