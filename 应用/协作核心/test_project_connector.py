@@ -312,6 +312,45 @@ class McpStdioCase(unittest.TestCase):
 
         return asyncio.run(scenario())
 
+    def test_memory_partitions_across_stdio_clients(self):
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+
+        other = Path(self._tmp.name) / "other"
+        other.mkdir()
+
+        async def visit(project, name, write=False):
+            params = StdioServerParameters(command=sys.executable,
+                args=[str(HERE / "project_connector.py"), "--project", str(project), "serve", "--agent", name],
+                env={"PYTHONUTF8": "1", "WORKBENCH_MEMORY_HOME": self._tmp.name})
+            async with stdio_client(params) as (reader, writer), ClientSession(reader, writer) as client:
+                await client.initialize()
+
+                async def call(tool, **args):
+                    try:
+                        result = await asyncio.wait_for(client.call_tool(tool, args), timeout=20)
+                    except TimeoutError:
+                        self.fail(f"{tool} timed out for {name}")
+                    self.assertFalse(result.isError, tool)
+                    return result.structuredContent or json.loads(result.content[0].text)
+
+                if write:
+                    await call("workbench_private_note", title="draft", body="local")
+                    await call("workbench_memory_propose", actor=name, title="decision", body="team", kind="fact")
+                private = await call("workbench_private_recall", query="draft")
+                shared = await call("workbench_memory_search", query="decision", stage="")
+                public = await call("workbench_shared_catalog", scope="public")
+                self.assertEqual(public["tree"]["children"], [])
+                return private["total"], shared["total"]
+
+        async def scenario():
+            self.assertEqual(await visit(self.root, "codex", write=True), (1, 1))
+            self.assertEqual(await visit(self.root, "workbuddy"), (0, 1))
+            self.assertEqual(await visit(other, "codex"), (0, 0))
+            self.assertEqual(await visit(self.root, "codex"), (1, 1))
+
+        asyncio.run(scenario())
+
     def test_handshake_tools_and_status(self):
         init, tools, status = self._run_client()
         self.assertIsNotNone(getattr(init, "serverInfo", None))

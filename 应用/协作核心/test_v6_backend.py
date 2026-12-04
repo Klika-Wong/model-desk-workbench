@@ -110,6 +110,13 @@ class V6BackendTests(unittest.TestCase):
             project = next(p for p in result["projects"] if p["path"] == str(self.root))
             day, = project["days"]
             self.assertEqual((day["day"], day["calls"], day["input"], day["output"]), ("2026-02-01",52,0,None))
+            annual = dict(month="2026-01", view="contributions", project=str(self.root), metric="input_tokens")
+            measured, = client.get(endpoint, params=annual).json()["projects"][0]["days"]
+            self.assertEqual((measured["day"], measured["value"], measured["measured"]), ("2026-02-01", 0, 52))
+            hourly = dict(annual, view="hours", month="2026-02", day="2026-02-01", metric="output_tokens")
+            unknown, = client.get(endpoint, params=hourly).json()["hours"]
+            self.assertEqual((unknown["hour"], unknown["calls"], unknown["measured"], unknown["value"]), (4, 52, 0, None))
+            self.assertEqual(client.get(endpoint,params=dict(params, project=str(self.root), day="2026-02-01", hour=3)).json()["calls"], [])
             self.assertEqual(result["calls"], [])
             detail = client.get(endpoint, params=dict(params, project=str(self.root), offset=50)).json()
             self.assertEqual(len(detail["calls"]), 2)
@@ -701,6 +708,30 @@ class V6BackendTests(unittest.TestCase):
         terminal.wait("default", timeout=5)
         self.assertIsNotNone(terminal.sessions["default"]["proc"].poll())
 
+    def test_palette_extends_without_reassigning_models(self):
+        first = self.store.usage_model_slots(["beta", "gamma"])
+        extended = self.store.usage_model_slots(["alpha", "gamma", "beta"])
+        self.assertEqual({key: extended[key] for key in first}, first)
+        self.assertEqual(len(set(extended.values())), 3)
+        self.assertEqual(self.store.usage_model_slots(["gamma"]), {"gamma": first["gamma"]})
+
+    def test_private_desktop_note_requires_explicit_project_promotion(self):
+        client, _ = self.client()
+        private = "/api/v6/memory/private"
+        params = dict(project=str(self.root), client="codex")
+        with client, patch.dict("os.environ", WORKBENCH_MEMORY_HOME=self.temp.name):
+            note = client.post(private, json=dict(params, action="note", title="draft", body="local")).json()
+            source_id = note["entry_id"]
+            self.assertEqual(len(client.get(private, params=params).json()["entries"]), 1)
+            self.assertEqual(client.get(private, params=dict(params, client="other")).json()["entries"], [])
+            self.assertEqual(client.get("/api/v6/memory").json()["entries"], [])
+            promote = dict(params, action="propose-project", entry_id=source_id)
+            target = client.post(private, json=promote).json()["entry_id"]
+            self.assertEqual(client.post(private, json=promote).json()["entry_id"], target)
+            entry, = client.get("/api/v6/memory").json()["entries"]
+            self.assertEqual((entry["stage"], entry["title"]), ("candidate", "draft"))
+            self.assertFalse(client.post(private, json=dict(promote, project=str(self.root.parent))).json()["ok"])
+
     def test_scoped_sharing_only_delivers_selected_entries(self):
         site = self.root / "website-review-platform"
         sibling = self.root / "other-project"
@@ -708,7 +739,7 @@ class V6BackendTests(unittest.TestCase):
         sibling.mkdir()
         client, _ = self.client()
         api = "/api/v6/"
-        with client, patch("v6_server.Path.home", return_value=Path(self.temp.name)):
+        with client, patch.dict("os.environ", WORKBENCH_MEMORY_HOME=self.temp.name):
             def post(route, **body):
                 return client.post(api + route, json=body).json()
 

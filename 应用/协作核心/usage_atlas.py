@@ -30,18 +30,37 @@ def usage_atlas(roots, query):
     # Count each call once. Actual token sums stay NULL for unmeasured calls.
     native = "coalesce(json_extract(metadata,'$.record_origin'),'') LIKE '%-native-jsonl'"
     # Range narrows the indexed scan; the day cushion covers stored UTC offsets.
+    hourly = query.get("view") == "hours"
+    graph = query.get("view") == "contributions" or hourly
+    metric = query.get("metric", "requests")
+    if metric not in ("requests", "input_tokens", "output_tokens", "reasoning_tokens", "cache_read_tokens", "duration_ms"):
+        raise ValueError("未知统计指标")
+    quality = query.get("quality", "actual") if graph else "actual"
+    if quality not in ("actual", "estimated"):
+        raise ValueError("未知计量口径")
     last = first.replace(day=calendar.monthrange(first.year, first.month)[1])
     where = f"recorded_at >= ? AND recorded_at < ? AND strftime('%Y-%m', recorded_at, '+8 hours') = ? AND ({native}) = ?"
     args = [(first - timedelta(days=2)).isoformat(), (last + timedelta(days=3)).isoformat(), month, int(source == "native")]
+    if graph and not hourly:
+        where = where.replace("strftime('%Y-%m', recorded_at, '+8 hours')", "strftime('%Y', recorded_at, '+8 hours')")
+        args[:3] = [(date(first.year,1,1)-timedelta(days=2)).isoformat(),
+                    (date(first.year,12,31)+timedelta(days=3)).isoformat(), str(first.year)]
     local_day = "date(recorded_at,'+8 hours')"
-    if day and selected:
+    if day and selected and not graph:
         where += f" AND {local_day} = ?"
         args.append(day)
+    if "hour" in query:
+        hour = int(query["hour"])
+        if graph or not day or not selected or not 0 <= hour <= 23:
+            raise ValueError("请选择项目、日期和有效小时")
+        where += " AND CAST(strftime('%H',recorded_at,'+8 hours') AS INTEGER)=?"
+        args.append(hour)
+
     def observed(metric):
         return f"""(SELECT SUM(json_extract(value,'$.value')) FROM json_each(result,'$.observations')
-                    WHERE json_extract(value,'$.quality')='actual' AND json_extract(value,'$.metric')='{metric}')"""
+                    WHERE json_extract(value,'$.quality')='{quality}' AND json_extract(value,'$.metric')='{metric}')"""
     fields = f"{observed('input_tokens')} AS input, {observed('output_tokens')} AS output"
-    rows, calls = [], []
+    rows, calls, hours = [], [], []
     for path, name in projects.items():
         if selected and selected != path:
             continue
@@ -61,6 +80,23 @@ def usage_atlas(roots, query):
                 conn.execute("BEGIN")
                 if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='call_records'").fetchone():
                     continue
+                if graph:
+                    value = observed(metric)
+                    if quality == "actual" and metric == "requests":
+                        value = "1"
+                    elif quality == "actual" and metric == "duration_ms":
+                        value = f"coalesce({value},json_extract(result,'$.duration_ms'))"
+                    fields_graph = f"json_extract(metadata,'$.agent') host, json_extract(metadata,'$.model') model, {value} value"
+                    sql = f"""SELECT day,host,model,count(*) calls,count(value) measured,sum(value) value
+                              FROM (SELECT {local_day} day,{fields_graph} FROM call_records WHERE {where})
+                              GROUP BY day,host,model ORDER BY day,host,model"""
+                    item.update(status="ready", days=[] if hourly else [dict(r) for r in conn.execute(sql,args)])
+                    if day:
+                        sql = f"""SELECT hour,host,model,count(*) calls,count(value) measured,sum(value) value FROM
+                                (SELECT CAST(strftime('%H',recorded_at,'+8 hours') AS INTEGER) hour,{fields_graph}
+                                 FROM call_records WHERE {where} AND {local_day}=?) GROUP BY hour,host,model"""
+                        hours.extend(dict(r, project=path) for r in conn.execute(sql,[*args,day]))
+                    continue
                 daily = f"""SELECT day, count(*) AS calls, sum(input) AS input, sum(output) AS output,
                         count(input) AS measured_input, count(output) AS measured_output
                         FROM (SELECT {local_day} AS day, {fields} FROM call_records WHERE {where})
@@ -75,4 +111,4 @@ def usage_atlas(roots, query):
         except (OSError, ValueError, sqlite3.Error):
             item.update(status="unavailable", days=[])
     return dict(month=month, day_count=calendar.monthrange(first.year, first.month)[1],
-                projects=rows, calls=calls, offset=offset)
+                projects=rows, calls=calls, offset=offset, hours=hours)

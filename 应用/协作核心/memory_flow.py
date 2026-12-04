@@ -7,6 +7,8 @@ SQLite 索引与 FTS5 只是可丢弃的投影，随时可以由 JSONL 100% 重�
 """
 from __future__ import annotations
 
+from contextlib import closing
+from functools import wraps
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -231,6 +233,22 @@ def _proc_error(proc):
 # 主类
 # ---------------------------------------------------------------------------
 
+def _serialized(operation):
+    """Give each project one cross-process writer for its event stream and cursors."""
+    @wraps(operation)
+    def run(store, *args, **kwargs):
+        lock = store.root / "writer.sqlite3"
+        for suffix in ("", "-journal", "-wal", "-shm"):
+            path = Path(str(lock) + suffix)
+            _unlinked(path)
+            if path.exists() and path.stat().st_nlink > 1:
+                raise MemoryFlowError("linked memory lock")
+        with closing(sqlite3.connect(lock, timeout=30)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            return operation(store, *args, **kwargs)
+    return run
+
+
 class MemoryFlow:
     def __init__(self, project, *, clock=None):
         self.project = _validated_project(project)
@@ -246,6 +264,12 @@ class MemoryFlow:
         self._fts5_available = False
         self._grants_wrapped = False
         self._cursors_wrapped = False
+        _unlinked(self.root)
+        self.root.mkdir(exist_ok=True)
+        self._initialize()
+
+    @_serialized
+    def _initialize(self):
         self._ensure_storage()
         self.settings = self._load_settings()
         self._init_version_control()
@@ -503,6 +527,7 @@ class MemoryFlow:
             handle.flush()
             os.fsync(handle.fileno())
 
+    @_serialized
     def _append_raw(self, *, actor, event_type, kind, payload, entry_id=None,
                     evidence=None, fact_time="unknown", scope="project",
                     grant=None, commit=True):
@@ -833,6 +858,7 @@ class MemoryFlow:
         self._fts5_available = fts5
         return fts5
 
+    @_serialized
     def rebuild_index(self, reference_now=None):
         reference = self._now() if reference_now is None else _parse_dt(reference_now)
         events = self._load_events()
@@ -853,6 +879,10 @@ class MemoryFlow:
             "fts5": fts5,
             "rebuilt_at": _iso(reference),
         }
+
+    @_serialized
+    def get_entry(self, entry_id):
+        return self._project_events(self._load_events()).get(entry_id)
 
     def _row_to_entry(self, row):
         def decode(value, fallback):
@@ -986,6 +1016,7 @@ class MemoryFlow:
         payload = {"readers": cursors} if self._cursors_wrapped else cursors
         self._write_json(self.cursors_path, payload)
 
+    @_serialized
     def feed(self, reader_id, advance=True):
         reader = str(reader_id).strip()
         if not reader:
@@ -1043,6 +1074,7 @@ class MemoryFlow:
         try:
             return subprocess.run(
                 [git, *args],
+                stdin=subprocess.DEVNULL,
                 cwd=str(cwd),
                 capture_output=True,
                 text=True,

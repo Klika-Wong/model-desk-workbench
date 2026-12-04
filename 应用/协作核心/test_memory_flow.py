@@ -69,6 +69,19 @@ class MemoryFlowTest(unittest.TestCase):
 
     # -- 事件与索引 --------------------------------------------------------
 
+    def test_concurrent_clients_produce_distinct_event_positions(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        with tempfile.TemporaryDirectory() as directory:
+            def write(i):
+                flow = MemoryFlow(directory)
+                return flow.append_event("app" + str(i), "propose", "fact", {"title": str(i)})["seq"]
+
+            with ThreadPoolExecutor(max_workers=4) as workers:
+                positions = list(workers.map(write, range(4)))
+            self.assertEqual(sorted(positions), [1, 2, 3, 4])
+            self.assertEqual(MemoryFlow(directory).feed("reader")["count"], 4)
+
     def test_default_settings_and_jsonl_event_schema(self):
         self.assertEqual(self.mf.get_settings(), {
             "retention_days": 30,

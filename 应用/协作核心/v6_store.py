@@ -167,6 +167,18 @@ class V6Store:
         with self.connect(write=True) as db:
             db.execute("INSERT OR REPLACE INTO v6_kv VALUES (?,?)", (key, dumps(value)))
 
+    def usage_model_slots(self, models):
+        """Keep each observed model's palette assignment across projects, years and clients."""
+        with self.connect(write=True) as db:
+            row = db.execute("SELECT data FROM v6_kv WHERE key='usage_model_slots'").fetchone()
+            slots = json.loads(row[0]) if row else {}
+            missing = sorted(set(models).difference(slots))
+            for model in missing:
+                slots[model] = len(slots)
+            if missing:
+                db.execute("INSERT OR REPLACE INTO v6_kv VALUES ('usage_model_slots',?)", (dumps(slots),))
+        return {model: slots[model] for model in models}
+
     def _recover_projection(self):
         """Undo an interrupted two-file projection before exposing either store."""
         with self.connect(write=True) as db:

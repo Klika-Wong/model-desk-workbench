@@ -124,3 +124,17 @@ test('usage and canvas workspaces render empty states without fake observations'
   assert.ok(curve.includes(' C '));
   assert.ok(!curve.includes('NaN'));
 });
+
+test('model colors are unique and daily intensity combines the same model across hosts', async () => {
+  const {modelHue,bandColor,activityByDay} = await import('../src/components/modelActivity.ts');
+  const hues = Array.from({length:30}, (_,slot)=>modelHue(slot));
+  assert.equal(new Set(hues).size,hues.length);
+  const day='2026-12-04';
+  const reading={day,host:'one',model:'A',calls:1,measured:1,value:4};
+  const {days,maximum}=activityByDay([reading,{...reading,host:'two',value:6},{...reading,model:'B',measured:0,value:null}]);
+  assert.deepEqual(days.get(day).get('A'),{calls:2,measured:2,value:10});
+  assert.deepEqual(days.get(day).get('B'),{calls:1,measured:0,value:0});
+  assert.equal(maximum,10);
+  const lightness=value=>parseFloat(bandColor(hues[0],value,maximum).slice(6));
+  assert.ok(lightness(10)>lightness(4));
+});

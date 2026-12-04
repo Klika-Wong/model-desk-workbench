@@ -326,7 +326,7 @@ class Exchange:
         return snapshot
 
 
-def serve(exchange):
+def serve(exchange, client=None):
     # Reuse the already installed official MCP SDK; no custom protocol implementation.
     from mcp.server.fastmcp import FastMCP
     from project_brief import read_brief
@@ -384,7 +384,7 @@ def serve(exchange):
         """Propose a candidate memory entry into this project's event stream (never auto-activates agreements)."""
         from memory_flow import MemoryFlow
         mf = MemoryFlow(str(exchange.project))
-        return mf.append_event(actor=actor, event_type="propose", kind=kind,
+        return mf.append_event(actor=client or actor, event_type="propose", kind=kind,
                                payload={"title": title, "body": body}, fact_time=fact_time)
 
     @server.tool()
@@ -392,7 +392,7 @@ def serve(exchange):
         """Pull incremental new memory events for reader_id since its last cursor."""
         from memory_flow import MemoryFlow
         mf = MemoryFlow(str(exchange.project))
-        return mf.feed(reader_id=reader_id, advance=advance)
+        return mf.feed(reader_id=f"{client}/{reader_id}" if client else reader_id, advance=advance)
 
     # Naming compatibility with ranxianglei/opencode-acp (Active Context Pruning):
     #   opencode-acp compress        -> workbench_context_compress
@@ -446,6 +446,8 @@ def serve(exchange):
         from context_archive import ContextArchive
         return ContextArchive(str(exchange.project)).status(task_id, session_id)
 
+    from agent_memory import bind_memory_tools
+    bind_memory_tools(server, exchange.project, client)
     server.run(transport="stdio")
 
 
@@ -453,7 +455,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", required=True)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("serve")
+    serve_parser = commands.add_parser("serve")
+    serve_parser.add_argument("--agent", help="绑定单个客户端的私有记忆分区")
     commands.add_parser("status")
     enqueue = commands.add_parser("enqueue")
     enqueue.add_argument("--spec", required=True, help="UTF-8 JSON with title,goal,files,acceptance")
@@ -473,7 +476,7 @@ def main():
     try:
         exchange = Exchange(args.project)
         if args.command == "serve":
-            serve(exchange)
+            serve(exchange, args.agent)
             return
         if args.command == "ui":
             from workbench_ui import serve_ui

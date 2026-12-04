@@ -22,6 +22,7 @@ from sse_starlette.sse import EventSourceResponse
 import uvicorn
 
 from env_resolver import resolve_environment
+from agent_memory import client_store, pool_directories
 from feedback_inbox import FeedbackInbox
 from memory_flow import _validated_project, _unlinked
 from model_cards import refresh_workbuddy_catalog_standalone
@@ -132,7 +133,11 @@ class WorkbenchService:
             return dict(report=measured.collect())
         if path == "usage/atlas" and method == "GET":
             from usage_atlas import usage_atlas
-            return usage_atlas(self.roots(), query)
+            report = usage_atlas(self.roots(), query)
+            if query.get("view") == "contributions":
+                models = {r["model"] or "未标注型号" for p in report["projects"] for r in p["days"]}
+                report["model_slots"] = self.context(self.root)["store"].usage_model_slots(models)
+            return report
         ctx = self.context()
         store, runner, terminal = ctx["store"], ctx["runs"], ctx["terminal"]
         if path == "bootstrap" and method == "GET":
@@ -236,7 +241,36 @@ class WorkbenchService:
             return store.memory_query(query.get("stage"), query.get("q", ""))
         if path == "memory/mutate" and method == "POST":
             return store.memory_mutate(data, authenticated=True)
+        if (path, method) in {("memory/private", "GET"), ("memory/private", "POST")}:
+            params = query if method == "GET" else data
+            if params.get("project") != str(store.project):
+                raise ValueError("工作目录已切换，请重新选择")
+            client = params.get("client", "")
+            private = client_store(store.project, client)
+            if method == "GET":
+                return dict(entries=private.query(q=params.get("q", ""), limit=100)["entries"])
+            if params.get("action") == "note":
+                title, body = params.get("title"), params.get("body")
+                if not isinstance(title, str) or not title.strip() or not isinstance(body, str) or not body.strip():
+                    raise ValueError("请填写标题与内容")
+                return private.append_event("user", "propose", "fact", dict(title=title, body=body, scope="private"))
+            if params.get("action") == "propose-project":
+                with store.lock:
+                    source_id = params.get("entry_id")
+                    entry = private.get_entry(source_id)
+                    if not entry:
+                        raise ValueError("私有笔记不存在")
+                    target = digest(f"{client}/{source_id}")
+                    existing = store.memory.get_entry(target)
+                    if existing:
+                        return dict(entry_id=target)
+                    return store.memory.append_event("user", "propose", entry["kind"],
+                        dict(title=entry["title"], body=entry["body"], private_source={"client": client, "id": source_id}),
+                        entry_id=target, fact_time=entry["fact_time"])
+            raise ValueError("请选择私有笔记操作")
         if path == "memory/canvas" and method == "POST":
+            if data.get("project", str(store.project)) != str(store.project):
+                raise ValueError("工作目录已切换，请重新刷新")
             layout = data.get("layout")
             if not isinstance(layout, dict) or layout.get("version") != 1 or not isinstance(layout.get("nodes"), list) or not isinstance(layout.get("edges"), list):
                 raise ValueError("画布布局格式不正确")
@@ -259,7 +293,7 @@ class WorkbenchService:
                         store.set_value(key, block_id)
                     return dict(block_id=block_id)
             if data.get("scope") == "public":
-                directory = Path.home() / ".workbench-shared-pool"
+                directory = pool_directories(store.project)["public"]
             elif data.get("scope") == "child":
                 name = data.get("child", "")
                 if not name or name.startswith(".") or Path(name).name != name or ":" in name:
@@ -273,9 +307,7 @@ class WorkbenchService:
             return export_to_pool(entry, directory, "")
         if (path, method) in {("memory/scan-pool", "GET"), ("memory/import-pool", "POST")}:
             params = query if method == "GET" else data
-            pools = {"parent": store.project.parent / ".workbench-family" / store.project.name,
-                     "public": Path.home() / ".workbench-shared-pool",
-                     "local": store.project / ".workbench-shared-pool"}
+            pools = pool_directories(store.project)
             scope = params.get("scope", "public")
             if params.get("pool_dir"):
                 scope = next((k for k, v in pools.items() if v == Path(params["pool_dir"])), None)

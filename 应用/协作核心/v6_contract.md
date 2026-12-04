@@ -257,3 +257,13 @@
 传入登记项目的完整 `project` 路径后返回该项目逐次记录，支持 `day=YYYY-MM-DD` 和 `offset`，每页 50 条。
 查看明细不会切换工作目录。空台账、读取失败、实测零值和未知 Token 分别返回。
 阶段记录的 `input_audit` 保存派发时的上下文块标识、来源、字符数、摘要哈希、上游阶段及目录规则。重做时连同该轮产物归档。
+
+年度图传入 `view=contributions`、`month=YYYY-01` 和 `metric`，按项目、UTC+8 日期、宿主及型号返回 `days`。分时图使用 `view=hours&month=YYYY-MM&day=YYYY-MM-DD` 返回当日小时组。六个指标为 requests、input_tokens、output_tokens、reasoning_tokens、cache_read_tokens、duration_ms。组内附 calls、measured、value，全部缺失时 value 为 null。
+
+画布保存支持提交当前 project 和布局以校验目标。共享池列出及导入均支持 scope 为 public、parent 或 local。通过 MCP 接入的客户端可用 workbench_shared_catalog 查看这些来源。私有笔记绑定于 MCP 服务启动时传入的项目与客户端。详细步骤见[模型手册](模型手册.md)。
+
+桌面所有者使用 `GET /api/v6/memory/private?project=…&client=…` 读取选定分区，POST 同一路径并传入 `action=note` 或 `propose-project` 来写笔记或按 entry_id 提交项目候选。查询项目日明细可附 `hour=0..23`。
+
+Token 年度和小时统计支持 `quality=actual|estimated`。默认仅累计实测值；选择 estimated 后 value 与 measured 分别为该口径的和及有值的记录数。逐次明细的输入输出始终为实测值。
+
+年度视图附 `model_slots`，键为型号、值为持久化的配色编号。桌面按色相自上而下排布，地图和折线按同一型号合并宿主。模型颜色与日用量亮度在浅、深主题中共用。
