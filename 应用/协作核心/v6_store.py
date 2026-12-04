@@ -1,0 +1,529 @@
+"""V6 project-bound state, compatibility projections and measured dispatch gate."""
+from __future__ import annotations
+
+from contextlib import contextmanager, closing
+from datetime import datetime, timedelta, timezone
+import calendar
+import hashlib
+import json
+import os
+from pathlib import Path, PureWindowsPath
+import re
+import shutil
+import sqlite3
+import threading
+import uuid
+
+from call_ledger import CallLedger
+from context_archive import ContextArchive
+from dispatch_policy import _is_explicitly_free
+from memory_flow import MemoryFlow, _unlinked, _validated_project
+from model_cards import ModelCardsStore
+from model_pool import ModelPoolStore
+
+ZONE = timezone(timedelta(hours=8))
+EFFORTS = {"codex": ["low", "medium", "high", "xhigh"],
+           "opencode": ["low", "medium", "high", "xhigh", "max"],
+           "gemini": ["default"], "workbuddy": ["default", "high", "enabled"],
+           "local": ["default"]}
+METRICS = ["output_tokens", "input_tokens", "reasoning_tokens",
+           "cache_read_tokens", "requests", "duration_ms"]
+_LOCKS = {}
+_POOL_DEPTH = threading.local()
+_LOCK_GUARD = threading.Lock()
+
+
+def now():
+    return datetime.now(ZONE).isoformat()
+
+
+def dumps(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False)
+
+
+def digest(value):
+    return hashlib.sha256((value if isinstance(value, str) else dumps(value)).encode("utf-8")).hexdigest()
+
+
+def dependencies(stage):
+    value = stage.get("depends_on")
+    return [] if not value else [value] if isinstance(value, str) else list(value)
+
+
+def safe_relative(root, value):
+    p, w = Path(str(value)), PureWindowsPath(str(value))
+    if not str(value) or p.is_absolute() or w.drive or w.root or ".." in p.parts or ".." in w.parts:
+        raise ValueError("路径必须位于项目内")
+    target = Path(root) / p
+    _unlinked(target)
+    if not target.resolve().is_relative_to(Path(root).resolve()):
+        raise ValueError("路径超出项目")
+    return target
+
+
+def matches(text, query):
+    return all(word in text.casefold() for word in str(query or "").casefold().split())
+
+
+class V6Store:
+    def __init__(self, project, *, hosts_override=None):
+        self.project = _validated_project(project)
+        with _LOCK_GUARD:
+            self.lock = _LOCKS.setdefault(str(self.project).casefold(), threading.RLock())
+        self.directory = self.project / ".workbench-connector"
+        self.path = self.directory / "v6_workbench.sqlite3"
+        self.hosts_override = hosts_override
+        for name in (".workbench", ".workbench-connector", ".workbench-memory"):
+            _unlinked(self.project / name)
+        self.directory.mkdir(exist_ok=True)
+        with self.connect() as db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS v6_runs (
+                    run_id TEXT PRIMARY KEY, state TEXT NOT NULL, data TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS v6_stages (
+                    run_id TEXT NOT NULL REFERENCES v6_runs(run_id), stage_id TEXT NOT NULL,
+                    seq INTEGER NOT NULL, state TEXT NOT NULL, data TEXT NOT NULL,
+                    PRIMARY KEY(run_id,stage_id));
+                CREATE TABLE IF NOT EXISTS v6_kv (key TEXT PRIMARY KEY, data TEXT NOT NULL);
+            """)
+        with self.pool_guard():
+            self._recover_projection()
+            for name in ("models.json", "workflow.json", "workbuddy.json", "model_pool.json"):
+                _unlinked(self.project / ".workbench" / name)
+            self.cards = ModelCardsStore(self.project)
+            self.models = ModelPoolStore(self.project)
+            self.ledger = CallLedger(self.project)
+            self.memory = MemoryFlow(self.project)
+            self.archive = ContextArchive(self.project)
+
+    @contextmanager
+    def pool_guard(self):
+        """An OS byte lock spans the durable undo commit and both JSON writes.
+
+        SQLite serializes state transactions; this additional lock serializes the
+        compatibility file projections, including recovery after a process dies.
+        """
+        with self.lock:
+            key = str(self.project)
+            depths = getattr(_POOL_DEPTH, "depths", {})
+            _POOL_DEPTH.depths = depths
+            if depths.get(key, 0):
+                depths[key] += 1
+                try:
+                    yield
+                finally:
+                    depths[key] -= 1
+                return
+            path = self.directory / "v6_pool.lock"
+            _unlinked(path)
+            with path.open("a+b") as handle:
+                if handle.seek(0, os.SEEK_END) == 0:
+                    handle.write(b"\0")
+                    handle.flush()
+                handle.seek(0)
+                if os.name == "nt":
+                    import msvcrt
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+                depths[key] = 1
+                try:
+                    self._recover_projection()
+                    yield
+                finally:
+                    depths.pop(key, None)
+                    handle.seek(0)
+                    if os.name == "nt":
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+    @contextmanager
+    def connect(self, *, write=False):
+        with self.lock:
+            for path in (self.path, Path(str(self.path) + "-wal"), Path(str(self.path) + "-shm")):
+                _unlinked(path)
+                if path.exists() and path.stat().st_nlink > 1:
+                    raise ValueError("拒绝硬链接存储")
+            db = sqlite3.connect(self.path, timeout=30)
+            db.row_factory = sqlite3.Row
+            try:
+                db.execute("PRAGMA journal_mode=WAL")
+                db.execute("PRAGMA foreign_keys=ON")
+                if write:
+                    db.execute("BEGIN IMMEDIATE")
+                with db:
+                    yield db
+            finally:
+                db.close()
+
+    def get_value(self, key, default=None):
+        with self.connect() as db:
+            row = db.execute("SELECT data FROM v6_kv WHERE key=?", (key,)).fetchone()
+        return json.loads(row[0]) if row else default
+
+    def set_value(self, key, value):
+        with self.connect(write=True) as db:
+            db.execute("INSERT OR REPLACE INTO v6_kv VALUES (?,?)", (key, dumps(value)))
+
+    def _recover_projection(self):
+        """Undo an interrupted two-file projection before exposing either store."""
+        with self.connect(write=True) as db:
+            row = db.execute("SELECT data FROM v6_kv WHERE key='pool_undo'").fetchone()
+            if row:
+                for name, text in json.loads(row[0]).items():
+                    self._restore_file(name, text)
+                db.execute("DELETE FROM v6_kv WHERE key='pool_undo'")
+
+    def _restore_file(self, name, text):
+        target = self.project / ".workbench" / name
+        _unlinked(target)
+        if text is None:
+            target.unlink(missing_ok=True)
+        else:
+            tmp = target.with_name(target.name + "." + uuid.uuid4().hex + ".tmp")
+            tmp.write_text(text, encoding="utf-8")
+            os.replace(tmp, target)
+
+    def upsert_model(self, data):
+        allowed = {"id", "host", "model", "tier", "default_effort", "account_ref",
+                   "priority", "enabled", "quota_status", "quota_source", "quota_updated_at"}
+        if not isinstance(data, dict) or set(data) - allowed:
+            raise ValueError("模型池字段不合法")
+        with self.pool_guard():
+            entries = self._entries()
+            identity_match = next((e["id"] for e in entries if (e["host"], e["model"], e.get("account_ref", "default")) ==
+                                   (data.get("host"), data.get("model"), data.get("account_ref", "default"))), None)
+            cid = str(data.get("id") or identity_match or digest([data.get("host"), data.get("model"), data.get("account_ref")])[:20])
+            old = next((e for e in entries if e["id"] == cid), {})
+            card = {k: data.get(k, old.get(k, default)) for k, default in (
+                ("host", ""), ("model", ""), ("tier", "standard"),
+                ("default_effort", "medium"), ("enabled", True))}
+            card["id"] = cid
+            if card["host"] not in EFFORTS:
+                raise ValueError("不支持的宿主")
+            entry = dict(id=cid, host=card["host"], native_model=card["model"],
+                         enabled=card["enabled"])
+            for key, default in (("account_ref", "default"), ("priority", 10),
+                                 ("quota_status", "unknown"), ("quota_source", "manual"),
+                                 ("quota_updated_at", now())):
+                entry[key] = data.get(key, old.get(key, default))
+            before = {p.name: p.read_text(encoding="utf-8") if p.exists() else None
+                      for p in (self.cards.models_file, self.models.pool_file)}
+            self.set_value("pool_undo", before)
+            try:
+                with self.connect(write=True) as db:
+                    self.models.upsert_entry(entry)
+                    self.cards.upsert_card(card)
+                    db.execute("DELETE FROM v6_kv WHERE key='pool_undo'")
+            except Exception:
+                self._recover_projection()
+                raise
+            return self.pool()
+
+    def hosts(self):
+        if self.hosts_override is not None:
+            return {h: dict(installed=bool(self.hosts_override.get(h)),
+                            label=h, efforts=efforts) for h, efforts in EFFORTS.items()}
+        from stage_executors import resolve_opencode_cli
+        try:
+            oc = bool(resolve_opencode_cli())
+        except FileNotFoundError:
+            oc = False
+        cfg = self.cards.get_workbuddy_config()
+        installed = {"codex": bool(shutil.which("codex.cmd") or shutil.which("codex")),
+                     "opencode": oc, "gemini": bool(shutil.which("gemini.cmd") or shutil.which("gemini")),
+                     "workbuddy": (Path(cfg.get("home", "")) / "WorkBuddy.exe").is_file(),
+                     "local": bool(shutil.which("ollama"))}
+        labels = {"codex": "Codex CLI", "opencode": "OpenCode CLI", "gemini": "Gemini CLI",
+                  "workbuddy": "WorkBuddy ACP", "local": "Local 7B (Ollama)"}
+        return {h: dict(installed=installed[h], label=labels[h], efforts=e) for h, e in EFFORTS.items()}
+
+    def today_usage(self):
+        count, tokens = 0, 0
+        today = datetime.now(ZONE).date()
+        for call in self.ledger.export()["calls"]:
+            if datetime.fromisoformat(call["recorded_at"].replace("Z", "+00:00")).astimezone(ZONE).date() != today:
+                continue
+            result = call.get("result") or {}
+            observations = result.get("observations", [])
+            # A started invocation is an actual call even if native tokens are absent.
+            if call["metadata"].get("record_origin") != "opencode-stats-summary":
+                count += 1
+            tokens += sum(o["value"] for o in observations if o["quality"] == "actual"
+                          and o["metric"] in ("input_tokens", "output_tokens") and o["value"] is not None)
+        return dict(today_calls_actual=count, today_tokens_actual=tokens)
+
+    def workflow(self):
+        with self.pool_guard():
+            return dict(self.cards.get_workflow_settings(), **self.today_usage())
+
+    def save_workflow(self, data):
+        with self.pool_guard():
+            with self.connect(write=True):
+                _unlinked(self.cards.workflow_file)
+                self.cards.save_workflow_settings(data)
+        return self.workflow()
+
+    def _entries(self):
+        for path in (self.cards.models_file, self.models.pool_file):
+            _unlinked(path)
+        cards = {e["id"]: dict(e) for e in self.cards.list_cards()}
+        for entry in self.models.list_entries():
+            item = cards.setdefault(entry["id"], {"tier": "standard", "default_effort": "medium"})
+            item.update(entry)
+            item["model"] = entry["native_model"]
+        return list(cards.values())
+
+    def list_ordered_candidates(self, host=None):
+        """Router adapter includes legacy cards as well as explicit pool entries."""
+        with self.pool_guard():
+            return sorted([dict(e, native_model=e["model"], account_ref=e.get("account_ref", "default"))
+                           for e in self._entries() if e.get("enabled") and (host is None or e["host"] == host)],
+                          key=lambda e: (-e.get("priority", 10), e["id"]))
+
+    def upsert_entry(self, entry):
+        """Quota observations from pool_router use the same dual-store transaction."""
+        with self.pool_guard():
+            old = next((e for e in self._entries() if e["id"] == entry["id"]), None)
+            if not old:
+                raise ValueError("模型池条目不存在")
+            data = {k: v for k, v in entry.items() if k in
+                    ("id", "enabled", "priority", "account_ref", "quota_status", "quota_source", "quota_updated_at")}
+            data.update(host=old["host"], model=old["model"])
+            self.upsert_model(data)
+            return self.models.list_entries()
+
+    def gate(self, project_root=None, *, host, model, effort="medium", account_ref=None):
+        with self.pool_guard():
+            workflow = self.workflow()
+            entries = [e for e in self._entries() if e.get("host") == host and e.get("model") == model
+                       and (account_ref is None or e.get("account_ref", "default") == account_ref)]
+            card = next((e for e in entries if e.get("enabled")), entries[0] if entries else {})
+            free = _is_explicitly_free(card)
+            reason = ""
+            if not workflow["enabled"]:
+                reason = "项目工作流已关闭"
+            elif not card:
+                reason = "模型未在项目模型池中登记"
+            elif not card.get("enabled"):
+                reason = "模型已禁用"
+            elif not self.hosts().get(host, {}).get("installed"):
+                reason = "宿主未安装"
+            elif card.get("quota_status") == "exhausted":
+                reason = "已知模型额度耗尽，请刷新额度状态"
+            elif not free and not workflow["paid_allowed"]:
+                reason = "当前仅允许免费或本地模型"
+            elif not free and workflow["enforce_model_call_limit"] and workflow["today_calls_actual"] >= workflow["max_model_calls"]:
+                reason = "当日实测调用次数已达到上限"
+            elif not free and workflow["enforce_paid_budget"]:
+                reason = "尚无原生人民币费用观测，无法确认付费预算"
+            selection = dict(host=host, model=model, effort=effort, account_ref=account_ref)
+            return dict(allow=not reason, reason=reason or "允许派发",
+                        effective_selection={"requested": selection, "applied": selection if not reason else None})
+
+    def pool(self):
+        with self.pool_guard():
+            entries = self._entries()
+            hosts = self.hosts()
+            for e in entries:
+                e.setdefault("account_ref", "default")
+                e.setdefault("priority", 10)
+                for k, v in (("quota_status", "unknown"), ("quota_source", "manual"), ("quota_updated_at", "")):
+                    e.setdefault(k, v)
+                e["efforts"] = EFFORTS.get(e["host"], ["default"])
+                e["host_installed"] = hosts.get(e["host"], {}).get("installed", False)
+                decision = self.gate(host=e["host"], model=e["model"], account_ref=e["account_ref"])
+                e.update(dispatch_allowed=decision["allow"], reason=decision["reason"])
+            return {"entries": sorted(entries, key=lambda e: (-e["priority"], e["id"])), "workflow": self.workflow()}
+
+    def create_run(self, data):
+        specs = data.get("stages")
+        if not isinstance(specs, list) or not 1 <= len(specs) <= 256:
+            raise ValueError("流水线须包含 1–256 个阶段")
+        stages = []
+        for seq, spec in enumerate(specs, 1):
+            sid = spec.get("stage_id") or f"s{seq}"
+            if not isinstance(sid, str) or not re.fullmatch(r"[\w-]{1,64}", sid):
+                raise ValueError("阶段 ID 不合法")
+            for key in ("host", "model", "prompt"):
+                if not isinstance(spec.get(key), str) or not spec[key].strip():
+                    raise ValueError(f"阶段缺少 {key}")
+            dep = spec.get("depends_on")
+            if dep is not None and not isinstance(dep, (str, list)):
+                raise ValueError("depends_on 必须为阶段 ID 或 ID 数组")
+            if any(not isinstance(i, str) for i in dependencies(spec)):
+                raise ValueError("依赖阶段 ID 必须为字符串")
+            for field in ("expected_artifacts", "context_block_ids"):
+                if not isinstance(spec.get(field, []), list):
+                    raise ValueError(f"{field} 必须为数组")
+            for p in spec.get("expected_artifacts", []):
+                safe_relative(self.project, p)
+            for bid in spec.get("context_block_ids", []):
+                self.archive.expand(bid)
+            config = dict(host=spec["host"], model=spec["model"], effort=spec.get("effort") or "medium")
+            stages.append(dict(stage_id=sid, seq=seq, title=spec.get("title") or f"阶段 {seq}",
+                               depends_on=dep, **config, prompt=spec["prompt"],
+                               expected_artifacts=spec.get("expected_artifacts", []),
+                               context_block_ids=spec.get("context_block_ids", []),
+                               state="waiting" if dep else "ready", call_id="", duration_ms=None,
+                               output="", stderr="", error="", requested_config=config, applied_config=None,
+                               failover_attempts=[], usage=dict(input_tokens=None, output_tokens=None,
+                               reasoning_tokens=None, quality="unknown"), handoff_sha256="",
+                                changed_files=[], review=None, attempt=1, attempt_history=[], recovery_log=[]))
+        ids = {s["stage_id"] for s in stages}
+        if len(ids) != len(stages):
+            raise ValueError("阶段 ID 重复")
+        resolved = set()
+        while len(resolved) < len(ids):
+            available = {s["stage_id"] for s in stages if set(dependencies(s)) <= resolved}
+            if not available - resolved:
+                raise ValueError("流水线存在循环或未知依赖")
+            resolved |= available
+        stamp = now()
+        run = dict(run_id="run-" + uuid.uuid4().hex[:20], kind="single" if len(stages) == 1 else "pipeline",
+                   title=data.get("title") or stages[0]["title"], state="queued",
+                   created_at=stamp, updated_at=stamp, isolate_worktree=bool(data.get("isolate_worktree", True)),
+                   allow_failover=bool(data.get("allow_failover", True)), auto_start=bool(data.get("auto_start", True)),
+                   worktree_branch="", worktree_path="", stages=stages)
+        with self.connect(write=True) as db:
+            self._save_run(db, run)
+        return run
+
+    @staticmethod
+    def _save_run(db, run):
+        body = {k: v for k, v in run.items() if k != "stages"}
+        db.execute("INSERT INTO v6_runs VALUES (?,?,?) ON CONFLICT(run_id) DO UPDATE SET state=excluded.state,data=excluded.data",
+                   (run["run_id"], run["state"], dumps(body)))
+        for stage in run["stages"]:
+            db.execute("INSERT OR REPLACE INTO v6_stages VALUES (?,?,?,?,?)",
+                       (run["run_id"], stage["stage_id"], stage["seq"], stage["state"], dumps(stage)))
+
+    @staticmethod
+    def _load_run(db, run_id):
+        row = db.execute("SELECT data FROM v6_runs WHERE run_id=?", (run_id,)).fetchone()
+        if not row:
+            raise KeyError("任务不存在")
+        run = json.loads(row[0])
+        run["stages"] = [json.loads(r[0]) for r in db.execute(
+            "SELECT data FROM v6_stages WHERE run_id=? ORDER BY seq", (run_id,))]
+        return run
+
+    def get_run(self, run_id):
+        with self.connect() as db:
+            db.execute("BEGIN")
+            return self._load_run(db, run_id)
+
+    def list_runs(self):
+        with self.connect() as db:
+            db.execute("BEGIN")
+            return [self._load_run(db, r[0]) for r in db.execute("SELECT run_id FROM v6_runs ORDER BY rowid DESC")]
+
+    def mutate_run(self, run_id, mutate):
+        with self.connect(write=True) as db:
+            run = self._load_run(db, run_id)
+            mutate(run)
+            run["updated_at"] = now()
+            self._save_run(db, run)
+            return run
+
+    def memory_query(self, stage=None, q=""):
+        with self.lock:
+            rebuilt = self.memory.rebuild_index()
+            with closing(sqlite3.connect(self.memory.index_path)) as db:
+                db.row_factory = sqlite3.Row
+                rows = db.execute("SELECT * FROM entries ORDER BY last_active_at DESC,seq DESC").fetchall()
+            entries = [self.memory._row_to_entry(row) for row in rows]
+            entries = [e for e in entries if (stage in (None, "", "all") or e["stage"] == stage) and
+                       matches(e["title"] + "\n" + e["text"], q)]
+            with self.archive._connect() as db:
+                blocks = [dict(id=r[0], tier=r[1], content=r[2], chars=len(r[2]), task_id=r[3], created_at=r[4])
+                          for r in db.execute("SELECT id,tier,content,task_id,created_at FROM blocks ORDER BY created_at DESC")
+                          if matches(r[2], q)]
+            return dict(counts=rebuilt["counts"], settings=self.memory.get_settings(), entries=entries,
+                        canvas_layout=self.get_value("canvas", {"version": 1, "nodes": [], "edges": []}),
+                        context_blocks=blocks, context_status=self.archive.status())
+
+    def memory_mutate(self, data, *, authenticated=False):
+        if not authenticated:
+            raise PermissionError("需要本地会话认证")
+        action = data.get("action")
+        with self.connect(write=True):
+            if action == "update_settings":
+                grant = self.memory.issue_grant("settings", ttl_seconds=60)
+                self.memory.update_settings({k: data[k] for k in ("retention_days", "version_control") if k in data},
+                                            grant_token=grant["token"])
+            else:
+                if action not in {"propose", "confirm", "pin", "unpin", "discard", "restore"}:
+                    raise ValueError("不支持的记忆操作")
+                eid = data.get("entry_id")
+                kind = data.get("kind", "fact")
+                if eid:
+                    existing = next((e for e in self.memory_query()["entries"] if e["id"] == eid), None)
+                    if not existing:
+                        raise ValueError("记忆条目不存在")
+                    kind = existing["kind"]
+                grant = None
+                if kind in ("agreement", "decision"):
+                    grant = self.memory.issue_grant(eid or kind, ttl_seconds=60)["token"]
+                payload = {k: data[k] for k in ("title", "text") if k in data}
+                if grant and action not in ("confirm", "discard"):
+                    payload["_grant"] = self.memory.consume_grant(grant, eid or kind)
+                    grant = None
+                ev = self.memory.append_event("user", action, kind, payload, entry_id=eid, grant_token=grant)
+                if action == "propose" and kind in ("fact", "lesson"):
+                    self.memory.append_event("user", "confirm", kind, {}, entry_id=ev["entry_id"])
+        return self.memory_query()
+
+    def usage_calendar(self, year, month, metric="output_tokens", selected_date=""):
+        if metric not in METRICS:
+            raise ValueError("不支持的用量指标")
+        days, groups, calls = {}, {}, []
+        for d in range(1, calendar.monthrange(year, month)[1] + 1):
+            dt = datetime(year, month, d, tzinfo=ZONE)
+            key = dt.date().isoformat()
+            days[key] = dict(date=key, state="none", actual_total=None, has_unknown=False,
+                             has_estimated=False, intensity=0, badge="", is_weekend=dt.weekday() >= 5,
+                             is_today=key == datetime.now(ZONE).date().isoformat(), shares=[], hours=[])
+        for call in self.ledger.export()["calls"]:
+            stamp = datetime.fromisoformat(call["recorded_at"].replace("Z", "+00:00")).astimezone(ZONE)
+            day = days.get(stamp.date().isoformat())
+            if day is None:
+                continue
+            meta, result = call["metadata"], call.get("result") or {}
+            host, model = meta["agent"], meta["model"]
+            key = f"{host}::{model}"
+            color = "#" + digest(key)[:6]
+            groups[key] = dict(key=key, host=host, agent=host, model=model, color=color)
+            obs = [o for o in result.get("observations", []) if o["metric"] == metric]
+            if not obs:
+                obs = [dict(value=None, quality="unknown")]
+            for o in obs:
+                value, quality = o["value"], o["quality"]
+                day["hours"].append(dict(hour=stamp.hour, key=key, model=model, agent=host, value=value, quality=quality))
+                day["has_unknown"] |= quality == "unknown"
+                day["has_estimated"] |= quality == "estimated"
+                if quality == "actual" and value is not None:
+                    day["actual_total"] = (day["actual_total"] or 0) + value
+            if not selected_date or selected_date == day["date"]:
+                route = {k: result[k] for k in ("logical_call_id", "requested_config", "applied_config", "failover_attempts") if k in result}
+                calls.append(dict(id=call["id"], recorded_at=call["recorded_at"], agent=host, model=model,
+                                  task_id=meta["task_id"], outcome=result.get("outcome", "running"),
+                                  duration_ms=result.get("duration_ms"), observations=result.get("observations", []),
+                                  review=call["review"], route=route or None))
+        maximum = max((d["actual_total"] or 0 for d in days.values()), default=0)
+        for day in days.values():
+            total = day["actual_total"]
+            day["state"] = ("actual" if total else "zero") if total is not None else (
+                "unknown" if day["has_unknown"] else "estimated" if day["has_estimated"] else "none")
+            day["intensity"] = (total or 0) / maximum if maximum else 0
+            day["badge"] = "?" if day["has_unknown"] else "~" if day["has_estimated"] else ""
+            values = {}
+            for h in day["hours"]:
+                if h["quality"] == "actual":
+                    values[h["key"]] = values.get(h["key"], 0) + h["value"]
+            day["shares"] = [dict(key=k, color=groups[k]["color"], fraction=v / total if total else 0, value=v)
+                             for k, v in values.items()]
+        return dict(year=year, month=month, metric=metric, available_metrics=METRICS,
+                    total_records=len(calls), groups=list(groups.values()), days=list(days.values()), calls=calls)

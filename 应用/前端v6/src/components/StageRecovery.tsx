@@ -1,0 +1,62 @@
+import { useState } from 'react';
+import { RefreshCw } from 'lucide-react';
+import type { Run, Stage } from '../types/v6';
+import { Badge } from './ui';
+
+export function StageInputs({ stage }: { stage: Stage }) {
+  const audit = stage.input_audit;
+  return <details className="thinking"><summary>本轮派发的资料与规则</summary>
+    {audit ? <><p>{new Date(audit.at).toLocaleString('zh-CN')} · {audit.blocks.length} 个资料块</p>
+      {audit.blocks.map(b => <p key={b.id}>{b.label || b.id} · {b.tier} · {b.chars} 字符<br/><code>{[b.id,...b.source_ids].join(' ← ')}</code></p>)}
+      {audit.upstream.length > 0 && <p>上游交付：{audit.upstream.join('、')}</p>}
+      {audit.rules.map(r => <details key={r.directory}><summary>{r.directory} · 生效规则</summary>{Object.entries(r.values).map(([key,value]) => <p key={key}>{key} · {String(value)}<br/><small>{r.sources[key] === 'default' ? '工作台默认值' : r.sources[key]}</small></p>)}</details>)}</> :
+      <p>此轮尚无派发快照。</p>}</details>;
+}
+
+export function StageHistory({ stage }: { stage: Stage }) {
+  if (!stage.attempt_history?.length && !stage.recovery_log?.length) return null;
+  return <details className="thinking">
+    <summary>执行与恢复记录 · 当前第 {stage.attempt || 1} 轮</summary>
+    {stage.attempt_history?.map((old, i) => <details key={i}>
+      <summary>第 {old.attempt || 1} 轮 <Badge state={old.state}/></summary>
+      <StageInputs stage={old}/>
+      {old.verdict_notes && <p>退回意见：{old.verdict_notes}</p>}
+      {old.error && <p className="danger">{old.error}</p>}
+      <pre>{old.output || '无输出记录'}</pre>
+      {old.stderr && <pre className="stderr">{old.stderr}</pre>}
+    </details>)}
+    {stage.recovery_log?.map((record, i) => <p key={i} className="small">
+      {new Date(record.at).toLocaleString('zh-CN')} · {record.action === 'retry' ? '重新执行' : '恢复待验收'}：{record.notes}
+    </p>)}
+  </details>;
+}
+
+export default function StageRecovery({ run, stage, busy, action }: {
+  run: Run; stage: Stage; busy: boolean; action: (action: string, body: unknown) => Promise<void>;
+}) {
+  const [notes, setNotes] = useState(stage.verdict_notes || '');
+  const recoverable = ['failed', 'rejected', 'pending_recovery', 'cancelled'].includes(stage.state)
+    || (run.state === 'cancelled' && stage.state === 'submitted');
+  if (!recoverable) return null;
+  if (run.worktree_closed) return <div className="error-inline">隔离工作区已关闭，请新建任务。</div>;
+  const dependencies = Array.isArray(stage.depends_on) ? stage.depends_on : stage.depends_on ? [stage.depends_on] : [];
+  const upstreamReady = dependencies.every(id => run.stages.some(s => s.stage_id === id && s.state === 'accepted'));
+  const canSubmit = ['pending_recovery', 'cancelled', 'submitted'].includes(stage.state);
+  const disabled = busy || !notes.trim() || !upstreamReady || run.stages.some(s => ['running', 'reviewing'].includes(s.state));
+  const recover = (mode: string) => action('recover', { action: mode, notes: notes.trim(), expected_attempt: stage.attempt || 1 });
+  return <div className="acceptance stage-recovery">
+    <strong><RefreshCw size={14}/> {stage.state === 'rejected' ? '修正并重新提交' : '恢复此阶段'}</strong>
+    <p className="small muted">{canSubmit
+      ? '核对右侧变更与现有产物后，可恢复到待验收；需要继续修改时，填写要求并重新执行。'
+      : '在原工作区重新执行，保留历史输出和退回意见。'}</p>
+    {stage.verdict_notes && <p className="small">退回意见：{stage.verdict_notes}</p>}
+    {!upstreamReady && <p className="small muted">请先恢复并验收上游阶段。</p>}
+    <textarea aria-label="重做或恢复说明" rows={3} maxLength={32768} value={notes}
+      placeholder="填写修正要求，或说明已核对的产物与结果…"
+      onChange={e => setNotes(e.target.value)}/>
+    <div className="row wrap">
+      <button className="primary" disabled={disabled} onClick={() => void recover('retry')}><RefreshCw size={13}/>重新执行此阶段</button>
+      {canSubmit && <button disabled={disabled} onClick={() => void recover('submit')}>恢复为待验收</button>}
+    </div>
+  </div>;
+}

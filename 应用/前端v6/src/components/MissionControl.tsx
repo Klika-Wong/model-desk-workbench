@@ -1,0 +1,156 @@
+import { useEffect, useRef, useState } from 'react';
+import { ArrowDown, Check, Copy, FileCode2, Folder, GitBranch, ListFilter, PanelRightClose, PanelRightOpen, Play, Plus, RefreshCw, Search, ShieldCheck, Square, TerminalSquare } from 'lucide-react';
+import { useWorkbench } from '../store';
+import { enc, number, readLocal, request, saveLocal, time } from '../api/client';
+import type { Config, FileTree, PoolEntry, Run, Stage } from '../types/v6';
+import Composer, { ConfigSelect } from './Composer';
+import StageRecovery, { StageHistory, StageInputs } from './StageRecovery';
+import { Badge, Empty, ResizeHandle } from './ui';
+type Diff = { files: { path: string; status: string; additions: number; deletions: number }[]; diff: string; content: string };
+
+export default function MissionControl({ preferred }: { preferred?: PoolEntry }) {
+  const { runs, events, data, refreshRuns, upsertRun, act } = useWorkbench();
+  const [selected, setSelected] = useState(''), [stageId, setStageId] = useState(''), [filter, setFilter] = useState('全部'), [q, setQ] = useState('');
+  const [left, setLeft] = useState(readLocal('left-width', 290)), [right, setRight] = useState(readLocal('right-width', 380)), [fold, setFold] = useState(false);
+  const [template, setTemplate] = useState<{ text: string; id: number } | null>(null), [busy, setBusy] = useState(false);
+  const run = runs.find(r => r.run_id === selected);
+  const stage = run?.stages.find(s => s.stage_id === stageId) || run?.stages[0];
+  const scroller = useRef<HTMLDivElement>(null), pinned = useRef(true), inFlight = useRef(false);
+  const [following, setFollowing] = useState(true);
+  useEffect(() => saveLocal('left-width', left), [left]);
+  useEffect(() => saveLocal('right-width', right), [right]);
+  useEffect(() => { pinned.current = true; setFollowing(true); }, [selected, stage?.stage_id]);
+  useEffect(() => { if (pinned.current && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight; }, [stage?.output, stage?.stderr, events]);
+  const filtered = runs.filter(r => (filter === '全部' || (filter === '运行中' ? ['running', 'queued'] : filter === '待处理' ? ['failed', 'rejected', 'cancelled', 'pending_recovery'] : filter === '待复审' ? ['submitted', 'reviewing'] : ['accepted']).includes(r.state)) && `${r.title} ${r.worktree_branch}`.toLowerCase().includes(q.toLowerCase()));
+  const executing = run?.stages.some(s => ['running', 'reviewing'].includes(s.state));
+  async function stageAction(action: string, body: unknown) {
+    if (!run || !stage || inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    try {
+      await act(async () => {
+        const result = await request<{ run: Run }>(action === 'cancel' ? `/runs/${enc(run.run_id)}/cancel` : `/runs/${enc(run.run_id)}/stages/${enc(stage.stage_id)}/${action}`, body);
+        upsertRun(result.run);
+      });
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  }
+  return <div className="mission">
+    <aside className="task-pane" style={{ width: left }}>
+      <div className="pane-heading"><strong><ListFilter size={14}/>任务队列 <span className="count">{runs.length}</span></strong><div className="row">
+        <button className="icon-button" title="刷新任务" onClick={() => void act(refreshRuns)}><RefreshCw size={13}/></button>
+        <button className="icon-button" title="新建指令" onClick={() => setSelected('')}><Plus size={16}/></button>
+      </div></div>
+      <div className="task-filters">
+        <div className="segmented">{['全部', '运行中', '待处理', '待复审', '已完成'].map(s => <button key={s} className={filter === s ? 'active' : ''} onClick={() => setFilter(s)}>{s}</button>)}</div>
+        <div className="search-field"><Search size={13}/><input aria-label="筛选任务" placeholder="筛选任务…" value={q} onChange={e => setQ(e.target.value)}/><kbd>/</kbd></div>
+      </div>
+      <div className="scroll task-list">{filtered.map(r => <button className={`task-item ${selected === r.run_id ? 'selected' : ''}`} key={r.run_id} onClick={() => { setSelected(r.run_id); setStageId(''); }}>
+        <div className="row spread"><Badge state={r.state}/><span className="small muted">{time(r.updated_at)}</span></div>
+        <strong>{r.title}</strong>
+        <div className="task-meta"><span className="tag">{r.kind === 'single' ? '单次' : `${r.stages.length} 阶段`}</span><span className="mono truncate"><GitBranch size={11}/>{r.worktree_branch || '项目工作区'}</span></div>
+        <div className="stage-dots">{r.stages.map(s => <i key={s.stage_id} className={`dot-${s.state}`} title={`${s.title} · ${s.state}`}/>)}</div>
+      </button>)}
+        {!filtered.length && <Empty icon={<ListFilter size={25}/>} title={q || filter !== '全部' ? '没有匹配的任务' : '工作从一条指令开始'}>{q || filter !== '全部' ? '调整筛选条件查看任务。' : '在右侧描述目标，选择模型，然后派发执行。'}</Empty>}
+      </div>
+      <div className="pane-foot"><span className="project-dot"/>{data?.active_project.name || '等待项目连接'}<span className="muted">项目任务</span></div>
+    </aside>
+    <ResizeHandle onDelta={d => setLeft(w => Math.max(220, Math.min(420, w + d)))}/>
+    <section className="execution-pane">
+      <div className="pane-heading"><strong><TerminalSquare size={14}/>{run ? run.title : '执行时间线'}</strong><div className="row">
+        {stage && <button className="icon-button" title="复制当前阶段输出" onClick={() => void act(() => navigator.clipboard.writeText(`${stage.output || ''}${stage.stderr ? '\n' + stage.stderr : ''}`), '输出已复制')}><Copy size={14}/></button>}
+        {fold && <button title="展开变更审查" className="icon-button" onClick={() => setFold(false)}><PanelRightOpen size={16}/></button>}
+      </div></div>
+      {run && stage && <>
+        <div className="stage-strip">{run.stages.map((s, i) => <button key={s.stage_id} className={stage.stage_id === s.stage_id ? 'selected' : ''} onClick={() => setStageId(s.stage_id)}><span className={`stage-number dot-${s.state}`}>{i + 1}</span>{s.title || s.stage_id}</button>)}</div>
+        <div className="execution-meta">
+          <div className="row spread">
+            <Badge state={stage.state}/><span className="mono muted">第 {stage.attempt || 1} 轮 · {stage.duration_ms == null ? '耗时未知' : `${(stage.duration_ms / 1000).toFixed(1)}s`}</span>
+            {stage.state === 'ready' && <button disabled={busy || executing || run.state === 'cancelled' || run.worktree_closed} onClick={() => void stageAction('start', { allow_failover: run.allow_failover })}><Play size={12}/>启动此阶段</button>}
+            {['running', 'reviewing'].includes(stage.state) && <button className="danger" disabled={busy} onClick={() => void stageAction('cancel', { reason: '用户停止' })}><Square size={12}/>停止</button>}
+          </div>
+          <div className="config-line"><span>请求</span><code>{formatConfig(stage.requested_config)}</code></div>
+          <div className="config-line"><span>实际</span><code>{stage.applied_config ? formatConfig(stage.applied_config) : '尚未应用'}</code></div>
+          <div className="row muted small wrap"><span>输入 {number(stage.usage?.input_tokens)}</span><span>输出 {number(stage.usage?.output_tokens)}</span><span>推理 {number(stage.usage?.reasoning_tokens)}</span><span>计量：{stage.usage?.quality || 'unknown'}</span></div>
+          {!!stage.failover_attempts?.length && <details><summary>故障转移轨迹 · {stage.failover_attempts.length}</summary><pre>{JSON.stringify(stage.failover_attempts, null, 2)}</pre></details>}
+        </div>
+      </>}
+      <div className="execution-output scroll select-text" ref={scroller} onScroll={e => { const el = e.currentTarget; pinned.current = el.scrollHeight - el.clientHeight - el.scrollTop < 36; setFollowing(pinned.current); }}>
+        {run && stage ? <>
+          <div className="output-label"><span className="success">●</span> {stage.host} <span className="muted">/ {stage.stage_id}</span></div>
+          {!stage.output && !stage.stderr && <p className="muted">{stage.state === 'running' ? '等待执行端输出…' : '此阶段尚无输出。'}</p>}
+          <pre>{stage.output}</pre>
+          {events.filter(e => e.run_id === run.run_id && e.stage_id === stage.stage_id && (e.attempt || 1) === (stage.attempt || 1) && ['thinking', 'tool'].includes(e.stream || '')).map(e => e.stream === 'thinking' ? <details className="thinking" key={e.id}><summary>思考过程</summary><pre>{e.text}</pre></details> : <pre className="tool-output" key={e.id}>⌘ {e.text}</pre>)}
+          {stage.stderr && <pre className="stderr">{stage.stderr}</pre>}
+          {stage.error && <div className="error-inline">{stage.error}</div>}
+          <StageInputs stage={stage}/><StageHistory stage={stage}/>
+        </> : <div className="mission-welcome">
+          <div className="welcome-symbol"><TerminalSquare size={30}/><span className="crosshair x1"/><span className="crosshair x2"/></div>
+          <span className="eyebrow">你的项目，你的指挥台</span><h1>把目标变成<br/><span>可验收的交付。</span></h1>
+          <p>选择执行模型，编排阶段。<br/>从第一行输出到最后一次审查，都在这里。</p>
+          <div className="quick-start">{['检查项目结构，梳理关键模块与启动方式，输出简洁的架构说明。', '定位并修复一个明确的问题，运行相关验证，提交变更说明与证据。'].map((text, i) => <button key={text} onClick={() => setTemplate({ text, id: Date.now() })}>{i === 0 ? <Search size={15}/> : <GitBranch size={15}/>}<span>{i === 0 ? '了解项目结构' : '开始一次修复'}</span><span className="muted">↗</span></button>)}</div>
+        </div>}
+      </div>
+      {!following && stage && <button className="follow-button" onClick={() => { pinned.current = true; setFollowing(true); scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: 'smooth' }); }}><ArrowDown size={12}/>回到最新输出</button>}
+      <Composer preferred={preferred} template={template} onCreated={r => { upsertRun(r); setSelected(r.run_id); setStageId(''); }}/></section>
+    {!fold && <><ResizeHandle onDelta={d => setRight(w => Math.max(270, Math.min(520, w - d)))}/><aside className="review-pane" style={{ width: right }}><ReviewPanel run={run} stage={stage} fold={() => setFold(true)} stageAction={stageAction} busy={busy || !!executing}/></aside></>}
+  </div>;
+}
+
+function formatConfig(c?: Config | null) { return c ? `${c.host} / ${c.model} / ${c.effort}` : '未知'; }
+function ReviewPanel({ run, stage, fold, stageAction, busy }: { run?: Run; stage?: Stage; fold: () => void; stageAction: (action: string, body: unknown) => Promise<void>; busy: boolean }) {
+  const { data, act } = useWorkbench();
+  const [tab, setTab] = useState(0), [diff, setDiff] = useState<Diff | null>(null), [tree, setTree] = useState<FileTree | null>(null), [path, setPath] = useState(''), [content, setContent] = useState(''), [source, setSource] = useState(false);
+  const [notes, setNotes] = useState(''), [merge, setMerge] = useState(false), [reviewOpen, setReviewOpen] = useState(false), [reviewer, setReviewer] = useState<Config>({ host: '', model: '', effort: 'default' });
+  useEffect(() => { setPath(''); setNotes(''); setMerge(false); setDiff(null); }, [run?.run_id, stage?.stage_id, stage?.attempt]);
+  useEffect(() => {
+    const controller = new AbortController();
+    if (tab === 0 && run) void request<Diff>(`/runs/${enc(run.run_id)}/diff?path=${enc(path)}`, undefined, controller.signal).then(setDiff).catch(e => { if (!controller.signal.aborted) void act(() => Promise.reject(e)); });
+    else if (tab === 1) void request<FileTree>('/files/tree?only_changed=false', undefined, controller.signal).then(setTree).catch(e => { if (!controller.signal.aborted) void act(() => Promise.reject(e)); });
+    return () => controller.abort();
+  }, [run?.run_id, run?.updated_at, path, tab, act]);
+  useEffect(() => {
+    const executor = stage?.applied_config || stage;
+    const entry = data?.pool.entries.find(e => e.enabled && e.dispatch_allowed && e.host !== executor?.host);
+    setReviewer({ host: entry?.host || '', model: entry?.model || '', effort: entry?.default_effort || 'default' });
+  }, [stage?.stage_id, stage?.host, stage?.applied_config?.host, data]);
+  const reviewable = run?.state !== 'cancelled' && stage && ['submitted', 'reviewing'].includes(stage.state);
+  const canMerge = !!run?.worktree_path && run.stages.every(s => s.stage_id === stage?.stage_id || s.state === 'accepted');
+  return <>
+    <div className="pane-heading"><div className="tabbar">
+      <button className={tab === 0 ? 'active' : ''} onClick={() => { setTab(0); setPath(''); }}>变更审查</button>
+      <button className={tab === 1 ? 'active' : ''} onClick={() => { setTab(1); setPath(''); }}>项目文件树</button>
+    </div><button className="icon-button" onClick={fold} title="折叠审查面板"><PanelRightClose size={15}/></button></div>
+    {tab === 0 ? <>
+      <div className="review-top scroll">
+        {run && stage && <StageRecovery key={`${run.run_id}:${stage.stage_id}:${stage.state}:${stage.attempt || 1}`} run={run} stage={stage} busy={busy} action={stageAction}/>}
+        {reviewable && <div className="acceptance">
+          <div className="row"><ShieldCheck size={16}/><strong>独立验收</strong><Badge state={stage.state}/></div>
+          <button className="full" onClick={() => setReviewOpen(!reviewOpen)}>派发独立 Agent 复审 <span>⌄</span></button>
+          {reviewOpen && <div className="stack">
+            <ConfigSelect value={reviewer} excludeHost={(stage.applied_config || stage).host} onChange={setReviewer}/>
+            <button disabled={busy || !reviewer.model} onClick={() => void stageAction('auto-review', { reviewer_host: reviewer.host, reviewer_model: reviewer.model, reviewer_effort: reviewer.effort })}>启动独立复审</button>
+            {!reviewer.model && <small className="muted">请在模型池启用其他宿主的型号。</small>}
+          </div>}
+          <textarea rows={2} aria-label="验收备注或退回原因" placeholder="验收备注 / 退回原因（退回时必填）" value={notes} onChange={e => setNotes(e.target.value)}/>
+          {canMerge && <label className="small"><input type="checkbox" checked={merge} onChange={e => setMerge(e.target.checked)}/>合并并清理隔离 Worktree</label>}
+          <div className="row">
+            <button className="success-button" disabled={busy} onClick={() => void stageAction('verdict', { action: 'accept', merge_worktree: canMerge && merge, notes })}><Check size={13}/>验收通过</button>
+            <button className="danger" disabled={busy || !notes.trim()} onClick={() => void stageAction('verdict', { action: 'reject', notes })}>退回重做</button>
+          </div>
+        </div>}
+        {stage?.review && <div className="review-result"><strong>复审结论 · {stage.review.verdict}</strong><p>{stage.review.summary}</p><small className="mono">{stage.review.reviewer_host} / {stage.review.reviewer_model}</small><div className="hash">evidence_sha256<br/>{stage.review.evidence_sha256}</div></div>}
+        {diff?.files.map(f => <button key={f.path} className={`file-row ${path === f.path ? 'selected' : ''}`} onClick={() => setPath(f.path)}><span className={`file-status status-${f.status}`}>{f.status}</span><span className="truncate mono">{f.path}</span><span className="success">+{f.additions}</span><span className="danger">−{f.deletions}</span></button>)}
+      </div>
+      {run && !!diff?.files.length ? <>
+        <div className="code-toolbar"><span className="truncate mono">{path || '全部变更'}</span><button onClick={() => setSource(!source)}>{source ? '查看 Diff' : '完整源码'}</button></div>
+        <div className="code-view scroll select-text">{source ? <pre>{diff?.content || '选择文件以查看源码。'}</pre> : (diff?.diff || '').split('\n').map((line, i) => <div className={line.startsWith('+') ? 'diff-add' : line.startsWith('-') ? 'diff-remove' : line.startsWith('@@') ? 'diff-hunk' : ''} key={i}><span className="line-number">{i + 1}</span><code>{line || ' '}</code></div>)}</div>
+      </> : <Empty icon={<GitBranch size={28}/>} title={run ? '暂无文件变更' : '变更与证据，一处审查'}>选择任务后查看 Diff。<br/>执行提交后，在这里进行独立验收。</Empty>}
+    </> : <>
+      <div className="file-tree scroll">{tree?.entries.map(f => <button key={f.path} className={`file-row ${path === f.path ? 'selected' : ''}`} style={{ paddingLeft: 12 + f.depth * 14 }} disabled={f.kind === 'directory'} onClick={() => { setPath(f.path); void act(async () => setContent((await request<{ content: string }>(`/files/read?path=${enc(f.path)}`)).content)); }}>{f.kind === 'directory' ? <Folder size={13}/> : <FileCode2 size={13}/>}<span className="truncate">{f.name}</span><span className="success">{f.status}</span></button>)}{!tree?.entries.length && <Empty title="暂无项目文件">挂载本地项目目录后浏览。</Empty>}</div>
+      {path && <div className="code-view scroll select-text"><div className="code-toolbar mono">{path}</div><pre>{content}</pre></div>}
+    </>}
+  </>;
+}
