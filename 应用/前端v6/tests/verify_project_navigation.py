@@ -72,9 +72,13 @@ if __name__ == "__main__":
         service = handle.app.state.service
         original = service.dispatch
         routes = []
+        cli_projects = []
         faults = set()
         def dispatch(method, path, query, data):
             routes.append(path)
+            if path == "gemini/open" and method == "POST":
+                cli_projects.append(data["project"])
+                return {"project": data["project"], "pid": 123}
             if path in ("projects/select", "bootstrap"):
                 time.sleep(0.16)
             if path in faults:
@@ -100,12 +104,29 @@ if __name__ == "__main__":
                 buttons[0].click()""")
             wait(80)
             assert routes.count("projects/select")==0 and js("hub===document.querySelector('.workspace-hub')")
+            js("document.querySelector('.project-cli').click()")
+            until("document.querySelector('.toast-stack').textContent.includes('Gemini CLI')")
+            assert cli_projects == [str(roots[0])]
+            js("document.querySelector('[aria-controls=project-chat]').click()")
+            until("!!document.querySelector('#project-chat textarea')")
+            js("const draft=document.querySelector('#project-chat textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(draft,'Alpha draft');draft.dispatchEvent(new Event('input',{bubbles:true}))")
             js("buttons[1].click()")
             until("document.querySelector('.main-stack').inert")
             assert js("buttons.every(b=>b.isConnected && getComputedStyle(b).opacity==='1')")
             js("for(let n=0;n<19;n++)buttons[n===18?2:n%3].click()")
             until("!document.querySelector('.main-stack').inert && nameNow()==='Gamma'")
             until("document.querySelector('.hub-path').textContent.endsWith('Gamma')")
+            assert js("!document.querySelector('#project-chat')")
+            js("window.dispatchEvent(new KeyboardEvent('keydown',{ctrlKey:true,key:'k'}))")
+            until("!!document.querySelector('.command-list')")
+            js("Array.from(document.querySelectorAll('.command-list button')).find(b=>b.textContent.includes('打开 Gemini CLI')).click()")
+            until("document.querySelectorAll('.toast').length>0")
+            wait(150)
+            assert cli_projects == [str(roots[0]), str(roots[2])]
+            js("document.querySelector('[aria-controls=project-chat]').click()")
+            until("!!document.querySelector('#project-chat textarea')")
+            assert js("document.querySelector('#project-chat textarea').value===''")
+            js("document.querySelector('.project-chat-heading button').click()")
             assert service.active_project == roots[2] and routes.count('projects/select') <= 2
             assert js("empty===0 && buttons.every(b=>b.isConnected)")
             print("20 clicks, final Gamma, select posts",routes.count('projects/select'), "empty list 0",flush=True)

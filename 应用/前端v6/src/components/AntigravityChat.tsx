@@ -13,14 +13,19 @@ const phases: Record<string, string> = {
   ready: '已连接', running: '正在执行', cancelling: '正在停止', error: '连接异常',
 };
 
-export default function AntigravityChat({ project, openQuota }: { project: string; openQuota: () => void }) {
+export default function AntigravityChat({ active, project, openQuota, selectedTask, selectTask, showTask, input, setInput }: {
+  active: boolean; project: string; openQuota: () => void; selectedTask?: string; selectTask: (id?: string) => void;
+  showTask: (id: string) => void; input: string; setInput: (value: string) => void;
+}) {
   const [state, setState] = useState<Chat>();
   const [error, setError] = useState('');
-  const [input, setInput] = useState('');
   const [tasks, setTasks] = useState<{id: string; title: string}[]>([]);
-  const [selectedTask, selectTask] = useState('');
   const [taskError, setTaskError] = useState('');
-  const boundTask = tasks.find(t => t.id === state?.topic)?.id;
+  const boundTask = tasks.find(t => t.id === state?.topic)?.id || '';
+  const task = selectedTask ?? boundTask;
+  const changeSession = selectedTask !== undefined && !!state?.session && (task || 'project') !== (state.topic || 'project');
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => { inputRef.current?.focus({preventScroll:true}); }, []);
   useEffect(() => {
     const ctrl = new AbortController();
     request<{tasks: typeof tasks}>('/workspace/cooperative-tasks?project=' + encodeURIComponent(project), undefined, ctrl.signal)
@@ -35,6 +40,7 @@ export default function AntigravityChat({ project, openQuota }: { project: strin
   const follow = useRef(true);
   const phase = state?.phase || 'offline';
   useEffect(() => {
+    if (!active) return;
     const controller = new AbortController();
     let timer: number;
     async function poll() {
@@ -51,7 +57,7 @@ export default function AntigravityChat({ project, openQuota }: { project: strin
     }
     void poll();
     return () => { controller.abort(); window.clearTimeout(timer); sequence.current++; };
-  }, [project]);
+  }, [project, active]);
   useEffect(() => {
     if (follow.current && output.current) output.current.scrollTop = output.current.scrollHeight;
   }, [state?.messages.length, state?.messages[state.messages.length - 1]?.text.length]);
@@ -63,17 +69,19 @@ export default function AntigravityChat({ project, openQuota }: { project: strin
     try {
       const next = await request<Chat>('/agy/' + op, { project, session: state?.session, ...body });
       setState(next);
+      if (op === 'connect' || op === 'close') selectTask(undefined);
       if (op === 'prompt') { setInput(''); follow.current = true; }
     } catch (e) { setError((e as Error).message); }
     finally { acting.current = false; setBusy(false); }
   }
   return <section aria-label="Antigravity 项目对话" className="agy-chat">
-    <header className="row wrap"><strong>Antigravity CLI</strong>
-      <label>归属任务 <select aria-label="归属协作任务" value={boundTask || selectedTask} disabled={busy || !!boundTask || phase === 'running'}
+    <header className="row wrap">
+      <label>归属任务 <select aria-label="归属协作任务" value={task} disabled={busy || phase === 'running' || phase === 'cancelling'}
         onChange={e => selectTask(e.target.value)}>
         <option value="">普通项目对话</option>
         {tasks.map(task => <option key={task.id} value={task.id}>{task.title}</option>)}
       </select></label>
+      {task && tasks.some(t => t.id === task) && <button onClick={() => showTask(task)}>查看任务收益</button>}
       {taskError && <small role="alert">任务目录读取失败 · {taskError}</small>}
       <label>型号 <select aria-label="Antigravity 型号" value={state?.model || ''} disabled={busy || phase !== 'ready'}
         onChange={e => void act('model', { model: e.target.value })}>
@@ -81,7 +89,7 @@ export default function AntigravityChat({ project, openQuota }: { project: strin
         {state?.models.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
       </select></label>
       <span className="muted" role="status">{phases[phase]}</span>
-      {phase === 'offline' || phase === 'error' ? <button disabled={busy || !state} onClick={() => void act('connect')}>连接个人账号</button>
+      {phase === 'offline' || phase === 'error' || (changeSession && phase === 'ready') ? <button disabled={busy || !state} onClick={() => void act('connect', {topic:task || 'project'})}>{changeSession && phase === 'ready' ? '切换对话' : '连接个人账号'}</button>
         : <button disabled={busy} onClick={() => void act('close')}>结束会话</button>}
       <button onClick={openQuota}>查看账号额度</button>
       {state?.usage?.size ? <small>上下文 {state.usage.used ?? '—'} / {state.usage.size}</small> : null}
@@ -99,10 +107,10 @@ export default function AntigravityChat({ project, openQuota }: { project: strin
       <div className="row wrap">{p.options.map(o => <button key={o.id} disabled={busy} onClick={() => void act('permission', {id:p.id, choice:o.id})}>{o.name}</button>)}
       <button disabled={busy} onClick={() => void act('permission', {id:p.id, choice:null})}>取消此次操作</button></div>
     </section>)}
-    <form className="row" onSubmit={e => { e.preventDefault(); if (input.trim()) void act('prompt', { model:state?.model, text:input, task_id: boundTask || selectedTask }); }}>
-      <textarea aria-label="项目消息" placeholder="向当前模型描述当前项目的任务" value={input} onChange={e => setInput(e.target.value)}/>
+    <form className="row" onSubmit={e => { e.preventDefault(); if (!changeSession && input.trim()) void act('prompt', { model:state?.model, text:input, task_id: task }); }}>
+      <textarea ref={inputRef} aria-label="项目消息" placeholder="向当前模型描述当前项目的任务" value={input} onChange={e => setInput(e.target.value)}/>
       {phase === 'running' ? <button type="button" disabled={busy} onClick={() => void act('cancel')}>停止生成</button>
-      : <button className="primary" disabled={busy || phase !== 'ready' || !state?.model || !input.trim()}>发送</button>}
+      : <button className="primary" disabled={busy || changeSession || phase !== 'ready' || !state?.model || !input.trim()}>发送</button>}
     </form>
   </section>;
 }

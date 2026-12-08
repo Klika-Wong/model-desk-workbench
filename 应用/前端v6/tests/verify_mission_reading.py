@@ -175,15 +175,27 @@ def check():
             break
         wait(100)
     assert js("document.querySelectorAll('.task-item').length===35")
-    js("[...document.querySelectorAll('button')].find(b=>b.textContent==='Antigravity 对话').click()")
+    assert not js("!!document.querySelector('nav[aria-label=执行方式]')")
+    click('button[data-workspace="0"]')
+    js("const resource=document.querySelector('[aria-label=查看协作任务收益]');resource.value='fixture-task';resource.dispatchEvent(new Event('change',{bubbles:true}))")
+    js("[...document.querySelectorAll('button')].find(b=>b.textContent==='在此任务下对话').click()")
     for _ in range(50):
-        if js("document.querySelector('[aria-label=归属协作任务] option[value=fixture-task]')?.textContent==='检查截图'"): break
+        if js("document.querySelector('[aria-label=归属协作任务]')?.value==='fixture-task'"): break
         wait(80)
-    assert js("document.querySelector('[aria-label=归属协作任务] option[value=fixture-task]')?.textContent==='检查截图'")
-    js("const picker=document.querySelector('[aria-label=归属协作任务]');picker.value='fixture-task';picker.dispatchEvent(new Event('change',{bubbles:true}))")
     assert js("document.querySelector('[aria-label=归属协作任务]').value==='fixture-task'")
-    js("[...document.querySelectorAll('button')].find(b=>b.textContent==='任务队列').click()")
+    assert js("Array.from(document.querySelectorAll('#project-chat button')).some(b=>b.textContent==='切换对话') && document.querySelector('#project-chat form button').disabled")
+    js("[...document.querySelectorAll('#project-chat button')].find(b=>b.textContent==='查看任务收益').click()")
     wait(100)
+    assert js("!document.querySelector('#project-chat') && document.querySelector('[aria-label=查看协作任务收益]').value==='fixture-task'")
+    click('button[aria-controls="project-chat"]')
+    resize(1260)
+    assert js("getComputedStyle(document.querySelector('#project-chat')).position!=='absolute'")
+    resize(800)
+    assert js("document.querySelector('.workspace-hub').inert && getComputedStyle(document.querySelector('#project-chat')).position==='absolute'")
+    click('.chat-backdrop')
+    assert not js("document.querySelector('.workspace-hub').inert")
+    resize(1001)
+    click('button[data-workspace="1"]')
     click(".task-item:nth-child(18)")
     for _ in range(30):
         if js("document.querySelector('.execution-output pre')?.textContent.includes('line 075')"): break
@@ -196,10 +208,10 @@ def check():
     click(".composer-fold")
     assert js("!document.querySelector('.composer-body').hidden")
     assert js("document.body.innerText.includes('任务收益估算') && document.body.innerText.includes('16 Token')")
-    js("[...document.querySelectorAll('summary')].find(n=>n.textContent.includes('任务收益估算')).click()")
-    js("[...document.querySelectorAll('summary')].find(n=>n.textContent.includes('按执行端和型号')).click()")
+    js("[...document.querySelectorAll('summary')].find(n=>n.getClientRects().length && n.textContent.includes('任务收益估算')).click()")
+    js("[...document.querySelectorAll('summary')].find(n=>n.getClientRects().length && n.textContent.includes('按执行端和型号')).click()")
     assert js("document.body.innerText.includes('workbuddy · fixture-model · 1 次调用 · 16 Token')")
-    js("[...document.querySelectorAll('summary')].find(n=>n.textContent.includes('任务收益估算')).click()")
+    js("[...document.querySelectorAll('summary')].find(n=>n.getClientRects().length && n.textContent.includes('任务收益估算')).click()")
     js("""{ window.q=document.querySelector('.task-list'); window.o=document.querySelector('.execution-output');
     window.row=q.children[17]; window.line=document.createRange();
     let t=o.querySelector('pre').firstChild, i=t.textContent.indexOf('line 075');

@@ -253,8 +253,25 @@ html[data-theme="light"] .mission { --amber:#805617; --green:#186949; --muted:#5
   @keyframes mission-running { to { transform:scale(1.6); } }
 }
 
+.workspace-topbar > span:first-child { white-space:nowrap; }
+.project-context { display:flex; align-items:center; gap:12px; min-width:0; margin-left:auto; }
+.project-cli { flex-shrink:0; }
+.project-reading { display:flex; position:relative; height:100%; min-width:0; }
+.project-reading > .workspace-hub { min-width:0; flex:1; }
+.project-chat { width:clamp(350px,34%,500px); display:flex; flex-direction:column; border-left:1px solid var(--line); background:var(--surface); }
+.project-chat-heading { display:flex; justify-content:space-between; align-items:center; padding:10px 16px; border-bottom:1px solid var(--line); }
+@media (max-width:1050px) {
+  .project-chat { position:absolute; inset:0 0 0 auto; width:min(100%,480px); z-index:3; box-shadow:-8px 0 24px #0002; }
+  .chat-backdrop { position:absolute; inset:0; z-index:2; background:#0005; border:0; border-radius:0; }
+  .chat-backdrop:hover { background:#0005; }
+  .project-cli span { display:none; }
+}
+@media (max-width:650px) {
+  #project-chat-toggle span { display:none; }
+}
 .agy-chat { display:flex; flex:1; flex-direction:column; gap:10px; height:100%; min-height:0; min-width:0; padding:12px 16px; overflow:auto; }
-.agy-chat header select { max-width:min(48vw,350px); }
+.agy-chat header label { min-width:0; max-width:100%; display:flex; align-items:center; gap:4px; }
+.agy-chat header select { min-width:0; max-width:100%; flex:1; }
 .agy-transcript { flex:1; min-height:80px; border-block:1px solid var(--line); }
 .agy-transcript article,.agy-transcript details,.agy-permission { padding:8px 0; }
 .agy-chat pre { white-space:pre-wrap; overflow-wrap:anywhere; }

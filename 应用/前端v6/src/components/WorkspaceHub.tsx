@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { FileText, RefreshCw, Link2 } from 'lucide-react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { FileText, RefreshCw, Link2, PanelRightClose } from 'lucide-react';
 import { enc, request, readLocal, saveLocal } from '../api/client';
 import { useWorkbench } from '../store';
 
@@ -7,9 +7,11 @@ import ProjectResources from './ProjectResources';
 import ProjectDocument from './ProjectDocument';
 import TaskBenefit from './TaskBenefit';
 
-function CooperativeBenefits({project}: {project: string}) {
+const AntigravityChat = lazy(() => import('./AntigravityChat'));
+function CooperativeBenefits({project, selected, select, discuss, focusRequest}: {
+  project: string; selected: string; select: (id: string) => void; discuss: (id: string) => void; focusRequest: number;
+}) {
   const [tasks, setTasks] = useState<{id: string; title: string; state: string}[]>([]);
-  const [selected, select] = useState('');
   const [error, setError] = useState('');
   useEffect(() => {
     const controller = new AbortController();
@@ -18,11 +20,18 @@ function CooperativeBenefits({project}: {project: string}) {
       .catch(e => { if (!controller.signal.aborted) setError(String(e)); });
     return () => controller.abort();
   }, [project]);
+  const picker = useRef<HTMLSelectElement>(null);
+  useEffect(() => {
+    if (focusRequest && picker.current) {
+      picker.current.focus({preventScroll:true});
+      picker.current.scrollIntoView({block:'nearest'});
+    }
+  }, [tasks, focusRequest]);
   if (error) return <p role="alert">{error}</p>;
   if (!tasks?.length) return null;
-  return <section><label>协作任务收益 <select value={selected} onChange={e => select(e.target.value)}>
+  return <section><label>协作任务收益 <select ref={picker} aria-label="查看协作任务收益" value={selected} onChange={e => select(e.target.value)}>
     <option value="">选择任务</option>{tasks.map(t => <option key={t.id} value={t.id}>{t.title}</option>)}
-  </select></label>{selected && <TaskBenefit key={selected} connector project={project} runId={selected} updated=""/>}</section>;
+  </select></label>{selected && <button onClick={() => discuss(selected)}>在此任务下对话</button>}{selected && <TaskBenefit key={selected} connector project={project} runId={selected} updated=""/>}</section>;
 }
 type Source = { id: string; name: string; path: string; mounted: boolean; exists: boolean; native_status?: string; alias?: string };
 type Overview = { home: string; project: string; document: { path: string; content: string; exists: boolean };
@@ -30,14 +39,36 @@ type Overview = { home: string; project: string; document: { path: string; conte
   migrations?: {at:string;counts:Record<string,{imported?:number;imported_events?:number;conflicts?:number}>;archived_tasks:number}[];
   inventory: { path: string; counts: Record<string, number | null>; errors: string[] }[];
   runtime_paths: { tasks: string; memory: string } };
-export default function WorkspaceHub({openMemory, openUsage}: {openMemory: () => void; openUsage: () => void}) {
+export default function WorkspaceHub({active, chatOpen, openChat, closeChat, openQuota, openMemory, openUsage}: {
+  active: boolean; chatOpen: boolean; openChat: () => void; closeChat: () => void; openQuota: () => void;
+  openMemory: () => void; openUsage: () => void;
+}) {
   const { data, act } = useWorkbench();
   const [info, setInfo] = useState<Overview | null>(null), [path, setPath] = useState(''), [selected, setSelected] = useState<Source | null>(null);
   const [files, setFiles] = useState<{ path: string; size: number; archive: boolean }[]>([]), [preview, setPreview] = useState(''), [busy, setBusy] = useState(false);
   const load = useCallback(async () => setInfo(await request<Overview>('/workspace')), []);
-  useEffect(() => { void act(load); }, [act, load]);
+  useEffect(() => { if (data?.active_project.path) void act(load); }, [act, load, data?.active_project.path]);
   const sectionKey = 'hub-section:' + (data?.active_project.path || '');
   const [section, setSection] = useState(() => readLocal(sectionKey, '项目文档'));
+  const [resourceTask, setResourceTask] = useState('');
+  const [chatTask, setChatTask] = useState<string>();
+  const [draft, setDraft] = useState('');
+  const [focusRequest, requestFocus] = useState(0);
+  const [narrow, setNarrow] = useState(() => typeof matchMedia !== 'undefined' && matchMedia('(max-width: 1050px)').matches);
+  useEffect(() => {
+    const query = matchMedia('(max-width: 1050px)');
+    const update = () => setNarrow(query.matches);
+    query.addEventListener('change', update);
+    return () => query.removeEventListener('change', update);
+  }, []);
+  function returnToReading() {
+    closeChat();
+    requestAnimationFrame(() => document.getElementById('project-chat-toggle')?.focus({preventScroll:true}));
+  }
+  function showTask(id: string) {
+    setSection('项目资源'); saveLocal(sectionKey, '项目资源'); setResourceTask(id); requestFocus(n => n + 1);
+    if (narrow) closeChat();
+  }
   const [guide, setGuide] = useState('');
   const [guideOpen, setGuideOpen] = useState(false);
   const sourceRequest = useRef<AbortController | null>(null);
@@ -71,14 +102,16 @@ export default function WorkspaceHub({openMemory, openUsage}: {openMemory: () =>
     await act(async () => { await request('/workspace/mount', { path: directory }); await load(); setPath(''); }, '资料已引用到当前工作区');
     setBusy(false);
   }
-  return <div className="workspace-hub scroll">
+  return <div className={'project-reading' + (chatOpen ? ' with-chat' : '')}>
+    <div className="workspace-hub scroll" inert={narrow && chatOpen}>
     <div className="hub-heading"><div><h1>{data?.active_project.name || '工作区'}</h1><p className="hub-path">{info?.project || '选择一个本地工作目录'}</p></div>
-      <button onClick={() => void act(load)}><RefreshCw size={14}/>刷新目录信息</button></div>
+      <div className="row wrap"><button onClick={() => void act(load)}><RefreshCw size={14}/>刷新目录信息</button></div></div>
     <nav className="hub-sections atlas-nav" aria-label="工作区内容">{['项目文档','挂载资料','项目资源','记录来源'].map(name =>
       <button key={name} aria-pressed={section === name} onClick={() => { setSection(name); saveLocal(sectionKey, name); }}>{name}</button>)}</nav>
     {section === '项目资源' && <div>
     {data?.active_project.path && <ProjectResources key={data.active_project.path} project={data.active_project.path} openMemory={openMemory} openUsage={openUsage}/>}
-    {data?.active_project.path && <CooperativeBenefits key={data.active_project.path} project={data.active_project.path}/>}
+    {data?.active_project.path && <CooperativeBenefits project={data.active_project.path} selected={resourceTask} select={setResourceTask} focusRequest={focusRequest}
+      discuss={id => { setChatTask(id); openChat(); }}/>}
     </div>}
     <details hidden={section !== '项目文档'} className="hub-document" onToggle={e => {
       const open = e.currentTarget.open;
@@ -114,5 +147,13 @@ export default function WorkspaceHub({openMemory, openUsage}: {openMemory: () =>
       {info?.inventory.map(item => <div key={item.path}><p>{item.path}</p><div className="row wrap">{Object.entries(item.counts).map(([label, count]) => <span key={label}>{label}：<strong>{count == null ? '未找到或未识别' : count}</strong></span>)}</div>{item.errors.map(e => <p key={e} className="small danger">{e}</p>)}</div>)}
       {info?.migrations?.map((r,i) => <details key={i}><summary>迁移收据 · {new Date(r.at).toLocaleDateString('zh-CN')}</summary>{Object.entries(r.counts).map(([key,value]) => <p key={key}>{({calls:'调用',feedback:'反馈',memory:'记忆事件'} as Record<string,string>)[key]} · 已导入 {value.imported ?? value.imported_events ?? '未知'} · 冲突 {value.conflicts ?? '未知'}</p>)}<p>归档任务 {r.archived_tasks ?? '未知'} 条</p></details>)}
     </section>
+    </div>
+    {chatOpen && narrow && <button className="chat-backdrop" aria-label="收起对话并返回阅读" onClick={returnToReading}/>}
+    {chatOpen && data && <aside id="project-chat" className="project-chat" aria-label="项目协作对话"
+      onKeyDown={e => { if (e.key === 'Escape' && !e.nativeEvent.isComposing) { e.stopPropagation(); returnToReading(); } }}>
+      <div className="project-chat-heading"><strong>Antigravity 对话</strong><button onClick={returnToReading}><PanelRightClose size={15}/>返回阅读</button></div>
+      <Suspense fallback={<p role="status">正在打开对话…</p>}><AntigravityChat active={active} project={data.active_project.path} openQuota={openQuota}
+        selectedTask={chatTask} selectTask={setChatTask} showTask={showTask} input={draft} setInput={setDraft}/></Suspense>
+    </aside>}
   </div>;
 }
