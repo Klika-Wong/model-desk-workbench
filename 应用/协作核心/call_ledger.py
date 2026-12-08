@@ -6,6 +6,7 @@ records live in the existing project connector DB, outside Model Desk records.
 import json
 import math
 import re
+import uuid
 from datetime import datetime, timezone
 
 from project_connector import Exchange
@@ -50,7 +51,27 @@ class CallLedger:
             db.execute("""CREATE TABLE IF NOT EXISTS call_records (
                 id TEXT PRIMARY KEY, metadata TEXT NOT NULL, recorded_at TEXT NOT NULL,
                 result TEXT, review TEXT)""")
+            db.execute("""CREATE INDEX IF NOT EXISTS call_records_task
+                          ON call_records(json_extract(metadata,'$.task_id'))""")
             db.execute("CREATE INDEX IF NOT EXISTS call_records_recorded_at ON call_records(recorded_at)")
+
+            db.execute("""CREATE TABLE IF NOT EXISTS agy_turns (
+                id TEXT PRIMARY KEY, task_id TEXT NOT NULL, session TEXT NOT NULL,
+                model TEXT NOT NULL, created_at TEXT NOT NULL)""")
+            db.execute("CREATE INDEX IF NOT EXISTS agy_turns_task ON agy_turns(task_id)")
+            db.execute("CREATE INDEX IF NOT EXISTS agy_turns_session ON agy_turns(session)")
+            db.execute("""CREATE TABLE IF NOT EXISTS agy_turn_calls (
+                call_id TEXT PRIMARY KEY, turn_id TEXT NOT NULL)""")
+            db.execute("CREATE INDEX IF NOT EXISTS agy_turn_calls_turn ON agy_turn_calls(turn_id)")
+
+    def reserve_agy_turn(self, task_id, session, model):
+        turn = uuid.uuid4().hex
+        with self.exchange.connect() as db:
+            if not db.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone():
+                raise ValueError("当前项目找不到该协作任务")
+            db.execute("INSERT INTO agy_turns VALUES(?,?,?,?,?)",
+                       (turn, task_id, session, model, datetime.now(timezone.utc).isoformat()))
+        return turn
 
     def begin(self, call_id, metadata):
         identifier(call_id)
@@ -157,6 +178,13 @@ class CallLedger:
             item[field] = json.loads(item[field]) if item[field] else None
         return item
 
+    def calls_between(self, start, end):
+        # begin() records timestamps in UTC; the recorded_at index bounds this read.
+        bounds = (start.astimezone(timezone.utc).isoformat(), end.astimezone(timezone.utc).isoformat())
+        with self.exchange.connect() as db:
+            return [self._decode_row(row) for row in db.execute(
+                "SELECT * FROM call_records WHERE recorded_at >= ? AND recorded_at < ?", bounds)]
+
     def export(self):
         with self.exchange.connect() as db:
             calls = [self._decode_row(row) for row in db.execute("SELECT * FROM call_records ORDER BY id")]
@@ -171,7 +199,9 @@ class CallLedger:
         with self.exchange.connect() as db:
             db.execute("BEGIN")
             total = db.execute("SELECT COUNT(*) FROM call_records").fetchone()[0]
-            rows = db.execute("SELECT * FROM call_records ORDER BY recorded_at DESC,id DESC LIMIT ? OFFSET ?",
+            rows = db.execute("""SELECT c.*, t.task_id AS linked_task FROM call_records c
+                LEFT JOIN agy_turn_calls l ON l.call_id=c.id LEFT JOIN agy_turns t ON t.id=l.turn_id
+                ORDER BY c.recorded_at DESC,c.id DESC LIMIT ? OFFSET ?""",
                               (limit, offset)).fetchall()
         calls = []
         for row in rows:

@@ -1,0 +1,78 @@
+"""Start the managed Magpie binary only under its persistent Windows outbound block."""
+import ctypes
+import os
+from pathlib import Path
+import socket
+import struct
+import subprocess
+
+import pythoncom
+import pywintypes
+import win32api
+import win32process
+from win32com.client import Dispatch
+from win32com.shell import shell, shellcon
+
+EXE = Path(shell.SHGetFolderPath(0, shellcon.CSIDL_LOCAL_APPDATA, 0, 0)) / "PersonalWorkbench/magpie.exe"
+DESTINATIONS = {"0.0.0.0-126.255.255.255", "128.0.0.0-255.255.255.255",
+                "::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"}
+
+
+def _active_rule():
+    policy = Dispatch("HNetCfg.FwPolicy2")
+    if policy.LocalPolicyModifyState == 0 and all(policy.FirewallEnabled(i) for i in (1, 2, 4)):
+        for rule in policy.Rules:
+            if (rule.Name == "Magpie local only (magpie.exe)" and Path(rule.ApplicationName) == EXE
+                    and rule.Enabled and rule.Action == 0 and rule.Direction == 2 and rule.Protocol == 256
+                    and rule.Profiles & 7 == 7 and rule.LocalAddresses == "*" and rule.InterfaceTypes == "All"
+                    and set(rule.RemoteAddresses.lower().split(",")) == DESTINATIONS):
+                return True
+    return False
+
+
+def require_offline():
+    pythoncom.CoInitialize()
+    try:
+        if _active_rule():
+            return
+    except pywintypes.com_error:
+        pass
+    finally:
+        pythoncom.CoUninitialize()
+    raise ValueError("Magpie 的本机防火墙规则未生效，已停止调用")
+
+
+def require_listener():
+    """Verify the IPv4 loopback listener belongs to the protected executable."""
+    require_offline()
+    size = ctypes.c_ulong(0)
+    table = ctypes.windll.iphlpapi.GetExtendedTcpTable
+    # TCP_TABLE_OWNER_PID_LISTENER rows are six DWORDs, after the row count.
+    table(None, ctypes.byref(size), False, socket.AF_INET, 3, 0)
+    buf = ctypes.create_string_buffer(size.value)
+    if table(buf, ctypes.byref(size), False, socket.AF_INET, 3, 0) == 0:
+        count, = struct.unpack_from("<I", buf)
+        for index in range(count):
+            _, address, port, _, _, pid = struct.unpack_from("<6I", buf, 4 + 24 * index)
+            if address == 0x0100007f and socket.ntohs(port & 0xffff) == 3425:
+                process = win32api.OpenProcess(0x1000, False, pid)
+                try:
+                    if Path(win32process.GetModuleFileNameEx(process, 0)) == EXE:
+                        return
+                finally:
+                    process.Close()
+    raise ValueError("本机网关未运行，或监听程序不在受保护的安装路径")
+
+
+def environment():
+    env = dict(os.environ)
+    for key in ("ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY"):
+        env[key] = "http://127.0.0.1:0"
+    env.update(NO_PROXY="127.0.0.1,localhost,::1", MAGPIE_ADDR="127.0.0.1:3425")
+    return env
+
+
+if __name__ == "__main__":
+    require_offline()
+    subprocess.Popen([str(EXE), "serve"], env=environment(), creationflags=subprocess.CREATE_NO_WINDOW,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

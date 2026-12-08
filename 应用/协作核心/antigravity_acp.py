@@ -1,0 +1,352 @@
+"""One interactive Antigravity ACP process and conversation per project."""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import threading
+
+
+def executable():
+    installed = Path(os.environ.get("LOCALAPPDATA", "")) / "Claude-3p/claude-code/agy/agy.exe"
+    path = str(installed) if installed.is_file() else shutil.which("agy")
+    if not path:
+        raise ValueError("未找到 agy，请安装 Antigravity CLI 并加入 PATH。")
+    return path
+
+
+def check_personal_route():
+    settings = Path.home() / ".gemini/config/config.json"
+    try:
+        config = json.loads(settings.read_text(encoding="utf-8-sig")) if settings.is_file() else {}
+    except (ValueError, OSError):
+        raise ValueError("无法核对 Antigravity 账号路由，请检查本机配置。") from None
+    if (config.get("gateway") or {}).get("enabled") or os.environ.get("AGY_LLM_GATEWAY_URL"):
+        raise ValueError("Antigravity 当前启用了自定义模型网关。个人额度会话需要先在 Antigravity 中切回 Google 账号线路，再连接。")
+
+
+def tool_detail(tool):
+    parts = []
+    for item in tool.get("content", []):
+        if item.get("type") == "diff":
+            parts.append(f"{item.get('path', '')}\n修改前\n{item.get('oldText') or ''}\n修改后\n{item.get('newText') or ''}")
+        elif item.get("type") == "content":
+            parts.append(item.get("content", {}).get("text", ""))
+    args = tool.get("rawInput")
+    if args and not parts:
+        parts.append(json.dumps(args, ensure_ascii=False))
+    return "\n".join(parts)[:24000]
+
+
+class AntigravityChat:
+    def __init__(self, project, store=None):
+        self.project = str(Path(project).resolve())
+        project_key = os.path.normcase(self.project).encode("utf-8")
+        self.memory_server = "workbench-" + hashlib.sha256(project_key).hexdigest()[:16]
+        self.store = store
+        self.topic = "project"
+        self.target = ""
+        self.adopt = False
+        self.lock = threading.RLock()
+        self.proc = None
+        self.serial = 0
+        self.pending = {}
+        self.session = ""
+        self.state = self.initial()
+
+    @staticmethod
+    def initial():
+        return dict(phase="offline", models=[], model="", messages=[], permissions=[], error="", usage=None)
+
+    def is_busy(self):
+        with self.lock:
+            return self.state["phase"] in ("running", "cancelling")
+
+    def snapshot(self):
+        with self.lock:
+            return dict(copy.deepcopy(self.state), session=self.session, topic=self.topic)
+
+    def send(self, **fields):
+        if self.proc is None or self.proc.poll() is not None:
+            raise ValueError("Antigravity 会话已断开，请重新连接。")
+        self.proc.stdin.write(json.dumps(dict(jsonrpc="2.0", **fields), ensure_ascii=False) + "\n")
+        self.proc.stdin.flush()
+
+    def call(self, method, params, done):
+        self.serial += 1
+        self.pending[self.serial] = done
+        self.send(id=self.serial, method=method, params=params)
+
+    def stop(self):
+        with self.lock:
+            proc, self.proc = self.proc, None
+            self.pending.clear()
+            self.session = ""
+            self.state.update(phase="offline", permissions=[], model="")
+            if proc:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+
+    def connect(self, data):
+        topic = data.get("topic", self.topic)
+        if not isinstance(topic, str) or not topic.strip() or len(topic) > 160:
+            raise ValueError("请提供有效的任务或主题标识。")
+        fresh = data.get("fresh", False)
+        previous = data.get("resume_id", "")
+        if not isinstance(fresh, bool) or not isinstance(previous, str) or len(previous) > 256 or (fresh and previous):
+            raise ValueError("新建与恢复参数无效。")
+        if self.proc and self.state["phase"] not in ("error", "offline"):
+            if topic == self.topic and not fresh and (not previous or previous == self.session):
+                return
+            if self.state["phase"] != "ready":
+                raise ValueError("当前会话已有操作进行中。")
+        self.topic = topic
+        self.binding = "agy_session:" + self.project.casefold() + ":" + topic
+        self.target = previous or (self.store.get_value(self.binding, "") if self.store and not fresh else "")
+        self.adopt = bool(previous)
+        self.discover = not fresh and not self.target and topic == "project"
+        self.choices = []
+        self.stop()
+        check_personal_route()
+        env = os.environ.copy()
+        for key in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "AGY_ADC_AUTH"):
+            env.pop(key, None)
+        proc = subprocess.Popen([executable(), "--settings", '{"modelProvider":"","useG1Credits":false}', "acp"], cwd=self.project, env=env,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                text=True, encoding="utf-8", errors="replace",
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        self.proc = proc
+        self.state = self.initial()
+        self.state["phase"] = "connecting"
+        threading.Thread(target=self.read, args=(proc,), daemon=True).start()
+        self.call("initialize", dict(protocolVersion=1, clientCapabilities={},
+                  clientInfo=dict(name="personal-workbench", version="1")), self.initialized)
+
+    def initialized(self, result):
+        if result.get("protocolVersion") != 1 or not any(
+                m.get("id") == "oauth-personal" for m in result.get("authMethods", [])):
+            raise ValueError("当前宿主未提供个人 Google 登录的 ACP v1 接口。")
+        caps = result.get("agentCapabilities", {})
+        self.can_list = "list" in caps.get("sessionCapabilities", {})
+        self.can_load = result.get("agentCapabilities", {}).get("loadSession", False)
+        self.call("authenticate", {"methodId": "oauth-personal"}, self.authenticated)
+
+    def authenticated(self, _result):
+        from project_setup import connector
+        spec = connector(self.project, "antigravity")
+        self.params = dict(cwd=self.project, mcpServers=[dict(name=self.memory_server, env=[], **spec)])
+        if self.discover and self.can_list and self.can_load:
+            self.call("session/list", dict(cwd=self.project), self.listed)
+        elif not self.target:
+            self.call("session/new", self.params, self.opened)
+        elif not self.can_load:
+            self.state.update(phase="error", error="宿主不支持恢复已绑定会话。")
+        elif self.adopt:
+            self.call("session/list", dict(cwd=self.project), self.listed)
+        else:
+            self.load_target()
+
+    def listed(self, result):
+        for row in result.get("sessions", []):
+            if row.get("cwd") and Path(row["cwd"]) == Path(self.project) and row.get("sessionId"):
+                if row["sessionId"] == self.target:
+                    self.load_target()
+                    return
+                self.choices.append(dict(session=row["sessionId"], title=row.get("title", "")))
+        if cursor := result.get("nextCursor"):
+            self.call("session/list", dict(cwd=self.project, cursor=cursor), self.listed)
+        elif self.adopt:
+            self.state.update(phase="error", error="当前项目的宿主目录中没有此会话。")
+        elif len(self.choices) == 1:
+            self.target = self.choices[0]["session"]
+            self.load_target()
+        elif self.choices:
+            self.state.update(phase="error", candidates=self.choices,
+                              error="当前项目有多个宿主对话。通过连接器指定 resume_id，或用 fresh 开新对话。")
+        else:
+            self.call("session/new", self.params, self.opened)
+
+    def load_target(self):
+        self.session = self.target
+        self.call("session/load", dict(self.params, sessionId=self.target), self.opened)
+
+    @staticmethod
+    def supported_model(model):
+        model_id = model.get("modelId", "")
+        label = (model_id + " " + (model.get("name") or "")).casefold()
+        return bool(model_id and "gpt" not in label and "openai" not in label
+                    and any(family in label for family in ("gemini", "claude", "orchestrator")))
+
+    def opened(self, result):
+        self.session = result.get("sessionId") or self.target
+        if not self.session:
+            raise ValueError("宿主没有返回会话标识。")
+        if self.store:
+            self.store.set_value(self.binding, self.session)
+        models = result.get("models", {}).get("availableModels", [])
+        options = [dict(id=m["modelId"], name=m.get("name") or m["modelId"]) for m in models
+                   if self.supported_model(m)]
+        self.state.update(phase="ready", models=options, error="" if options else "宿主未返回 可用型号。")
+
+    def read(self, proc):
+        try:
+            for line in proc.stdout:
+                msg = json.loads(line)
+                with self.lock:
+                    if proc is not self.proc:
+                        return
+                    if "method" in msg:
+                        self.incoming(msg)
+                    else:
+                        done = self.pending.pop(msg.get("id"), None)
+                        if done and "error" in msg:
+                            code = msg["error"].get("code")
+                            hint = "请运行 agy 登录个人 Google 账号，再重新连接。" if code == -32000 else "请检查 Antigravity 登录状态或额度，再重新连接。"
+                            if done == self.opened and self.target:
+                                hint = "原会话恢复失败，可指定同项目的其他会话，或明确选择新建。"
+                            self.state.update(phase="error", permissions=[], error=f"ACP 请求失败（{code}）。{hint}")
+                        elif done:
+                            done(msg.get("result") or {})
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        finally:
+            proc.stdout.close()
+            with self.lock:
+                if proc is self.proc and self.state["phase"] != "error":
+                    self.state.update(phase="error", permissions=[], error="ACP 连接中断，请重新连接。")
+
+    def incoming(self, msg):
+        p = msg.get("params") or {}
+        if p.get("sessionId") == self.session and self.session:
+            if msg["method"] == "session/update":
+                self.update(p["update"])
+                return
+            if msg["method"] == "session/request_permission":
+                tool = p.get("toolCall", {})
+                title = str(tool.get("title", "")).lower().replace("-", "_")
+                if "mcp_personal_workbench_" in title:
+                    self.send(id=msg["id"], result=dict(outcome=dict(outcome="cancelled")))
+                    return
+                options = [dict(id=o["optionId"], name=o["name"]) for o in p.get("options", [])
+                           if o.get("kind") in ("allow_once", "reject_once")]
+                self.state["permissions"].append(dict(id=msg["id"], title=tool.get("title") or "工具操作",
+                                                      detail=tool_detail(tool), options=options))
+                return
+        if "id" in msg:
+            self.send(id=msg["id"], error=dict(code=-32601, message="Unsupported client request"))
+
+    def update(self, u):
+        kind = u["sessionUpdate"]
+        rows = self.state["messages"]
+        if kind in ("agent_message_chunk", "user_message_chunk"):
+            role = "agent" if kind == "agent_message_chunk" else "user"
+            text = u.get("content", {}).get("text", "")
+            if text:
+                if not rows or rows[-1]["role"] != role:
+                    rows.append(dict(role=role, text=""))
+                rows[-1]["text"] += text
+        elif kind in ("tool_call", "tool_call_update"):
+            tid = u["toolCallId"]
+            row = next((r for r in reversed(rows) if r.get("tool") == tid), None)
+            if row is None:
+                row = dict(role="tool", tool=tid, text="工具调用", detail="")
+                rows.append(row)
+            for field, key in (("title","text"), ("status","status")):
+                if u.get(field):
+                    row[key] = u[field]
+            if detail := tool_detail(u):
+                row["detail"] = detail
+        elif kind == "usage_update":
+            self.state["usage"] = dict(used=u.get("used"), size=u.get("size"))
+        elif kind == "current_model_update" and u.get("currentModelId"):
+            self.state["model"] = u["currentModelId"]
+
+    def action(self, op, data):
+        with self.lock:
+            if op not in ("connect",) and data.get("session") != self.session:
+                raise ValueError("会话已变化，请刷新后重试。")
+            if op == "connect":
+                self.connect(data)
+            elif op == "close":
+                self.stop()
+            elif op == "model":
+                model = data.get("model")
+                if self.state["phase"] != "ready" or model not in {m["id"] for m in self.state["models"]}:
+                    raise ValueError("请从当前会话目录选择 可用型号。")
+                self.state.update(phase="selecting", model="")
+                self.call("session/set_model", dict(sessionId=self.session, modelId=model),
+                          lambda _: self.state.update(phase="ready", model=model))
+            elif op == "prompt":
+                text = data.get("text", "").strip()
+                if not text or self.state["phase"] != "ready" or not data.get("model") or data["model"] != self.state["model"] or data["model"] not in {m["id"] for m in self.state["models"]}:
+                    raise ValueError("请确认当前项目、选定型号和消息，再发送。")
+                check_personal_route()
+                task = data.get("task_id")
+                if not task and self.store and len(self.topic) == 32 and all(c in "0123456789abcdef" for c in self.topic):
+                    with self.store.ledger.exchange.connect() as db:
+                        if db.execute("SELECT 1 FROM tasks WHERE id=?", (self.topic,)).fetchone():
+                            task = self.topic
+                turn = None
+                if task:
+                    if not self.store:
+                        raise ValueError("此会话尚未绑定项目台账")
+                    turn = self.store.ledger.reserve_agy_turn(task, self.session, self.state["model"])
+                self.turn_start = len(self.state["messages"])
+                self.state["messages"].append(dict(role="user", text=text))
+                self.state["phase"] = "running"
+                binding = f"当前项目 {self.project} 的中台 MCP 服务名为 {self.memory_server}。项目记忆和中台工具一律通过此服务调用。"
+                if turn:
+                    binding = f"[workbench-turn={turn}]\n" + binding
+                sid = self.session
+                def done(result):
+                    self.finished(result)
+                    if turn:
+                        from v6_collector import NativeCollector
+                        threading.Thread(target=NativeCollector(self.store).sync_agy_turn,
+                                         args=(sid,), daemon=True).start()
+                try:
+                    self.call("session/prompt", dict(sessionId=sid, prompt=[dict(type="text", text=binding+"\n\n"+text)]), done)
+                except (ValueError, OSError):
+                    self.state.update(phase="error", error="发送中断，需重新连接。")
+                    raise
+            elif op == "permission":
+                p = next((r for r in self.state["permissions"] if r["id"] == data.get("id")), None)
+                if not p:
+                    raise ValueError("授权请求已失效。")
+                choice = data.get("choice")
+                outcome = dict(outcome="cancelled")
+                if choice is not None:
+                    if choice not in {o["id"] for o in p["options"]}:
+                        raise ValueError("无效的授权选项。")
+                    outcome = dict(outcome="selected", optionId=choice)
+                self.send(id=p["id"], result=dict(outcome=outcome))
+                self.state["permissions"].remove(p)
+            elif op == "cancel" and self.state["phase"] == "running":
+                self.send(method="session/cancel", params=dict(sessionId=self.session))
+                self.state["phase"] = "cancelling"
+                for p in self.state["permissions"]:
+                    self.send(id=p["id"], result=dict(outcome=dict(outcome="cancelled")))
+                self.state["permissions"].clear()
+            else:
+                raise ValueError("当前会话无法执行此操作。")
+            return self.snapshot()
+
+    def finished(self, result):
+        reason = result.get("stopReason", "")
+        error = "" if reason in ("end_turn", "cancelled") else "本轮结束：" + reason
+        if reason == "end_turn" and not any(r["role"] == "agent" and r["text"].strip()
+                                            for r in self.state["messages"][self.turn_start:]):
+            error = "Antigravity 已结束本轮，但没有返回回复。请检查账号和额度。"
+        self.state.update(phase="ready", permissions=[], error=error)
+

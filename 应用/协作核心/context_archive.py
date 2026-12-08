@@ -32,14 +32,20 @@ class ContextArchive:
             db.execute("""CREATE TABLE IF NOT EXISTS blocks (
                 id TEXT PRIMARY KEY, tier INTEGER NOT NULL, content TEXT NOT NULL,
                 sources TEXT NOT NULL, created_at TEXT NOT NULL,
-                task_id TEXT, session_id TEXT
+                task_id TEXT, session_id TEXT, char_count INTEGER
             )""")
-            # Older archives predate scope columns; add them in place.
+            required = {"task_id", "session_id", "char_count"}
+            if required.issubset(row[1] for row in db.execute("PRAGMA table_info(blocks)")):
+                return
+            # Recheck under the write lock: another project client may have upgraded first.
+            db.execute("BEGIN IMMEDIATE")
             columns = {row[1] for row in db.execute("PRAGMA table_info(blocks)")}
             if "task_id" not in columns:
                 db.execute("ALTER TABLE blocks ADD COLUMN task_id TEXT")
             if "session_id" not in columns:
                 db.execute("ALTER TABLE blocks ADD COLUMN session_id TEXT")
+            if "char_count" not in columns:
+                db.execute("ALTER TABLE blocks ADD COLUMN char_count INTEGER")
 
     @contextmanager
     def _connect(self):
@@ -83,9 +89,9 @@ class ContextArchive:
         block_id = uuid.uuid4().hex
         with self._connect() as db:
             db.execute(
-                "INSERT INTO blocks (id,tier,content,sources,created_at,task_id,session_id) "
-                "VALUES (?,0,?,'[]',?,?,?)",
-                (block_id, content, datetime.now(timezone.utc).isoformat(), task_id, session_id),
+                "INSERT INTO blocks (id,tier,content,sources,created_at,task_id,session_id,char_count) "
+                "VALUES (?,0,?,'[]',?,?,?,?)",
+                (block_id, content, datetime.now(timezone.utc).isoformat(), task_id, session_id, len(content)),
             )
         return {"id": block_id, "tier": 0, "task_id": task_id, "session_id": session_id}
 
@@ -120,10 +126,10 @@ class ContextArchive:
                 raise MemoryFlowError("context archive supports tiers 0 through 3")
             block_id = uuid.uuid4().hex
             db.execute(
-                "INSERT INTO blocks (id,tier,content,sources,created_at,task_id,session_id) "
-                "VALUES (?,?,?,?,?,?,?)",
+                "INSERT INTO blocks (id,tier,content,sources,created_at,task_id,session_id,char_count) "
+                "VALUES (?,?,?,?,?,?,?,?)",
                 (block_id, tier, summary, json.dumps(source_ids),
-                 datetime.now(timezone.utc).isoformat(), target[0], target[1]),
+                 datetime.now(timezone.utc).isoformat(), target[0], target[1], len(summary)),
             )
         return {"id": block_id, "tier": tier, "source_ids": source_ids,
                 "task_id": target[0], "session_id": target[1]}
@@ -195,26 +201,26 @@ class ContextArchive:
         """
         task_id, session_id = self._scope(task_id, session_id)
         where, params = self._where(task_id, session_id)
-        with self._connect() as db:
-            rows = db.execute(
-                f"SELECT tier, content, sources FROM blocks{where}", params
-            ).fetchall()
         tier_counts = {tier: 0 for tier in TIERS}
         sources: set[str] = set()
         total_chars = 0
-        for tier, content, raw_sources in rows:
-            if tier in tier_counts:
-                tier_counts[tier] += 1
-            total_chars += len(content)
-            for source_id in json.loads(raw_sources):
-                if isinstance(source_id, str):
-                    sources.add(source_id)
+        total_blocks = 0
+        with self._connect() as db:
+            # Python len also counts characters after an embedded NUL in legacy text.
+            db.create_function("legacy_chars", 1, len)
+            rows = db.execute(f"SELECT tier, COALESCE(char_count,legacy_chars(content)), sources FROM blocks{where}", params)
+            for tier, chars, raw_sources in rows:
+                total_blocks += 1
+                if tier in tier_counts:
+                    tier_counts[tier] += 1
+                total_chars += chars
+                sources.update(s for s in json.loads(raw_sources) if isinstance(s, str))
         return {
             "project": str(self.root),
             "task_id": task_id,
             "session_id": session_id,
             "tier_counts": tier_counts,
-            "total_blocks": len(rows),
+            "total_blocks": total_blocks,
             "sources": sorted(sources),
             "total_chars": total_chars,
             "token_quality": "unknown",

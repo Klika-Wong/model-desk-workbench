@@ -828,7 +828,27 @@ class WorkbenchMainWindow(QMainWindow):
         super().closeEvent(event)
 
 
-def main() -> int:
+def main(start_services=None) -> int:
+    wake_event = None
+    if sys.platform == "win32":
+        import hashlib
+        import win32api
+        import win32event
+        import winerror
+        from PySide6.QtCore import QObject, QWinEventNotifier, Slot
+        from shiboken6 import VoidPtr
+
+        mode = next((arg for arg in ("--native", "--v5-web") if arg in sys.argv), "v6")
+        identity = str(APP_DIR.resolve()).casefold() + "|" + mode
+        key = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+        # An auto-reset event also remembers clicks made before Qt starts its event loop.
+        wake_event = win32event.CreateEvent(None, False, False, "Local\\PersonalWorkbench-" + key)
+        if win32api.GetLastError() == winerror.ERROR_ALREADY_EXISTS:
+            win32event.SetEvent(wake_event)
+            return 0
+
+    if start_services is not None:
+        start_services()
     app = QApplication(sys.argv)
     settings = QSettings("PersonalWorkbench", "DesktopV5")
     theme = str(settings.value("theme", "light") or "light")
@@ -848,6 +868,22 @@ def main() -> int:
             print(f"WebEngine unavailable, using native workbench: {exc}", file=sys.stderr)
     if win is None:
         win = WorkbenchMainWindow()
+    if wake_event is not None:
+        class WindowActivation(QObject):
+            @Slot()
+            def restore(self):
+                if hasattr(win, "usage_tray"):
+                    win.usage_tray.restore()
+                else:
+                    if win.isMinimized():
+                        win.showNormal()
+                    win.show()
+                    win.raise_()
+                    win.activateWindow()
+
+        activation = WindowActivation(win)
+        notifier = QWinEventNotifier(VoidPtr(int(wake_event)), activation)
+        notifier.activated.connect(activation.restore)
     win.show()
     return app.exec()
 

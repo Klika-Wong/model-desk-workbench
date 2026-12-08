@@ -8,9 +8,14 @@ from pathlib import Path
 import re
 import subprocess
 import sqlite3
-from contextlib import closing
+from contextlib import closing, ExitStack
+from functools import lru_cache
+from heapq import merge
+from itertools import groupby
+from operator import itemgetter
 from urllib.parse import unquote
 
+from benefits.matching import PREFIX, user_input
 from memory_flow import _unlinked
 from stage_executors import resolve_opencode_cli
 from v6_store import V6Store, digest, dumps, now
@@ -102,9 +107,14 @@ class NativeCollector:
         return imported
 
     def _file(self, path):
-        key = "native_cursor:" + digest(str(path))
+        key = "native_scope_cursor_v1:" + digest(str(path))
         state = self.store.get_value(key, {})
         stat = path.stat()
+        if not state:
+            old = self.store.get_value("native_cursor:" + digest(str(path)), {})
+            if (old.get("matched") is False and old.get("identity") == [stat.st_dev, stat.st_ino]
+                    and old.get("offset") == stat.st_size):
+                return 0
         identity = [stat.st_dev, stat.st_ino]
         if state.get("identity") != identity or stat.st_size < state.get("offset", 0):
             state = dict(offset=0, identity=identity, matched=False, totals={})
@@ -112,6 +122,7 @@ class NativeCollector:
         if state.get("offset") == stat.st_size:
             self.codex_sessions += int(state.get("matched", False))
             return 0
+        profile = state.setdefault("profile", {})
         with path.open("rb") as stream, self.store.ledger.exchange.connect() as db:
             stream.seek(state.get("offset", 0))
             while True:
@@ -123,12 +134,15 @@ class NativeCollector:
                     break
                 state["offset"] = stream.tell()
                 kind = _envelope_type(raw)
+                if kind == b"response_item" and state.get("matched") and b"function_call" in raw[:2048]:
+                    if re.search(rb'"name"\s*:\s*"[^"]*(?:workbench_|workbench-)', raw[:4096], re.I):
+                        profile["exclude"] = True
                 if kind not in (b"session_meta", b"turn_context", b"event_msg"):
                     continue
-                if kind == b"event_msg" and not re.search(rb'"type"\s*:\s*"token_count"', raw[:2048]):
+                if kind == b"event_msg" and (not state.get("matched") or not re.search(
+                        rb'"type"\s*:\s*"(?:token_count|user_message|task_complete|task_started)"', raw[:2048])):
                     continue
-                # Conversation events are skipped before JSON decoding. Only metadata
-                # and native counter events are parsed, then immediately discarded.
+                # User input is reduced locally to a scope fingerprint or explicit verdict.
                 try:
                     event = json.loads(raw)
                 except ValueError:
@@ -140,9 +154,26 @@ class NativeCollector:
                                             os.path.normcase(str(self.store.project)))
                     state["session_id"] = str(payload.get("id") or digest(str(path)))[:128]
                     state["model"] = payload.get("model") or "unknown"
-                elif kind == b"turn_context":
+                    profile.update(sid=state["session_id"], agent="codex",
+                                   exclude=payload.get("source") not in ("cli", "vscode"))
+                elif kind == b"turn_context" and state.get("matched"):
                     if payload.get("model"):
                         state["model"] = str(payload["model"])[:200]
+                        if profile.get("model", state["model"]) != state["model"]:
+                            profile["exclude"] = True
+                        profile["model"] = state["model"]
+                    effort = payload.get("effort")
+                    if effort and profile.get("effort", effort) != effort:
+                        profile["exclude"] = True
+                    if effort:
+                        profile["effort"] = effort
+                elif state.get("matched") and payload.get("type") == "user_message":
+                    user_input(profile, payload.get("message"))
+                    profile.pop("end", None)
+                elif state.get("matched") and payload.get("type") == "task_started":
+                    profile.pop("end", None)
+                elif state.get("matched") and payload.get("type") == "task_complete":
+                    profile["end"] = event.get("timestamp")
                 elif state.get("matched") and payload.get("type") == "token_count":
                     info = payload.get("info") or {}
                     raw_total = info.get("total_token_usage") or {}
@@ -179,6 +210,9 @@ class NativeCollector:
                                                  state.get("session_id", "unknown"), db=db)
                     state["totals"] = total if total else previous
         self.codex_sessions += int(state.get("matched", False))
+        if state.get("matched") and profile.get("sid"):
+            profile.setdefault("model", state.get("model", "unknown"))
+            self.store.set_value(PREFIX + "codex:" + profile["sid"], profile)
         self.store.set_value(key, state)
         return imported
 
@@ -232,16 +266,39 @@ class NativeCollector:
             return "OpenCode stats 当前不可用"
 
 
-    def _google_file(self, path, agent, session_id=None):
+    def sync_agy_turn(self, sid):
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", sid):
+            return
+        try:
+            for folder in ("antigravity-cli", "antigravity"):
+                path = self.google_root / folder / "brain" / sid / ".system_generated/logs/transcript.jsonl"
+                if path.is_file():
+                    with self.store.lock:
+                        self._google_file(path, "antigravity", sid, owned_only=True)
+                    break
+        except (OSError, ValueError, TypeError, sqlite3.Error):
+            # A missing or incomplete native file is retried by normal project collection.
+            return
+
+    def _google_file(self, path, agent, session_id=None, *, owned_only=False):
         """Rescan changed files; stable message IDs also handle native rewrites."""
         _unlinked(path)
         stat = path.stat()
         stamp = [stat.st_ino, stat.st_size, stat.st_mtime_ns]
-        key = "google_usage_file:" + digest(str(path))
+        key = ("agy_turn_file_v1:" if agent == "antigravity" else "google_scope_file_v1:") + digest(str(path))
+        if owned_only:
+            key += ":linked"
         if stat.st_nlink != 1 or self.store.get_value(key) == stamp:
             return 0
         added = 0
+        profile = dict(agent=agent)
         with path.open(encoding="utf-8-sig") as stream, self.store.ledger.exchange.connect() as db:
+            turns = set()
+            turn = None
+            seen_turns = set()
+            if agent == "antigravity":
+                turns = {r[0] for r in db.execute("SELECT id FROM agy_turns WHERE session=?", (session_id,))}
+                db.execute("DELETE FROM agy_turn_calls WHERE turn_id IN (SELECT id FROM agy_turns WHERE session=?)", (session_id,))
             if path.suffix == ".json":
                 history = json.load(stream)
                 session_id = history.get("sessionId")
@@ -258,7 +315,31 @@ class NativeCollector:
                 else:
                     records = [row]
                 for msg in records:
+                    if not isinstance(msg, dict):
+                        continue
+                    if msg.get("type") in ("user", "USER_INPUT"):
+                        content = msg.get("content")
+                        if isinstance(content, list):
+                            content = " ".join(part.get("text", "") for part in content if isinstance(part, dict))
+                        if agent == "antigravity":
+                            turn = None
+                            marker = re.match(r"\s*(?:<USER_REQUEST>\s*)?\[workbench-turn=([a-f0-9]{32})\](?:\r?\n|$)",
+                                              content or "", re.I) if isinstance(content, str) else None
+                            if msg.get("source") == "USER_EXPLICIT" and marker and marker[1] in turns and marker[1] not in seen_turns:
+                                turn = marker[1]
+                                seen_turns.add(turn)
+                                profile["exclude"] = True
+                        if not owned_only:
+                            user_input(profile, content)
+                        profile.pop("end", None)
+                    if owned_only and not turn:
+                        continue
+                    tool_calls = msg.get("toolCalls") or msg.get("tool_calls") or []
+                    if any("workbench" in str(tool.get("name", "")).lower() for tool in tool_calls if isinstance(tool, dict)):
+                        profile["exclude"] = True
                     if agent == "gemini":
+                        if msg.get("type") == "gemini" and not isinstance(msg.get("tokens"), dict):
+                            profile["metered"] = False
                         if msg.get("type") != "gemini" or not isinstance(msg.get("tokens"), dict):
                             continue
                         counts = msg["tokens"]
@@ -271,12 +352,37 @@ class NativeCollector:
                             continue
                         ident, ts = msg.get("step_index"), msg.get("created_at")
                         values = {k: _counter(msg.get(k)) for k in _COUNTERS.values()}
-                    if not session_id or ident is None or not isinstance(ts, str) or all(v is None for v in values.values()):
+                    if agent == "gemini" or msg.get("type") == "PLANNER_RESPONSE":
+                        model = msg.get("model")
+                        if profile.get("model", model) != model:
+                            profile["exclude"] = True
+                        profile["model"] = model
+                        profile["end"] = ts
+                        if values.get("input_tokens") is None or values.get("output_tokens") is None:
+                            profile["metered"] = False
+                    missing = all(v is None for v in values.values())
+                    if not session_id or ident is None or not isinstance(ts, str) or (missing and not (turn and msg.get("type") == "PLANNER_RESPONSE")):
                         continue
                     if datetime.fromisoformat(ts.replace("Z", "+00:00")).tzinfo is None:
                         continue
                     event_id = agent + "-native-" + digest([session_id, ident])[:48]
-                    added += self._record(event_id, msg.get("model"), ts, values, session_id, agent, db)
+                    inserted = self._record(event_id, msg.get("model"), ts, values, session_id, agent, db)
+                    added += inserted
+                    if turn and not inserted and not missing:
+                        row = db.execute("SELECT result FROM call_records WHERE id=?", (event_id,)).fetchone()
+                        previous = json.loads(row[0])
+                        changed = False
+                        for observation in previous["observations"]:
+                            value = values.get(observation["metric"])
+                            if observation["quality"] == "unknown" and value is not None:
+                                observation.update(value=value, quality="actual")
+                                changed = True
+                        if changed:
+                            db.execute("UPDATE call_records SET result=? WHERE id=?", (dumps(previous), event_id))
+                    if turn:
+                        db.execute("INSERT OR IGNORE INTO agy_turn_calls VALUES(?,?)", (event_id, turn))
+        if session_id and not owned_only:
+            self.store.set_value(PREFIX + agent + ":" + session_id, dict(profile, sid=session_id))
         self.store.set_value(key, stamp)
         return added
 
@@ -300,33 +406,69 @@ class NativeCollector:
                     failures += 1
         return count, f"匹配 {sessions} 份会话记录" + (f"，{failures} 份待重读" if failures else "")
 
-    def collect_antigravity(self):
-        root = self.google_root / "antigravity"
-        index = root / "conversation_summaries.db"
-        if not index.is_file():
-            return 0, "未找到本机会话索引"
-        _unlinked(index)
+    def _agy_sources(self):
         expected = unquote(self.store.project.as_uri()).casefold()
-        count = matched = ambiguous = missing = 0
-        with closing(sqlite3.connect(index.as_uri() + "?mode=ro", uri=True)) as db:
-            for sid, raw in db.execute("SELECT conversation_id, workspace_uris FROM conversation_summaries"):
-                uris = {unquote(uri).casefold() for uri in json.loads(raw or "[]") or [] if isinstance(uri, str)}
-                if expected not in uris:
+        sessions = {}
+        ambiguous = set()
+
+        @lru_cache(maxsize=128)
+        def membership(raw):
+            uris = [unquote(uri).casefold() for uri in json.loads(raw or "[]") or [] if isinstance(uri, str)]
+            return expected in uris, any(uri != expected for uri in uris)
+
+        def entries(db, root):
+            for sid, raw in db.execute("""SELECT conversation_id, workspace_uris FROM conversation_summaries
+                    WHERE typeof(conversation_id)='text' ORDER BY conversation_id COLLATE BINARY"""):
+                yield sid, root, raw
+
+        with ExitStack() as stack:
+            streams = []
+            for folder in ("antigravity-cli", "antigravity"):
+                root = self.google_root / folder
+                index = root / "conversation_summaries.db"
+                if index.is_file():
+                    _unlinked(index)
+                    db = stack.enter_context(closing(sqlite3.connect(index.as_uri() + "?mode=ro", uri=True)))
+                    streams.append(entries(db, root))
+
+            ordered = merge(*streams, key=itemgetter(0))
+            for sid, rows in groupby(ordered, key=itemgetter(0)):
+                if not re.fullmatch(r"[a-zA-Z0-9_-]+", sid):
                     continue
-                if len(uris) != 1:
-                    ambiguous += 1
-                    continue
-                if not re.fullmatch(r"[a-zA-Z0-9_-]+", sid or ""):
-                    continue
-                matched += 1
-                path = root / "brain" / sid / ".system_generated/logs/transcript.jsonl"
-                try:
-                    count += self._google_file(path, "antigravity", sid)
-                except (OSError, ValueError, TypeError):
-                    missing += 1
-        note = f"匹配 {matched} 个会话"
+                path = None
+                has_other = False
+                for _, root, raw in rows:
+                    belongs, other = membership(raw)
+                    has_other |= other
+                    if belongs and (path is None or not path.is_file()):
+                        path = root / "brain" / sid / ".system_generated/logs/transcript.jsonl"
+                if path is not None:
+                    sessions[sid] = path
+                    if has_other:
+                        ambiguous.add(sid)
+        return sessions, ambiguous, len(streams)
+
+    def collect_antigravity(self):
+        sessions, ambiguous, indexes = self._agy_sources()
+        if not indexes:
+            return 0, "未找到本机会话索引"
+        count = missing = skipped = 0
+        unowned = set()
         if ambiguous:
-            note += f"，跳过 {ambiguous} 个多目录会话"
+            with self.store.ledger.exchange.connect() as db:
+                unowned = {sid for sid in ambiguous if not db.execute(
+                    "SELECT 1 FROM agy_turns WHERE session=? LIMIT 1", (sid,)).fetchone()}
+        for sid, path in sessions.items():
+            if sid in unowned:
+                skipped += 1
+                continue
+            try:
+                count += self._google_file(path, "antigravity", sid, owned_only=sid in ambiguous)
+            except (OSError, ValueError, TypeError):
+                missing += 1
+        note = f"匹配 {len(sessions) - skipped} 个会话"
+        if skipped:
+            note += f"，跳过 {skipped} 个未关联任务的多目录会话"
         if missing:
             note += f"，{missing} 份日志待重读"
         return count, note

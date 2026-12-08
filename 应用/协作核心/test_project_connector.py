@@ -307,6 +307,12 @@ class McpStdioCase(unittest.TestCase):
                 async with ClientSession(read, write) as session:
                     init = await session.initialize()
                     tools = await session.list_tools()
+                    for name, key in (("workbench_skill_catalog", "skills"), ("workbench_invocations", "calls")):
+                        result = await session.call_tool(name, {})
+                        self.assertFalse(result.isError, name)
+                        payload = result.structuredContent or json.loads(result.content[0].text)
+                        self.assertEqual(payload["project"], str(self.root))
+                        self.assertIsInstance(payload[key], list)
                     status = await session.call_tool("workbench_status", {})
                     return init, tools, status
 

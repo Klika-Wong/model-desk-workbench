@@ -13,7 +13,7 @@ import workbuddy_executor as wb
 import workbuddy_host_bridge as host
 
 
-DEFAULT_HOME = r"D:\WorkBuddy"
+DEFAULT_HOME = ""
 DEFAULT_PROFILE = str(Path.home() / ".workbuddy")
 
 

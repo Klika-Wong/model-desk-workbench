@@ -39,7 +39,7 @@ export function StageHistory({ stage }: { stage: Stage }) {
 }
 
 export default function StageRecovery({ run, stage, busy, action }: {
-  run: Run; stage: Stage; busy: boolean; action: (action: string, body: unknown) => Promise<void>;
+  run: Run; stage: Stage; busy: boolean; action: (action: string, body: object) => Promise<void>;
 }) {
   const [notes, setNotes] = useState(stage.verdict_notes || '');
   const recoverable = ['failed', 'rejected', 'pending_recovery', 'cancelled'].includes(stage.state)

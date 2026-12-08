@@ -1,0 +1,109 @@
+import { useEffect, useRef, useState } from 'react';
+import { request } from '../api/client';
+
+type Option = { id: string; name: string };
+type Message = { role: 'user' | 'agent' | 'tool'; text: string; detail?: string; status?: string };
+type Permission = { id: string | number; title: string; detail: string; options: Option[] };
+type Chat = {
+  phase: string; session: string; topic?: string; models: Option[]; model: string; messages: Message[];
+  permissions: Permission[]; error: string; usage: { used?: number; size?: number } | null;
+};
+const phases: Record<string, string> = {
+  offline: '未连接', connecting: '正在连接个人账号', selecting: '正在切换型号',
+  ready: '已连接', running: '正在执行', cancelling: '正在停止', error: '连接异常',
+};
+
+export default function AntigravityChat({ project, openQuota }: { project: string; openQuota: () => void }) {
+  const [state, setState] = useState<Chat>();
+  const [error, setError] = useState('');
+  const [input, setInput] = useState('');
+  const [tasks, setTasks] = useState<{id: string; title: string}[]>([]);
+  const [selectedTask, selectTask] = useState('');
+  const [taskError, setTaskError] = useState('');
+  const boundTask = tasks.find(t => t.id === state?.topic)?.id;
+  useEffect(() => {
+    const ctrl = new AbortController();
+    request<{tasks: typeof tasks}>('/workspace/cooperative-tasks?project=' + encodeURIComponent(project), undefined, ctrl.signal)
+      .then(r => { if (!ctrl.signal.aborted) setTasks(r.tasks || []); })
+      .catch(e => { if (!ctrl.signal.aborted) setTaskError(String(e)); });
+    return () => ctrl.abort();
+  }, [project]);
+  const [busy, setBusy] = useState(false);
+  const sequence = useRef(0);
+  const acting = useRef(false);
+  const output = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  const phase = state?.phase || 'offline';
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: number;
+    async function poll() {
+      const ticket = sequence.current;
+      if (!acting.current) {
+        try {
+          const next = await request<Chat>('/agy/state?project=' + encodeURIComponent(project), undefined, controller.signal);
+          if (!controller.signal.aborted && ticket === sequence.current) setState(next);
+        } catch (e) {
+          if (!controller.signal.aborted && ticket === sequence.current) setError((e as Error).message);
+        }
+      }
+      if (!controller.signal.aborted) timer = window.setTimeout(poll, 800);
+    }
+    void poll();
+    return () => { controller.abort(); window.clearTimeout(timer); sequence.current++; };
+  }, [project]);
+  useEffect(() => {
+    if (follow.current && output.current) output.current.scrollTop = output.current.scrollHeight;
+  }, [state?.messages.length, state?.messages[state.messages.length - 1]?.text.length]);
+  async function act(op: string, body: Record<string, unknown> = {}) {
+    if (acting.current) return;
+    acting.current = true;
+    ++sequence.current;
+    setBusy(true); setError('');
+    try {
+      const next = await request<Chat>('/agy/' + op, { project, session: state?.session, ...body });
+      setState(next);
+      if (op === 'prompt') { setInput(''); follow.current = true; }
+    } catch (e) { setError((e as Error).message); }
+    finally { acting.current = false; setBusy(false); }
+  }
+  return <section aria-label="Antigravity 项目对话" className="agy-chat">
+    <header className="row wrap"><strong>Antigravity CLI</strong>
+      <label>归属任务 <select aria-label="归属协作任务" value={boundTask || selectedTask} disabled={busy || !!boundTask || phase === 'running'}
+        onChange={e => selectTask(e.target.value)}>
+        <option value="">普通项目对话</option>
+        {tasks.map(task => <option key={task.id} value={task.id}>{task.title}</option>)}
+      </select></label>
+      {taskError && <small role="alert">任务目录读取失败 · {taskError}</small>}
+      <label>型号 <select aria-label="Antigravity 型号" value={state?.model || ''} disabled={busy || phase !== 'ready'}
+        onChange={e => void act('model', { model: e.target.value })}>
+        <option value="" disabled>选择 Antigravity 型号</option>
+        {state?.models.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+      </select></label>
+      <span className="muted" role="status">{phases[phase]}</span>
+      {phase === 'offline' || phase === 'error' ? <button disabled={busy || !state} onClick={() => void act('connect')}>连接个人账号</button>
+        : <button disabled={busy} onClick={() => void act('close')}>结束会话</button>}
+      <button onClick={openQuota}>查看账号额度</button>
+      {state?.usage?.size ? <small>上下文 {state.usage.used ?? '—'} / {state.usage.size}</small> : null}
+    </header>
+    {(error || state?.error) && <p role="alert" className="error-inline">{error || state?.error}</p>}
+    <div className="agy-transcript scroll" ref={output} onScroll={e => {
+      const el = e.currentTarget; follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+    }}>
+      {state?.messages.map((m,i) => m.role === 'tool'
+        ? <details key={i}><summary>{m.text} {m.status}</summary><pre>{m.detail}</pre></details>
+        : <article key={i}><strong>{m.role === 'user' ? '你' : 'Antigravity'}</strong><pre>{m.text}</pre></article>)}
+    </div>
+    {state?.permissions.map(p => <section className="agy-permission" key={p.id} aria-label="工具授权">
+      <strong>请求授权 · {p.title}</strong>{p.detail && <pre>{p.detail}</pre>}
+      <div className="row wrap">{p.options.map(o => <button key={o.id} disabled={busy} onClick={() => void act('permission', {id:p.id, choice:o.id})}>{o.name}</button>)}
+      <button disabled={busy} onClick={() => void act('permission', {id:p.id, choice:null})}>取消此次操作</button></div>
+    </section>)}
+    <form className="row" onSubmit={e => { e.preventDefault(); if (input.trim()) void act('prompt', { model:state?.model, text:input, task_id: boundTask || selectedTask }); }}>
+      <textarea aria-label="项目消息" placeholder="向当前模型描述当前项目的任务" value={input} onChange={e => setInput(e.target.value)}/>
+      {phase === 'running' ? <button type="button" disabled={busy} onClick={() => void act('cancel')}>停止生成</button>
+      : <button className="primary" disabled={busy || phase !== 'ready' || !state?.model || !input.trim()}>发送</button>}
+    </form>
+  </section>;
+}
+

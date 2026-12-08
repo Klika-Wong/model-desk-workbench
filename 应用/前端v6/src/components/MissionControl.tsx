@@ -1,69 +1,175 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowDown, Check, Copy, FileCode2, Folder, GitBranch, ListFilter, PanelRightClose, PanelRightOpen, Play, Plus, RefreshCw, Search, ShieldCheck, Square, TerminalSquare } from 'lucide-react';
 import { useWorkbench } from '../store';
 import { enc, number, readLocal, request, saveLocal, time } from '../api/client';
 import type { Config, FileTree, PoolEntry, Run, Stage } from '../types/v6';
 import Composer, { ConfigSelect } from './Composer';
-import StageRecovery, { StageHistory, StageInputs } from './StageRecovery';
+import StageRecovery from './StageRecovery';
+import StageDetails from './StageDetails';
+import TaskBenefit from './TaskBenefit';
+import ProjectArchive from './ProjectArchive';
+import { WorkbenchIcon } from './WorkbenchIcon';
 import { Badge, Empty, ResizeHandle } from './ui';
 type Diff = { files: { path: string; status: string; additions: number; deletions: number }[]; diff: string; content: string };
+
+const paneLabels = { queue: '任务队列', execution: '执行时间线', review: '变更审查' } as const;
+type Pane = keyof typeof paneLabels;
+const compactQuery = '(max-width: 1000px)';
 
 export default function MissionControl({ preferred }: { preferred?: PoolEntry }) {
   const { runs, events, data, refreshRuns, upsertRun, act } = useWorkbench();
   const [selected, setSelected] = useState(''), [stageId, setStageId] = useState(''), [filter, setFilter] = useState('全部'), [q, setQ] = useState('');
   const [left, setLeft] = useState(readLocal('left-width', 290)), [right, setRight] = useState(readLocal('right-width', 380)), [fold, setFold] = useState(false);
   const [template, setTemplate] = useState<{ text: string; id: number } | null>(null), [busy, setBusy] = useState(false);
+  const mission = useRef<HTMLDivElement>(null);
+  const queue = useRef<HTMLDivElement>(null);
+  const scroller = useRef<HTMLDivElement>(null), pinned = useRef(true);
+  const queueReading = useRef<{ row: HTMLElement; offset: number; top?: number } | null>(null);
+  const outputReading = useRef<{ node: Text; index: number; offset: number; top?: number } | null>(null);
+  function rememberReading() {
+    const list = queue.current, output = scroller.current;
+    if (list?.clientHeight && queueReading.current?.top !== list.scrollTop) {
+      const rect = list.getBoundingClientRect();
+      const selectedRow = list.querySelector<HTMLElement>('.task-item.selected');
+      const selectedTop = selectedRow?.getBoundingClientRect().top ?? -Infinity;
+      const row = selectedTop >= rect.top && selectedTop < rect.bottom ? selectedRow
+        : document.elementFromPoint(rect.left + 12, rect.top + 2)?.closest<HTMLElement>('.task-item');
+      queueReading.current = row && list.contains(row) ? { row, offset: row.getBoundingClientRect().top - rect.top } : null;
+    }
+    if (output?.clientHeight && outputReading.current?.top !== output.scrollTop) {
+      const rect = output.getBoundingClientRect();
+      const x = rect.left + output.clientLeft + parseFloat(getComputedStyle(output).paddingLeft) + 1;
+      const text = document.caretRangeFromPoint(x, rect.top + 8);
+      outputReading.current = null;
+      const node = text?.startContainer;
+      if (!pinned.current && text && node instanceof Text && output.contains(node)) {
+        const hit = text.startOffset;
+        const start = hit ? node.data.lastIndexOf('\n', hit - 1) + 1 : 0;
+        const newline = node.data.indexOf('\n', hit);
+        // Anchor the first visible logical line start. A wrapped tail may move by several rows.
+        let index = hit;
+        for (const candidate of (newline < 0 ? [start] : [start, newline + 1])) {
+          if (candidate >= node.length) continue;
+          text.setStart(node, candidate);
+          text.setEnd(node, candidate + 1);
+          const top = text.getBoundingClientRect().top;
+          if (top >= rect.top && top < rect.bottom) { index = candidate; break; }
+        }
+        text.setStart(node, index);
+        text.setEnd(node, Math.min(index + 1, node.length));
+        outputReading.current = { node, index, offset: text.getBoundingClientRect().top - rect.top };
+      }
+    }
+  }
+  const [compact, setCompact] = useState(() => window.matchMedia(compactQuery).matches);
+  const [pane, setPane] = useState<Pane>('execution');
+  useLayoutEffect(() => {
+    const list = queue.current, row = queueReading.current;
+    if (list?.clientHeight && row && list.contains(row.row)) {
+      list.scrollTop += row.row.getBoundingClientRect().top - list.getBoundingClientRect().top - row.offset;
+      row.top = list.scrollTop;
+    }
+    const output = scroller.current, reading = outputReading.current;
+    if (output?.clientHeight && !pinned.current && reading && output.contains(reading.node) && reading.index <= reading.node.length) {
+      const text = document.createRange();
+      text.setStart(reading.node, reading.index);
+      text.setEnd(reading.node, Math.min(reading.index + 1, reading.node.length));
+      output.scrollTop += text.getBoundingClientRect().top - output.getBoundingClientRect().top - reading.offset;
+      reading.top = output.scrollTop;
+    } else if (output?.clientHeight && pinned.current && output.querySelector('.output-label')) {
+      output.scrollTop = output.scrollHeight;
+    }
+  }, [compact, pane]);
+  function showPane(next: Pane) {
+    if (next !== pane) {
+      rememberReading();
+      setPane(next);
+    }
+  }
+  useEffect(() => {
+    const query = window.matchMedia(compactQuery);
+    const update = () => {
+      const active = document.activeElement as HTMLElement | null;
+      const wasInside = mission.current?.contains(active);
+      const previous = active?.closest<HTMLElement>('[data-pane]')?.dataset.pane as Pane | undefined;
+      rememberReading();
+      setCompact(query.matches);
+      if (query.matches) setPane('execution');
+      if (wasInside) requestAnimationFrame(() => {
+        if (active?.isConnected && active.getClientRects().length) return;
+        if (document.activeElement !== document.body && document.activeElement !== active) return;
+        const dest = query.matches ? `button[data-pane="${previous || 'execution'}"]` : `[data-panel="${previous || 'execution'}"]:not([hidden])`;
+        (mission.current?.querySelector<HTMLElement>(dest) || mission.current?.querySelector<HTMLElement>('[data-panel="execution"]'))?.focus({ preventScroll: true });
+      });
+    };
+    query.addEventListener('change', update);
+    return () => query.removeEventListener('change', update);
+  }, []);
+  function openExecution() {
+    showPane('execution');
+    if (compact) mission.current?.querySelector<HTMLButtonElement>('button[data-pane="execution"]')?.focus({ preventScroll: true });
+  }
   const run = runs.find(r => r.run_id === selected);
   const stage = run?.stages.find(s => s.stage_id === stageId) || run?.stages[0];
-  const scroller = useRef<HTMLDivElement>(null), pinned = useRef(true), inFlight = useRef(false);
+  const inFlight = useRef(false);
+  const mounted = useRef(true);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const [following, setFollowing] = useState(true);
   useEffect(() => saveLocal('left-width', left), [left]);
   useEffect(() => saveLocal('right-width', right), [right]);
-  useEffect(() => { pinned.current = true; setFollowing(true); }, [selected, stage?.stage_id]);
+  useEffect(() => { outputReading.current = null; queueReading.current = null; pinned.current = true; setFollowing(true); }, [selected, stage?.stage_id]);
   useEffect(() => { if (pinned.current && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight; }, [stage?.output, stage?.stderr, events]);
   const filtered = runs.filter(r => (filter === '全部' || (filter === '运行中' ? ['running', 'queued'] : filter === '待处理' ? ['failed', 'rejected', 'cancelled', 'pending_recovery'] : filter === '待复审' ? ['submitted', 'reviewing'] : ['accepted']).includes(r.state)) && `${r.title} ${r.worktree_branch}`.toLowerCase().includes(q.toLowerCase()));
   const executing = run?.stages.some(s => ['running', 'reviewing'].includes(s.state));
-  async function stageAction(action: string, body: unknown) {
-    if (!run || !stage || inFlight.current) return;
+  async function stageAction(action: string, body: object) {
+    if (!run || !stage || !data?.active_project.path || inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
     try {
       await act(async () => {
-        const result = await request<{ run: Run }>(action === 'cancel' ? `/runs/${enc(run.run_id)}/cancel` : `/runs/${enc(run.run_id)}/stages/${enc(stage.stage_id)}/${action}`, body);
-        upsertRun(result.run);
+        const result = await request<{ run: Run }>(action === 'cancel' ? `/runs/${enc(run.run_id)}/cancel` : `/runs/${enc(run.run_id)}/stages/${enc(stage.stage_id)}/${action}`, { ...body, expected_project: data.active_project.path });
+        if (mounted.current) upsertRun(result.run);
       });
     } finally {
       inFlight.current = false;
       setBusy(false);
     }
   }
-  return <div className="mission">
-    <aside className="task-pane" style={{ width: left }}>
-      <div className="pane-heading"><strong><ListFilter size={14}/>任务队列 <span className="count">{runs.length}</span></strong><div className="row">
+  return <div className={compact ? 'mission compact-mission' : 'mission'} ref={mission}>
+    {compact && <nav className="mission-switcher" aria-label="任务面板">{(Object.keys(paneLabels) as Pane[]).map(id =>
+      <button key={id} data-pane={id} aria-pressed={pane === id} onClick={() => showPane(id)}>{paneLabels[id]}</button>
+    )}</nav>}
+    <aside data-pane="queue" data-panel="queue" tabIndex={-1} hidden={compact && pane !== 'queue'} className="task-pane" style={{ width: left }}>
+      <div className="pane-heading"><strong><WorkbenchIcon name="queue" size={14}/>任务队列 <span className="count">{runs.length}</span></strong><div className="row">
         <button className="icon-button" title="刷新任务" onClick={() => void act(refreshRuns)}><RefreshCw size={13}/></button>
-        <button className="icon-button" title="新建指令" onClick={() => setSelected('')}><Plus size={16}/></button>
+        <button className="icon-button" title="新建指令" onClick={() => { setSelected(''); openExecution(); }}><Plus size={16}/></button>
       </div></div>
       <div className="task-filters">
-        <div className="segmented">{['全部', '运行中', '待处理', '待复审', '已完成'].map(s => <button key={s} className={filter === s ? 'active' : ''} onClick={() => setFilter(s)}>{s}</button>)}</div>
+        <div className="segmented">{['全部', '运行中', '待处理', '待复审', '已完成'].map(s => <button key={s} aria-pressed={filter === s} className={filter === s ? 'active' : ''} onClick={() => setFilter(s)}>{s}</button>)}</div>
         <div className="search-field"><Search size={13}/><input aria-label="筛选任务" placeholder="筛选任务…" value={q} onChange={e => setQ(e.target.value)}/><kbd>/</kbd></div>
       </div>
-      <div className="scroll task-list">{filtered.map(r => <button className={`task-item ${selected === r.run_id ? 'selected' : ''}`} key={r.run_id} onClick={() => { setSelected(r.run_id); setStageId(''); }}>
+      <div ref={queue} className="scroll task-list">{filtered.map(r => <button className={`task-item ${selected === r.run_id ? 'selected' : ''}`} key={r.run_id} onClick={() => { setSelected(r.run_id); setStageId(''); openExecution(); }}>
         <div className="row spread"><Badge state={r.state}/><span className="small muted">{time(r.updated_at)}</span></div>
         <strong>{r.title}</strong>
         <div className="task-meta"><span className="tag">{r.kind === 'single' ? '单次' : `${r.stages.length} 阶段`}</span><span className="mono truncate"><GitBranch size={11}/>{r.worktree_branch || '项目工作区'}</span></div>
         <div className="stage-dots">{r.stages.map(s => <i key={s.stage_id} className={`dot-${s.state}`} title={`${s.title} · ${s.state}`}/>)}</div>
       </button>)}
-        {!filtered.length && <Empty icon={<ListFilter size={25}/>} title={q || filter !== '全部' ? '没有匹配的任务' : '工作从一条指令开始'}>{q || filter !== '全部' ? '调整筛选条件查看任务。' : '在右侧描述目标，选择模型，然后派发执行。'}</Empty>}
+        {!filtered.length && <Empty icon={<ListFilter size={25}/>} title={q || filter !== '全部' ? '没有匹配的任务' : '工作从一条指令开始'}>{q || filter !== '全部' ? '调整筛选条件查看任务。' : '在执行时间线描述目标，选择模型，然后派发执行。'}</Empty>}
+        {data?.active_project.path && <ProjectArchive key={data.active_project.path} kind="tasks" project={data.active_project.path}/>}
       </div>
       <div className="pane-foot"><span className="project-dot"/>{data?.active_project.name || '等待项目连接'}<span className="muted">项目任务</span></div>
     </aside>
     <ResizeHandle onDelta={d => setLeft(w => Math.max(220, Math.min(420, w + d)))}/>
-    <section className="execution-pane">
-      <div className="pane-heading"><strong><TerminalSquare size={14}/>{run ? run.title : '执行时间线'}</strong><div className="row">
+    <section data-pane="execution" data-panel="execution" tabIndex={-1} hidden={compact && pane !== 'execution'} className="execution-pane">
+      <div className="pane-heading"><strong><WorkbenchIcon name="execution" size={14}/><span className="truncate" title={run?.title}>{run ? run.title : '执行时间线'}</span></strong><div className="row">
         {stage && <button className="icon-button" title="复制当前阶段输出" onClick={() => void act(() => navigator.clipboard.writeText(`${stage.output || ''}${stage.stderr ? '\n' + stage.stderr : ''}`), '输出已复制')}><Copy size={14}/></button>}
-        {fold && <button title="展开变更审查" className="icon-button" onClick={() => setFold(false)}><PanelRightOpen size={16}/></button>}
+        {!compact && fold && <button title="展开变更审查" className="icon-button" onClick={() => setFold(false)}><PanelRightOpen size={16}/></button>}
       </div></div>
       {run && stage && <>
+        {data?.active_project.path && <TaskBenefit key={data.active_project.path + run.run_id} project={data.active_project.path} runId={run.run_id} updated={run.updated_at}/>}
         <div className="stage-strip">{run.stages.map((s, i) => <button key={s.stage_id} className={stage.stage_id === s.stage_id ? 'selected' : ''} onClick={() => setStageId(s.stage_id)}><span className={`stage-number dot-${s.state}`}>{i + 1}</span>{s.title || s.stage_id}</button>)}</div>
         <div className="execution-meta">
           <div className="row spread">
@@ -79,13 +185,16 @@ export default function MissionControl({ preferred }: { preferred?: PoolEntry })
       </>}
       <div className="execution-output scroll select-text" ref={scroller} onScroll={e => { const el = e.currentTarget; pinned.current = el.scrollHeight - el.clientHeight - el.scrollTop < 36; setFollowing(pinned.current); }}>
         {run && stage ? <>
-          <div className="output-label"><span className="success">●</span> {stage.host} <span className="muted">/ {stage.stage_id}</span></div>
+          {stage.prompt && <div className="stage-instruction"><strong><WorkbenchIcon name="task" size={14}/>阶段指令</strong><p>{stage.prompt}</p></div>}
+          <div className="output-label"><WorkbenchIcon name="execution" size={15}/>执行端输出 <strong>{stage.applied_config?.host || stage.host}</strong></div>
           {!stage.output && !stage.stderr && <p className="muted">{stage.state === 'running' ? '等待执行端输出…' : '此阶段尚无输出。'}</p>}
           <pre>{stage.output}</pre>
           {events.filter(e => e.run_id === run.run_id && e.stage_id === stage.stage_id && (e.attempt || 1) === (stage.attempt || 1) && ['thinking', 'tool'].includes(e.stream || '')).map(e => e.stream === 'thinking' ? <details className="thinking" key={e.id}><summary>思考过程</summary><pre>{e.text}</pre></details> : <pre className="tool-output" key={e.id}>⌘ {e.text}</pre>)}
-          {stage.stderr && <pre className="stderr">{stage.stderr}</pre>}
+          {stage.stderr && (stage.state === 'accepted'
+            ? <details className="thinking"><summary>执行端诊断日志</summary><pre className="stderr">{stage.stderr}</pre></details>
+            : <pre className="stderr">{stage.stderr}</pre>)}
           {stage.error && <div className="error-inline">{stage.error}</div>}
-          <StageInputs stage={stage}/><StageHistory stage={stage}/>
+          <StageDetails key={JSON.stringify([run.run_id, stage.stage_id, stage.attempt])} run={run} stage={stage}/>
         </> : <div className="mission-welcome">
           <div className="welcome-symbol"><TerminalSquare size={30}/><span className="crosshair x1"/><span className="crosshair x2"/></div>
           <span className="eyebrow">你的项目，你的指挥台</span><h1>把目标变成<br/><span>可验收的交付。</span></h1>
@@ -94,13 +203,13 @@ export default function MissionControl({ preferred }: { preferred?: PoolEntry })
         </div>}
       </div>
       {!following && stage && <button className="follow-button" onClick={() => { pinned.current = true; setFollowing(true); scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: 'smooth' }); }}><ArrowDown size={12}/>回到最新输出</button>}
-      <Composer preferred={preferred} template={template} onCreated={r => { upsertRun(r); setSelected(r.run_id); setStageId(''); }}/></section>
-    {!fold && <><ResizeHandle onDelta={d => setRight(w => Math.max(270, Math.min(520, w - d)))}/><aside className="review-pane" style={{ width: right }}><ReviewPanel run={run} stage={stage} fold={() => setFold(true)} stageAction={stageAction} busy={busy || !!executing}/></aside></>}
+      <Composer preferred={preferred} template={template} onCreated={r => { if (!mounted.current) return; upsertRun(r); setSelected(r.run_id); setStageId(''); }}/></section>
+    {!compact && !fold && <ResizeHandle onDelta={d => setRight(w => Math.max(270, Math.min(520, w - d)))}/>}<aside data-pane="review" data-panel="review" tabIndex={-1} hidden={compact ? pane !== 'review' : fold} className="review-pane" style={{ width: right }}><ReviewPanel run={run} stage={stage} fold={compact ? openExecution : () => setFold(true)} stageAction={stageAction} busy={busy || !!executing}/></aside>
   </div>;
 }
 
 function formatConfig(c?: Config | null) { return c ? `${c.host} / ${c.model} / ${c.effort}` : '未知'; }
-function ReviewPanel({ run, stage, fold, stageAction, busy }: { run?: Run; stage?: Stage; fold: () => void; stageAction: (action: string, body: unknown) => Promise<void>; busy: boolean }) {
+function ReviewPanel({ run, stage, fold, stageAction, busy }: { run?: Run; stage?: Stage; fold: () => void; stageAction: (action: string, body: object) => Promise<void>; busy: boolean }) {
   const { data, act } = useWorkbench();
   const [tab, setTab] = useState(0), [diff, setDiff] = useState<Diff | null>(null), [tree, setTree] = useState<FileTree | null>(null), [path, setPath] = useState(''), [content, setContent] = useState(''), [source, setSource] = useState(false);
   const [notes, setNotes] = useState(''), [merge, setMerge] = useState(false), [reviewOpen, setReviewOpen] = useState(false), [reviewer, setReviewer] = useState<Config>({ host: '', model: '', effort: 'default' });
@@ -120,8 +229,8 @@ function ReviewPanel({ run, stage, fold, stageAction, busy }: { run?: Run; stage
   const canMerge = !!run?.worktree_path && run.stages.every(s => s.stage_id === stage?.stage_id || s.state === 'accepted');
   return <>
     <div className="pane-heading"><div className="tabbar">
-      <button className={tab === 0 ? 'active' : ''} onClick={() => { setTab(0); setPath(''); }}>变更审查</button>
-      <button className={tab === 1 ? 'active' : ''} onClick={() => { setTab(1); setPath(''); }}>项目文件树</button>
+      <button className={tab === 0 ? 'active' : ''} onClick={() => { setTab(0); setPath(''); }}><WorkbenchIcon name="changes" size={14}/>变更审查</button>
+      <button className={tab === 1 ? 'active' : ''} onClick={() => { setTab(1); setPath(''); }}><WorkbenchIcon name="files" size={14}/>项目文件树</button>
     </div><button className="icon-button" onClick={fold} title="折叠审查面板"><PanelRightClose size={15}/></button></div>
     {tab === 0 ? <>
       <div className="review-top scroll">

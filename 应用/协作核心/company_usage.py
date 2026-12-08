@@ -1,0 +1,408 @@
+"""Read native host meters without retaining prompts, responses or credentials."""
+from contextlib import closing
+from datetime import date, datetime, time, timedelta
+from typing import NamedTuple
+from urllib.parse import unquote, urlsplit
+import math
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+import threading
+
+from v6_store import ZONE
+from memory_flow import _unlinked
+
+
+def company(model):
+    families = (
+        ("Anthropic", r"claude|mythos"), ("OpenAI", r"gpt|codex|o[134](?:$|[-.])"),
+        ("Google", r"gemini|gemma|orchestrator"), ("腾讯", r"hunyuan|hy[0-9]|混元"),
+        ("阿里巴巴", r"qwen|qwq|通义"), ("DeepSeek", r"deepseek"),
+        ("智谱", r"glm|chatglm"), ("月之暗面", r"kimi|moonshot"),
+        ("MiniMax", r"minimax"), ("xAI", r"grok"), ("Meta", r"llama"),
+        ("小米", r"mimo"), ("字节跳动", r"doubao|seedance|seed-code"),
+    )
+    # Ignore gateway and host prefixes such as codex/claude or openrouter/google/.
+    leaf = model.rsplit("/", 1)[-1].lower()
+    return next((name for name, pattern in families if re.match(pattern, leaf)), "未识别公司")
+
+
+def counter(value):
+    return value if type(value) is int and value >= 0 else None
+
+
+def timestamp(value):
+    if type(value) in (float, int):
+        return datetime.fromtimestamp(value / 1000, ZONE)
+    if isinstance(value, str):
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if dt.tzinfo:
+            return dt.astimezone(ZONE)
+    return None
+
+
+class Reading(NamedTuple):
+    stamp: datetime
+    project: str
+    model: str
+    inp: int | None
+    out: int | None
+    cache: int | None = None
+    reasoning: int | None = None
+    duration: int | None = None
+    amount: float | None = None
+    unit: str = ""
+    outcome: str = "已记录"
+
+
+def amount(value):
+    return value if type(value) in (int, float) and math.isfinite(value) and value >= 0 else None
+
+
+def read_file(path, host):
+    rows = {}
+    sid = path.parent.name if host != "AntiGravity" else path.parents[2].name
+    model = ""
+    previous = None
+    claude_requests = {}
+    claude_with_responses = set()
+    project = ""
+    if host == "Gemini CLI":
+        marker = path.parents[1] / ".project_root"
+        if marker.is_file():
+            _unlinked(marker)
+            project = marker.read_text(encoding="utf-8-sig").strip()
+
+
+    def add(identity, stamp, label, inp, out, cache=None, reasoning=None, fee=None, unit=""):
+        dt = timestamp(stamp)
+        if identity is not None and dt:
+            rows[(host, sid, str(identity))] = Reading(dt, project, str(label or "未知型号"), counter(inp), counter(out),
+                                                       counter(cache), counter(reasoning), amount=amount(fee), unit=unit)
+
+    with path.open("rb") as stream:
+        if path.suffix == ".json":
+            doc = json.load(stream)
+            sid = doc.get("sessionId") or sid
+            records = doc.get("messages", [])
+        else:
+            def records_from_stream():
+                for raw in stream:
+                    if host == "Codex" and not any(key in raw[:2400] for key in
+                            (b'"token_count"', b'"turn_context"', b'"session_meta"')):
+                        continue
+                    if not raw.strip():
+                        continue
+                    try:
+                        yield json.loads(raw)
+                    except ValueError:
+                        if raw.endswith(b"\n"):
+                            raise
+                        break  # Incomplete final record will be retried after the next write.
+            records = records_from_stream()
+        for row in records:
+            project = row.get("cwd") or project
+            kind = row.get("type")
+            stamp = row.get("timestamp")
+            if host == "Codex":
+                data = row.get("payload") or {}
+                if kind == "session_meta":
+                    project = data.get("cwd") or project
+                    sid = data.get("id") or path.stem
+                    model = data.get("model") or ""
+                elif kind == "turn_context":
+                    project = data.get("cwd") or project
+                    model = data.get("model") or model
+                elif kind == "event_msg" and data.get("type") == "token_count":
+                    info = data.get("info") or {}
+                    total = info.get("total_token_usage") or {}
+                    last = info.get("last_token_usage") or {}
+                    if not (total or last) or (total and previous == total):
+                        continue
+                    def delta(metric):
+                        cur = counter(total.get(metric))
+                        prior = counter((previous or {}).get(metric))
+                        if cur is not None and prior is not None and cur >= prior:
+                            return cur - prior
+                        return last.get(metric, cur)
+                    ident = (stamp, tuple(sorted((total or last).items())))
+                    add(ident, stamp, model, delta("input_tokens"), delta("output_tokens"), delta("cached_input_tokens"), delta("reasoning_output_tokens"))
+                    previous = total
+            elif host == "AntiGravity":
+                if row.get("source") == "MODEL" and row.get("status") == "DONE" and (
+                        kind == "PLANNER_RESPONSE" or counter(row.get("input_tokens")) is not None
+                        or counter(row.get("output_tokens")) is not None):
+                    add(row.get("step_index"), row.get("created_at"), row.get("model"),
+                        row.get("input_tokens"), row.get("output_tokens"), row.get("cache_read_tokens"), row.get("reasoning_tokens"))
+            elif host == "Gemini CLI":
+                sid = row.get("sessionId") or sid
+                for msg in (row.get("$set") or {}).get("messages", [row]):
+                    if msg.get("type") == "gemini":
+                        u = msg.get("tokens") or {}
+                        add(msg.get("id"), msg.get("timestamp"), msg.get("model"), u.get("input"), u.get("output"), u.get("cached"), u.get("thoughts"))
+            elif host == "Claude Code" and kind == "api-request":
+                session = row.get("sessionId") or sid
+                if row.get("id") and stamp:
+                    claude_requests[(host, session, str(row["id"]))] = Reading(timestamp(stamp), project,
+                        (row.get("params") or {}).get("model") or "未知型号", None, None, outcome="已发起")
+            elif host == "Claude Code" and kind == "assistant":
+                msg = row.get("message") or {}
+                if msg.get("model") != "<synthetic>" and msg.get("id"):
+                    sid = row.get("sessionId") or sid
+                    claude_with_responses.add(sid)
+                    u = msg.get("usage") or {}
+                    add(msg["id"], stamp, msg.get("model"), u.get("input_tokens"), u.get("output_tokens"), u.get("cache_read_input_tokens"))
+            elif host == "WorkBuddy":
+                data = row.get("providerData") or {}
+                u = data.get("usage") or {}
+                raw = data.get("rawUsage") or {}
+                if (u or raw) and data.get("messageId"):
+                    sid = row.get("sessionId") or sid
+                    add(data["messageId"], stamp, data.get("model") or data.get("requestModelName"),
+                        u.get("inputTokens", raw.get("prompt_tokens")), u.get("outputTokens", raw.get("completion_tokens")),
+                        raw.get("cache_read_input_tokens"), raw.get("completion_thinking_tokens"), raw.get("credit"), "WorkBuddy 积分")
+    for key, reading in claude_requests.items():
+        if key[1] not in claude_with_responses and reading.stamp:
+            rows[key] = reading if reading.project else reading._replace(project=project)
+    return rows
+
+
+def opencode_rows(path, start, end):
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        current = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_message'").fetchone()
+        table, condition = ("session_message", "type IN ('assistant','compaction')") if current else (
+            "message", "json_extract(data,'$.role')='assistant'")
+        session_table = "session_v2" if current else "session"
+        session_columns = {c[1] for c in db.execute(f"pragma table_info({session_table})")}
+        directory = (f"(SELECT directory FROM {session_table} s WHERE s.id=m.session_id)"
+                     if "directory" in session_columns else "NULL")
+        query = f"""SELECT id, coalesce(json_extract(data,'$.model.id'), json_extract(data,'$.modelID')),
+                    json_extract(data,'$.tokens.input'), json_extract(data,'$.tokens.output'), time_created,
+                    {directory},json_extract(data,'$.tokens.cache.read'),json_extract(data,'$.tokens.reasoning'),
+                    json_extract(data,'$.cost')
+                    FROM {table} m WHERE {condition} AND time_created>=? AND time_created<?
+                    AND (json_type(data,'$.time.completed')='integer' OR json_type(data,'$.finish')='text')"""
+        return {("OpenCode", "", rid): Reading(timestamp(ts), cwd or "", label or "未知型号", counter(inp),
+                     counter(out), counter(cache), counter(reason), amount=amount(cost), unit="USD（OpenCode 记录）")
+                for rid,label,inp,out,ts,cwd,cache,reason,cost in db.execute(query,
+                        (int(start.timestamp()*1000),int(end.timestamp()*1000)))}
+
+
+def agy_projects(root):
+    index = root.parent / "conversation_summaries.db"
+    if not index.is_file():
+        return {}
+    _unlinked(index)
+    result = {}
+    with closing(sqlite3.connect(index.as_uri()+"?mode=ro", uri=True)) as db:
+        for sid, raw in db.execute("SELECT conversation_id,workspace_uris FROM conversation_summaries"):
+            paths = json.loads(raw or "[]") or []
+            if len(paths) == 1:
+                uri = urlsplit(paths[0])
+                if uri.scheme == "file" and not uri.netloc:
+                    result[sid] = unquote(uri.path).lstrip("/") if os.name == "nt" else unquote(uri.path)
+    return result
+
+
+class CompanyUsage:
+    def __init__(self, home=None, codex_root=None, roots=None):
+        self.roots = roots
+        self.home = Path(home or Path.home())
+        self.codex = Path(codex_root or Path(os.environ.get("CODEX_HOME") or self.home / ".codex") / "sessions")
+        self.files = {}
+        self.agy_files = {}
+        self.lock = threading.Lock()
+
+    def today(self, day=None):
+        with self.lock:
+            selected = day or datetime.now(ZONE).date()
+            rows, errors = self._records(selected, selected + timedelta(days=1))
+            return self._summary(rows, errors, selected)
+
+    def native_generations(self, errors):
+        plugin = self.home / ".gemini/config/plugins/agy-powertools/lib"
+        if not (plugin / "analytics.mjs").is_file():
+            return {}
+        databases = {}
+        for name in ("antigravity", "antigravity-cli"):
+            for path in (self.home / ".gemini" / name / "conversations").glob("*.db"):
+                _unlinked(path)
+                wal = path.with_name(path.name + "-wal")
+                signatures = []
+                for item in (path, wal):
+                    try:
+                        st = item.stat()
+                        signatures.append((st.st_size, st.st_mtime_ns, st.st_ino))
+                    except FileNotFoundError:
+                        signatures.append(None)
+                databases[path] = tuple(signatures)
+        changed = [p for p, sig in databases.items() if self.agy_files.get(p, (None,))[0] != sig]
+        if changed:
+            output = subprocess.run(["node", str(Path(__file__).with_name("agy_meter.mjs")), str(plugin)],
+                input=json.dumps([str(p) for p in changed]), capture_output=True, encoding="utf-8", timeout=90,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=True)
+            for path, events in zip(changed, json.loads(output.stdout), strict=True):
+                if events is None:
+                    errors.add("AntiGravity 数据库")
+                    continue
+                parsed = {}
+                for rid, stamp, project, model, inp, out, cache, reasoning, duration, status in events:
+                    if stamp is not None:
+                        parsed[rid] = Reading(timestamp(stamp), project or "", model or "未知型号",
+                            counter(inp), counter(out), counter(cache), counter(reasoning), counter(duration),
+                            outcome={"success":"完成","error":"失败"}.get(status,"已记录"))
+                self.agy_files[path] = (databases[path], parsed)
+        return {p: self.agy_files[p][1] for p in databases if p in self.agy_files}
+
+    def _records(self, first, until):
+        start = datetime.combine(first, time.min, ZONE)
+        end = datetime.combine(until, time.min, ZONE)
+        home = self.home
+        sources = [
+            ("Codex", self.codex, "*/*/*/*.jsonl"),
+            ("Codex", self.codex.parent/"archived_sessions", "**/*.jsonl"),
+            ("AntiGravity", home/".gemini/antigravity/brain", "*/.system_generated/logs/transcript.jsonl"),
+            ("AntiGravity", home/".gemini/antigravity-cli/brain", "*/.system_generated/logs/transcript.jsonl"),
+            ("Gemini CLI", home/".gemini/tmp", "*/chats/session-*.json*"),
+            ("Claude Code", Path(os.environ.get("CLAUDE_CONFIG_DIR") or home/".claude")/"projects", "**/*.jsonl"),
+            ("WorkBuddy", home/".workbuddy/projects", "*/*.jsonl"),
+        ]
+        rows = {}
+        errors = set()
+        covered = set()
+        try:
+            project_indexes = {}
+            for db_path, events in self.native_generations(errors).items():
+                if events:
+                    covered.add(db_path.stem)
+                for rid, reading in events.items():
+                    if start <= reading.stamp < end:
+                        if not reading.project:
+                            data_dir = db_path.parent.parent
+                            if data_dir not in project_indexes:
+                                try:
+                                    project_indexes[data_dir] = agy_projects(data_dir / "brain")
+                                except (ValueError, OSError, sqlite3.Error):
+                                    project_indexes[data_dir] = {}
+                            reading = reading._replace(project=project_indexes[data_dir].get(db_path.stem, ""))
+                        rows.setdefault(("AntiGravity", "", rid), reading)
+        except (ValueError, OSError, subprocess.SubprocessError):
+            errors.add("AntiGravity 数据库")
+        # PowerTools retains metering for conversations whose live database was removed.
+        archive_sessions = set()
+        for folder in ("antigravity", "antigravity-cli"):
+            archive = home / ".gemini" / folder / "plugin_data/agy-powertools/usage-history-cache.json"
+            try:
+                if not archive.is_file():
+                    continue
+                _unlinked(archive)
+                st = archive.stat()
+                signature = (st.st_ino, st.st_size, st.st_mtime_ns)
+                saved = self.files.get(archive)
+                if not saved or saved[0] != signature:
+                    readings = {}
+                    for e in json.loads(archive.read_bytes()):
+                        if not e.get("id") or not e.get("conversationId") or e.get("timestampMs") is None:
+                            continue
+                        readings[(e["conversationId"], e["id"])] = Reading(timestamp(e["timestampMs"]),
+                            e.get("projectPath") or "", e.get("model") or "未知型号", counter(e.get("inputTokens")),
+                            counter(e.get("outputTokens")), counter(e.get("cacheReadTokens")),
+                            counter(e.get("thinkingTokens")), counter(e.get("durationMs")),
+                            outcome={"success":"完成","error":"失败"}.get(e.get("status"),"已记录"))
+                    saved = self.files[archive] = (signature, readings)
+                for (sid, rid), reading in saved[1].items():
+                    if sid not in covered and start <= reading.stamp < end:
+                        rows.setdefault(("AntiGravity", "", rid), reading)
+                        archive_sessions.add((sid, reading.stamp.date()))
+            except (OSError, ValueError, AttributeError, TypeError, OverflowError):
+                errors.add("AntiGravity 历史索引")
+        for host, root, pattern in sources:
+            try:
+                try:
+                    next(root.iterdir(), None)
+                except FileNotFoundError:
+                    continue
+                try:
+                    projects = agy_projects(root) if host == "AntiGravity" else {}
+                except (ValueError, OSError, sqlite3.Error):
+                    projects = {}
+                    errors.add("AntiGravity 项目索引")
+                for path in root.glob(pattern):
+                    if host == "AntiGravity" and path.parents[2].name in covered:
+                        continue
+                    if path.suffix not in (".json", ".jsonl"):
+                        continue
+                    try:
+                        st = path.stat()
+                        signature = (st.st_ino, st.st_size, st.st_mtime_ns)
+                        saved = self.files.get(path)
+                        if not saved or saved[0] != signature:
+                            _unlinked(path)
+                            saved = (signature, read_file(path, host))
+                        self.files[path] = saved
+                        for key, reading in saved[1].items():
+                            if host == "AntiGravity" and (key[1], reading.stamp.date()) in archive_sessions:
+                                continue
+                            if start <= reading.stamp < end:
+                                if not reading.project and key[1] in projects:
+                                    reading = reading._replace(project=projects[key[1]])
+                                if key not in rows or not rows[key].project:
+                                    rows[key] = reading
+                    except (ValueError, OSError, TypeError, AttributeError, OverflowError):
+                        errors.add(host)
+            except (OSError, sqlite3.Error, ValueError):
+                errors.add(host)
+        db = home/".local/share/opencode/opencode.db"
+        try:
+            if db.is_file():
+                _unlinked(db)
+                rows.update(opencode_rows(db, start, end))
+        except (sqlite3.Error, OSError, ValueError):
+            errors.add("OpenCode")
+        # Local runners without a host log are measured by the workbench itself.
+        # For the other hosts the native log is authoritative; never also add its imported copy.
+        for root in self.roots() if self.roots else ():
+            path = Path(root["path"]) / ".workbench-connector/exchange.sqlite3"
+            try:
+                if not path.is_file():
+                    continue
+                _unlinked(path)
+                with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
+                    for rid, model, result, stamp in conn.execute("""
+                        SELECT id,json_extract(metadata,'$.model'),result,recorded_at FROM call_records
+                        WHERE json_extract(metadata,'$.agent')='local'
+                          AND json_extract(result,'$.outcome')='completed'
+                          AND date(recorded_at,'+8 hours')>=? AND date(recorded_at,'+8 hours')<?""", (str(first),str(until))):
+                        obs = {o["metric"]: counter(o.get("value")) for o in json.loads(result).get("observations", [])
+                               if o.get("quality") == "actual"}
+                        rows["工作台本地执行", str(path), rid] = Reading(timestamp(stamp),root["path"],model or "未知型号", obs.get("input_tokens"), obs.get("output_tokens"))
+            except (OSError, ValueError, sqlite3.Error):
+                errors.add("工作台本地执行")
+        return rows, errors
+
+    def _summary(self, rows, errors, day):
+        buckets = {}
+        for (host, _, _), reading in rows.items():
+            model, inp, out = reading.model, reading.inp, reading.out
+            bucket = buckets.setdefault(company(model), {})
+            key = (model, host)
+            item = bucket.setdefault(key, dict(model=model, host=host, calls=0, input=0, output=0,
+                                               input_known=0, output_known=0, complete=0))
+            item["calls"] += 1
+            item["input"] += inp or 0
+            item["output"] += out or 0
+            item["input_known"] += inp is not None
+            item["output_known"] += out is not None
+            item["complete"] += inp is not None and out is not None
+        def totals(items):
+            return {k:sum(i[k] for i in items) for k in ("calls","input","output","input_known","output_known","complete")}
+        companies = []
+        for name, models in buckets.items():
+            items = sorted(models.values(), key=lambda i:(-i["calls"], i["model"], i["host"]))
+            companies.append(dict(company=name, models=items, **totals(items)))
+        companies.sort(key=lambda c:(-c["calls"], c["company"]))
+        return dict(day=str(day), companies=companies, errors=sorted(errors), **totals(companies))
+

@@ -1,0 +1,153 @@
+"""Qt WebEngine navigation regression against the real loopback API and three temporary projects."""
+import os
+import json
+import sqlite3
+from contextlib import closing
+import sys
+import tempfile
+import time
+from pathlib import Path
+from urllib.parse import urlencode
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu")
+from PySide6.QtCore import QEventLoop, QTimer, QUrl
+from PySide6.QtWebEngineWidgets import QWebEngineView
+from PySide6.QtWidgets import QApplication
+
+core = Path(__file__).resolve().parents[2] / "协作核心"
+sys.path.insert(0, str(core))
+from v6_server import ServerHandle
+from worktree_runner import add_workspace_root
+
+
+def wait(ms):
+    loop = QEventLoop()
+    QTimer.singleShot(ms, loop.quit)
+    loop.exec()
+
+
+def js(code):
+    loop, output = QEventLoop(), []
+    def done(value):
+        output.append(value)
+        loop.quit()
+    view.page().runJavaScript(code, 0, done)
+    QTimer.singleShot(2500, loop.quit)
+    loop.exec()
+    assert output, "Qt renderer timed out"
+    return output[0]
+
+
+def until(code):
+    for _ in range(100):
+        if js(code):
+            return
+        wait(80)
+    raise AssertionError(code)
+
+
+if __name__ == "__main__":
+    dist = Path(sys.argv[1]).resolve()
+    assert (dist / "index.html").is_file()
+    with tempfile.TemporaryDirectory(prefix="workbench-nav-") as directory:
+        roots = [Path(directory) / name for name in ("Alpha", "Beta", "Gamma")]
+        for root in roots:
+            root.mkdir()
+        add_workspace_root(roots[0], roots[1])
+        desktop = roots[0] / "desktop"
+        desktop.mkdir()
+        catalog = [dict(name=p.name, path=str(p)) for p in [roots[1], roots[2], roots[2], roots[0] / "gone"]]
+        (desktop / "workspace.json").write_text(json.dumps(dict(projects=catalog)), encoding="utf-8")
+        (desktop / "memory.json").write_text(json.dumps(dict(spaces=[dict(name="notes", entries=[
+            dict(title="Archive note", text="Memory proof")])])), encoding="utf-8")
+        archive = roots[0] / "历史记录" / "sample"
+        database = archive / "来源/.workbench-connector/exchange.sqlite3"
+        database.parent.mkdir(parents=True)
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("CREATE TABLE tasks(id,state,body,result,review)")
+            db.execute("INSERT INTO tasks VALUES(?,?,?,?,?)", ("archived-id","submitted","{}","{}",json.dumps("Review proof")))
+        (roots[0] / ".workbench/migration-receipt.json").write_text(json.dumps([dict(archive=str(archive))]), encoding="utf-8")
+        handle = ServerHandle(roots[0], dist_dir=dist, hosts_override={}, pick_directory=lambda: None)
+        service = handle.app.state.service
+        original = service.dispatch
+        routes = []
+        faults = set()
+        def dispatch(method, path, query, data):
+            routes.append(path)
+            if path in ("projects/select", "bootstrap"):
+                time.sleep(0.16)
+            if path in faults:
+                faults.remove(path)
+                raise ValueError("验收失败样例")
+            return original(method, path, query, data)
+        service.dispatch = dispatch
+        app = QApplication([])
+        view = QWebEngineView()
+        view.resize(1100, 760)
+        view.show()
+        handle.start()
+        view.load(QUrl(f"http://127.0.0.1:{handle.port}/?" + urlencode({"nonce":handle.auth_nonce})))
+        try:
+            until("document.querySelectorAll('.rail-projects button').length===3 && !!document.querySelector('.hub-path')")
+            wait(250)
+            assert routes.count("bootstrap")==1
+            js("""window.buttons=Array.from(document.querySelectorAll('.rail-projects button'));
+                window.hub=document.querySelector('.workspace-hub');window.empty=0;
+                new MutationObserver(()=>{if(!document.querySelector('.rail-projects button'))empty++})
+                  .observe(document.querySelector('.rail-projects'),{childList:true});
+                window.nameNow=()=>document.querySelector('.rail-projects .selected strong').textContent;
+                buttons[0].click()""")
+            wait(80)
+            assert routes.count("projects/select")==0 and js("hub===document.querySelector('.workspace-hub')")
+            js("buttons[1].click()")
+            until("document.querySelector('.main-stack').inert")
+            assert js("buttons.every(b=>b.isConnected && getComputedStyle(b).opacity==='1')")
+            js("for(let n=0;n<19;n++)buttons[n===18?2:n%3].click()")
+            until("!document.querySelector('.main-stack').inert && nameNow()==='Gamma'")
+            until("document.querySelector('.hub-path').textContent.endsWith('Gamma')")
+            assert service.active_project == roots[2] and routes.count('projects/select') <= 2
+            assert js("empty===0 && buttons.every(b=>b.isConnected)")
+            print("20 clicks, final Gamma, select posts",routes.count('projects/select'), "empty list 0",flush=True)
+            js("window.hub=document.querySelector('.workspace-hub');document.querySelector('[aria-label=挂载工作目录]').click()")
+            until("!!document.querySelector('.rail-add .full')")
+            js("document.querySelector('.rail-add .full').click()")
+            until("document.querySelector('.main-stack').inert")
+            until("!document.querySelector('.main-stack').inert")
+            assert js("hub===document.querySelector('.workspace-hub') && nameNow()==='Gamma'")
+            faults.add("projects/select")
+            js("buttons[0].click()")
+            until("document.querySelector('.main-stack').inert")
+            until("!document.querySelector('.main-stack').inert")
+            assert service.active_project == roots[2] and js("nameNow()==='Gamma' && hub===document.querySelector('.workspace-hub')")
+            faults.add("bootstrap")
+            js("buttons[1].click()")
+            until("!!document.querySelector('.connection-banner') && document.querySelector('.main-stack').inert")
+            assert service.active_project == roots[1] and js("nameNow()==='Gamma'")
+            js("document.querySelector('.connection-banner button').click()")
+            until("!document.querySelector('.main-stack').inert && nameNow()==='Beta'")
+            until("document.querySelector('.hub-path').textContent.endsWith('Beta')")
+            assert js("buttons.every(b=>b.isConnected) && empty===0")
+            print("cancel and select failure kept view; bootstrap failure locked old view; retry selected Beta",flush=True)
+            js("buttons[0].click()")
+            until("nameNow()==='Alpha' && !document.querySelector('.main-stack').inert")
+            assert not js("document.body.innerText.includes('旧版工作区入口') || !!document.querySelector('.legacy-projects')")
+            assert [r["path"] for r in service.roots()] == list(map(str, roots))
+            assert "workspace/legacy-tasks" not in routes and "workspace/legacy-memory" not in routes
+            js("document.querySelector('.workspace-tabs button:nth-child(2)').click()")
+            until("!!document.querySelector('.task-pane .project-archive summary')")
+            js("document.querySelector('.task-pane .project-archive summary').click()")
+            until("document.querySelector('.task-pane .project-archive pre')?.textContent.includes('Review proof')")
+            js("document.querySelector('.workspace-tabs button:nth-child(4)').click()")
+            until("!!document.querySelector('button[title=上下文档案与规则]')")
+            js("document.querySelector('button[title=上下文档案与规则]').click()")
+            until("!!document.querySelector('.studio .project-archive summary')")
+            js("document.querySelector('.studio .project-archive summary').click()")
+            until("document.querySelector('.studio .project-archive pre')?.textContent==='Memory proof'")
+            print("One project list; missing and duplicate paths skipped; task and memory archives accessible", flush=True)
+        finally:
+            view.close()
+            view.setUrl(QUrl("about:blank"))
+            wait(150)
+            handle.stop()
+

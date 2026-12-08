@@ -1,8 +1,4 @@
-"""C-drive self-contained Model Cards, Workflow Settings, and Zero-Token WorkBuddy ACP Refresh.
-
-Replaces E-drive `models.json`, `workflow_settings.py`, and `workbuddy_worker.refresh_catalog`
-with zero dependency on `E:\\multi-agent-collaboration-main`.
-"""
+"""Project-local model cards, workflow settings, and WorkBuddy catalog discovery."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -53,7 +49,7 @@ class ModelCardsStore:
             self.workflow_file.write_text(json.dumps(DEFAULT_WORKFLOW, ensure_ascii=False, indent=2), encoding="utf-8")
         if not self.wb_cfg_file.exists():
             self.wb_cfg_file.write_text(
-                json.dumps({"home": r"D:\workbuddy", "profile": str(Path.home() / ".workbuddy"), "models": []}, ensure_ascii=False, indent=2),
+                json.dumps({"home": "", "profile": str(Path.home() / ".workbuddy"), "models": []}, ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
         if not self.models_file.exists():
@@ -195,12 +191,10 @@ class ModelCardsStore:
 
 def refresh_workbuddy_catalog_standalone(wb_home: str, wb_profile: str) -> dict:
     """Zero-token standalone ACP handshake with WorkBuddy to refresh models & thought_level."""
-    home = Path(wb_home).resolve(strict=True)
+    from workbuddy_executor import installation_layout
+    layout = installation_layout(wb_home)
+    exe, cli = layout.executable, layout.cli
     profile = Path(wb_profile).resolve(strict=True)
-    exe = home / "WorkBuddy.exe"
-    cli = home / "resources/app.asar.unpacked/cli/bin/codebuddy"
-    if not exe.is_file() or not cli.is_file():
-        raise ValueError(f"WorkBuddy installation incomplete at {home}")
 
     pre = mss.discover_workbuddy_models(str(profile), None)
     env = {

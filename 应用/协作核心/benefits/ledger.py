@@ -1,0 +1,73 @@
+"""Stream task-call measurements from the project ledger."""
+from datetime import datetime
+from itertools import chain
+import json
+
+
+def call_tokens(result):
+    values = {}
+    for item in result.get("observations", ()):
+        metric = item["metric"]
+        if metric not in ("input_tokens", "output_tokens"):
+            continue
+        value = item["value"]
+        if metric in values or item["quality"] != "actual" or type(value) is not int:
+            return None
+        values[metric] = value
+    if len(values) == 2:
+        return values["input_tokens"] + values["output_tokens"]
+    return None
+
+
+def record_total(rows):
+    total = None
+    for row in rows:
+        amount = call_tokens(json.loads(row["result"] or "{}"))
+        if amount is None:
+            return None
+        total = (total or 0) + amount
+    return total
+
+
+def task_calls(db, run_id, connector):
+    # Binary range includes exactly the IDs beginning with run_id + ":".
+    task = "json_extract(metadata,'$.task_id')"
+    yield from db.execute(f"""SELECT id,metadata,result,recorded_at FROM call_records
+        WHERE {task}=? OR ({task}>=? AND {task}<?)""", (run_id, run_id + ":", run_id + ";"))
+    if connector:
+        yield from db.execute(f"""SELECT c.id,c.metadata,c.result,c.recorded_at FROM agy_turns t
+            JOIN agy_turn_calls l ON l.turn_id=t.id JOIN call_records c ON c.id=l.call_id
+            WHERE t.task_id=? AND {task}!=? AND ({task}<? OR {task}>=?)""",
+            (run_id, run_id, run_id + ":", run_id + ";"))
+
+
+def summarize_calls(db, run_id, stages, connector):
+    unchecked = {attempt["call_id"] for stage in stages
+                 for attempt in chain(stage.get("attempt_history", ()), (stage,)) if attempt.get("call_id")}
+    groups = {}
+    earliest = None
+    for row in task_calls(db, run_id, connector):
+        unchecked.discard(row["id"])
+        if connector:
+            stamp = datetime.fromisoformat(row["recorded_at"].replace("Z", "+00:00"))
+            if earliest is None or stamp < earliest:
+                earliest = stamp
+        meta = json.loads(row["metadata"])
+        result = json.loads(row["result"] or "{}")
+        applied = result.get("applied_config")
+        applied = applied if isinstance(applied, dict) else {}
+        host, model = applied.get("host"), applied.get("model")
+        host = host if isinstance(host, str) and host else meta["agent"]
+        model = model if isinstance(model, str) and model else meta["model"]
+        group = groups.get((host, model))
+        if group is None:
+            group = groups[(host, model)] = dict(host=host, model=model, calls=0, tokens=0)
+        group["calls"] += 1
+        if group["tokens"] is not None:
+            amount = call_tokens(result)
+            group["tokens"] = None if amount is None else group["tokens"] + amount
+    by_model = [groups[key] for key in sorted(groups)]
+    tokens = None
+    if by_model and not unchecked and all(g["tokens"] is not None for g in by_model):
+        tokens = sum(g["tokens"] for g in by_model)
+    return by_model, tokens, earliest

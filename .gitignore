@@ -17,3 +17,11 @@ node_modules/
 dist/
 dist-*/
 *.tsbuildinfo
+
+# Generated for the current installation and its registered projects.
+/.codex/config.toml
+/.gemini/settings.json
+/.agents/mcp_config.json
+/opencode.json
+/项目资料/
+

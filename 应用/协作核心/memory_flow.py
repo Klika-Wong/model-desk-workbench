@@ -29,7 +29,7 @@ DEFAULT_SETTINGS = {
 }
 EVENT_TYPES = frozenset({
     "capture", "propose", "confirm", "reject", "cite", "verify",
-    "supersede", "discard", "restore", "pin", "unpin", "import",
+    "supersede", "discard", "restore", "pin", "unpin", "import", "source",
 })
 KINDS = frozenset({"fact", "decision", "agreement", "lesson", "risk", "preference"})
 _INTERNAL_TYPES = frozenset({"settings"})
@@ -860,7 +860,27 @@ class MemoryFlow:
 
     @_serialized
     def rebuild_index(self, reference_now=None):
+        return self._index(reference_now, force=True)
+
+    def _index(self, reference_now=None, force=False):
         reference = self._now() if reference_now is None else _parse_dt(reference_now)
+        self.settings = self._load_settings()
+        _unlinked(self.events_dir)
+        stamp = [self.settings["retention_days"]]
+        for path in sorted(self.events_dir.glob("*.jsonl")):
+            _unlinked(path)
+            stat = path.stat()
+            stamp.append([path.name, stat.st_size, stat.st_mtime_ns, stat.st_ino])
+        signature = json.dumps(stamp)
+        _unlinked(self.index_path)
+        if self.index_path.is_file() and not force:
+            try:
+                with closing(sqlite3.connect(self.index_path.as_uri()+"?mode=ro", uri=True)) as db:
+                    row = db.execute("SELECT signature,start,expiry,report FROM shared_cache_v1").fetchone()
+                if row and row[0] == signature and _parse_dt(row[1]) <= reference and (not row[2] or reference <= _parse_dt(row[2])):
+                    return dict(json.loads(row[3]), rebuilt_at=_iso(reference))
+            except (sqlite3.Error, ValueError):
+                pass
         events = self._load_events()
         entries = self._project_events(events)
         for entry in entries.values():
@@ -872,13 +892,44 @@ class MemoryFlow:
                 entry["stage"] = "discarded"
                 entry["discard_reason"] = "retention"
         fts5 = self._write_index(entries, reference)
-        return {
+        report = {
             "events": len(events),
             "entries": len(entries),
             "counts": _counts(entries),
             "fts5": fts5,
             "rebuilt_at": _iso(reference),
         }
+
+        # Evidence can change independently of the event stream. Recheck it on each read.
+        if not any(entry.get("evidence") for entry in entries.values()):
+            expiries = [_parse_dt(e["last_active_at"]) + timedelta(days=self.settings["retention_days"])
+                        for e in entries.values() if e["stage"] == "active" and not
+                        (e["pinned"] or e["cite_count"] or e["verify_count"])]
+            with closing(sqlite3.connect(self.index_path)) as db, db:
+                db.execute("CREATE TABLE shared_cache_v1(signature,start,expiry,report)")
+                db.execute("INSERT INTO shared_cache_v1 VALUES(?,?,?,?)",
+                           (signature, _iso(reference), _iso(min(expiries)) if expiries else None, json.dumps(report)))
+        return report
+
+    @_serialized
+    def indexed_counts(self):
+        return self._index()["counts"]
+
+    @_serialized
+    def indexed_entries(self, pinned=False):
+        report = self._index()
+        with closing(sqlite3.connect(self.index_path)) as db:
+            db.row_factory = sqlite3.Row
+            sql = ("SELECT * FROM entries WHERE pinned=1 AND stage='active' AND scope='project' ORDER BY seq DESC LIMIT 5"
+                   if pinned else "SELECT * FROM entries ORDER BY last_active_at DESC,seq DESC")
+            return report, [self._row_to_entry(row) for row in db.execute(sql)]
+
+    @_serialized
+    def indexed_kind(self, entry_id):
+        self._index()
+        with closing(sqlite3.connect(self.index_path)) as db:
+            row = db.execute("SELECT kind FROM entries WHERE entry_id=?", (entry_id,)).fetchone()
+            return row[0] if row else None
 
     @_serialized
     def get_entry(self, entry_id):
@@ -919,8 +970,9 @@ class MemoryFlow:
             "seq": row["seq"],
         }
 
+    @_serialized
     def query(self, stage=None, q="", limit=50, reference_now=None):
-        rebuilt = self.rebuild_index(reference_now=reference_now)
+        rebuilt = self._index(reference_now)
         stage_value = str(stage).strip() if stage else None
         search = str(q).strip() if q is not None else ""
         try:

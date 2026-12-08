@@ -1,0 +1,120 @@
+"""Exercise the actual Today button across years, delayed data, resizes and repeated clicks."""
+import json
+from datetime import datetime
+from pathlib import Path
+import sys
+import tempfile
+import time
+from urllib.parse import urlencode
+
+import verify_project_navigation as nav
+from v6_store import ZONE
+
+
+def check(dist):
+    day = datetime.now(ZONE).date().isoformat()
+    current = day[:4]
+    slots = {f"Model {i}":i for i in range(41)}
+    fixture = [dict(day=day,host="fixture",model=m,calls=1,measured=1,value=1) for m in slots]
+    app = nav.QApplication([])
+    with tempfile.TemporaryDirectory() as directory:
+        project = Path(directory)
+        handle = nav.ServerHandle(project,dist_dir=dist,hosts_override={})
+        service = handle.app.state.service
+        original = service.dispatch
+
+        def dispatch(method,path,query,data):
+            if path != "usage/atlas":
+                return original(method,path,query,data)
+            annual = query.get("view") == "contributions"
+            active = query["month"].startswith(current) and annual
+            if annual:
+                time.sleep(0.12)
+            headers = [dict(path=str(project),name="Usage",status="ready",days=fixture if active else [])]
+            if active:
+                headers.append(dict(path="long",name="Long project name "*10,status="empty",days=[]))
+            rows=[]
+            if query.get("view")=="hours" and query.get("month","").startswith(current):
+                rows=[dict(project=str(project),host="fixture",hour=9,model="Model 0",calls=2,measured=1,value=6),
+                      dict(project=str(project),host="fixture",hour=9,model="Model 1",calls=1,measured=0,value=None),
+                      dict(project=str(project),host="fixture",hour=9,model="Model 2",calls=1,measured=1,value=0)]
+                if query.get("source")=="workbench":
+                    rows=rows[:1]
+            return dict(model_slots=slots if active else {},hours=rows,calls=[],billing=[],errors=[],projects=headers,
+                        available_projects=[dict(path=p["path"],name=p["name"]) for p in headers])
+
+
+        service.dispatch = dispatch
+        view = nav.view = nav.QWebEngineView()
+        view.resize(1400,850)
+        view.show()
+        handle.start()
+        try:
+            view.load(nav.QUrl(f"http://127.0.0.1:{handle.port}/?"+urlencode({"nonce":handle.auth_nonce})))
+            nav.until("!!document.querySelector('.hub-path')")
+            nav.js("document.documentElement.dataset.trayUsage='all';window.dispatchEvent(new Event('workbench:usage'))")
+            nav.until("!!document.querySelector('.model-scale button')")
+            nav.js("""window.press=label=>Array.from(document.querySelectorAll('button')).find(b=>b.textContent===label).click();
+                window.selected=()=>document.querySelector('.band-cell[aria-pressed=true]');
+                window.cal=()=>document.querySelector('.contrib-scroll');
+                window.frame=()=>cal().parentElement;
+                window.labels=()=>Array.from(cal().querySelectorAll('.weekday'),e=>{
+                    const box=e.getBoundingClientRect(), parent=cal().getBoundingClientRect();
+                    return [Math.round(box.left-parent.left),Math.round(box.top-parent.top)];
+                });
+                window.edges=()=>['::before','::after'].map(p=>getComputedStyle(frame(),p).opacity).join(',');
+                window.visibleDay=()=>{const a=selected()?.getBoundingClientRect(),b=cal()?.getBoundingClientRect();
+                    return !!a && !!b && a.width>0 && a.left>=cal().querySelector('.weekday-rail').getBoundingClientRect().right-1 && a.right<=b.right+1;};""")
+            for width, zoom in [(1660,1),(1000,1.25),(760,1.25)]:
+                view.resize(width,830)
+                view.setZoomFactor(zoom)
+                nav.js("""window.controlWidths=()=>JSON.stringify([...document.querySelectorAll('.atlas-filters select,.atlas-year-buttons button')].map(e=>e.offsetWidth));""")
+                nav.js("press('上一年')")
+                nav.until("selected()?.dataset.date.startsWith("+json.dumps(str(int(current)-1))+")")
+                previous_widths = nav.js("controlWidths()")
+                nav.js("press('回到今天')")
+                nav.until("selected()?.dataset.date==="+json.dumps(day)+" && visibleDay()")
+                assert nav.js("cal().clientWidth>0 && cal().scrollWidth<=cal().clientWidth+1")
+                assert nav.js("document.querySelectorAll('.model-scale button').length===41")
+                assert nav.js("controlWidths()")==previous_widths
+                assert nav.js("selected().querySelectorAll('i').length===41 && Array.from(selected().querySelectorAll('i')).every(e=>e.getBoundingClientRect().height>0 && e.getBoundingClientRect().width>0)")
+                nav.until("edges()==='0,0'")
+            nav.until("document.querySelector('.atlas-day-summary')?.textContent.includes('工作台调用：2 次')")
+            nav.js("""const metric=document.querySelector('[aria-label=地图指标]');metric.value='output_tokens';
+                metric.dispatchEvent(new Event('change',{bubbles:true}));""")
+            nav.until("document.querySelector('.chart-peak')?.textContent.includes('输出 Token')")
+            nav.js("""window.hoverHour=h=>{const svg=document.querySelector('.hour-chart svg');svg.scrollIntoView({block:'center'});const r=svg.getBoundingClientRect();
+                svg.dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:r.left+r.width*(40+h*690/23)/760,clientY:r.top+r.height/2}));};
+                window.tip=()=>document.querySelector('.chart-tooltip')?.textContent||'';hoverHour(9)""")
+            nav.until("tip().includes('Model 0') && tip().includes('1 条未计量') && !tip().includes('Model 3')")
+            assert nav.js("Array.from(document.querySelectorAll('.chart-tooltip>div')).some(el=>el.textContent==='Model 20')")
+            nav.js("hoverHour(11)")
+            nav.until("tip().includes('该小时无记录') && !tip().includes('未知')")
+            assert nav.js("document.querySelector('.chart-peak').textContent.includes('09:00')")
+            # Keep track of the three weekday labels while the dates scroll under them.
+            nav.js("frame().style.width='130px'")
+            nav.until("cal().scrollWidth>cal().clientWidth && visibleDay()")
+            nav.js("cal().scrollLeft=0")
+            nav.until("edges()==='0,1'")
+            fixed = nav.js("JSON.stringify(labels())")
+            assert all(abs(x)<=1 for x,_ in json.loads(fixed))
+            for position,expected in (("(cal().scrollWidth-cal().clientWidth)/2","1,1"),("cal().scrollWidth","1,0")):
+                nav.js("cal().scrollLeft="+position)
+                nav.until("edges()==="+json.dumps(expected))
+                assert nav.js("JSON.stringify(labels())")==fixed
+            assert nav.js("getComputedStyle(frame(),'::before').pointerEvents==='none' && getComputedStyle(frame(),'::after').pointerEvents==='none'")
+            nav.js("const x=selected().getBoundingClientRect().left-cal().getBoundingClientRect().left+cal().scrollLeft;cal().scrollLeft=x<cal().scrollWidth/2 ? cal().scrollWidth : 0")
+            nav.until("!visibleDay()")
+            nav.js("press('回到今天')")
+            nav.until("visibleDay()")
+            nav.until("edges()===[Number(cal().scrollLeft>1),Number(cal().scrollWidth-cal().clientWidth-cal().scrollLeft>1)].join(',')")
+            nav.js("frame().style.removeProperty('width')")
+            nav.until("edges()==='0,0' && visibleDay()")
+            print("Passed: calendar navigation, sizing, painted band geometry, ledger count, hourly coverage and peak.")
+        finally:
+            view.close()
+            handle.stop()
+
+
+if __name__ == "__main__":
+    check(Path(sys.argv[1]).resolve())

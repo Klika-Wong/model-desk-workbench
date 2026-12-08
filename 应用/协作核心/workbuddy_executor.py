@@ -11,10 +11,12 @@ import os
 from pathlib import Path
 import queue
 import re
+import shutil
 import struct
 import subprocess
 import threading
 import time
+from typing import NamedTuple
 
 
 SUPPORTED_VERSION = '5.8.2'  # 测试夹具沿用；不再是门禁
@@ -88,23 +90,113 @@ def _asar_package(archive):
         return json.loads(stream.read(size))
 
 
-def installation(home=None):
-    value = str(home if home is not None else os.environ.get(HOME_ENV, ''))
-    root = Path(value)
+class InstallationLayout(NamedTuple):
+    home: Path
+    executable: Path
+    cli: Path
+    active_version: str | None
+
+
+def _inside(root, path):
+    resolved = path.resolve()
+    if not resolved.is_relative_to(root):
+        raise ValueError('WorkBuddy 安装文件位于指定目录之外')
+    return resolved
+
+
+def _registered_homes():
+    if os.name != "nt":
+        return
+    import winreg
+    uninstall = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+            try:
+                with winreg.OpenKey(hive, uninstall, 0, winreg.KEY_READ | view) as entries:
+                    for i in range(winreg.QueryInfoKey(entries)[0]):
+                        try:
+                            with winreg.OpenKey(entries, winreg.EnumKey(entries, i)) as key:
+                                name = winreg.QueryValueEx(key, "DisplayName")[0]
+                                if not re.match(r"^WorkBuddy(?:\s|$)", name, re.I):
+                                    continue
+                                for field in ("InstallLocation", "DisplayIcon", "UninstallString"):
+                                    try:
+                                        value = winreg.QueryValueEx(key, field)[0]
+                                    except OSError:
+                                        continue
+                                    if field == "InstallLocation":
+                                        yield Path(os.path.expandvars(value.strip('"')))
+                                    else:
+                                        match = re.match(r'^"?(.+?\.exe)(?:"|,|\s|$)', value, re.I)
+                                        if match:
+                                            yield Path(os.path.expandvars(match[1])).parent
+                        except OSError:
+                            continue
+            except OSError:
+                continue
+
+
+def _candidate_homes():
+    exe = shutil.which("WorkBuddy.exe")
+    if exe:
+        yield Path(exe).parent
+    for env, folder in (("LOCALAPPDATA", "Programs/WorkBuddy"), ("LOCALAPPDATA", "WorkBuddy"),
+                        ("ProgramFiles", "WorkBuddy"), ("ProgramFiles(x86)", "WorkBuddy")):
+        if os.environ.get(env):
+            yield Path(os.environ[env]) / folder
+    yield from _registered_homes()
+
+
+def installation_layout(home=None):
+    value = home or os.environ.get(HOME_ENV)
+    if value:
+        return _layout_at(Path(value))
+    for candidate in _candidate_homes():
+        try:
+            return _layout_at(candidate)
+        except (ValueError, OSError):
+            continue
+    raise FileNotFoundError("未找到 WorkBuddy，请安装后刷新。")
+
+
+def _layout_at(root):
     if not root.is_absolute() or not root.is_dir():
         raise ValueError('WorkBuddy 安装目录必须是已存在的绝对目录')
     root = root.resolve()
-    exe = root / 'WorkBuddy.exe'
-    archive = root / 'resources/app.asar'
-    cli = root / 'resources/app.asar.unpacked/cli/bin/codebuddy'
-    bundle = root / 'resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs'
-    product = root / 'resources/app.asar.unpacked/cli/product.json'
-    if not all(p.is_file() for p in (exe, archive, cli, bundle, product)):
-        raise ValueError('WorkBuddy 安装不完整；不会改用其他 CLI 或执行器')
+    record = _inside(root, root / 'activation.record')
+    version = None
+    payload = root
+    exe_name = 'WorkBuddy.exe'
+    if record.exists():
+        if record.stat().st_size > 4096:
+            raise ValueError('WorkBuddy 激活记录无效')
+        lines = record.read_text(encoding='utf-8-sig').splitlines()
+        if (len(lines) != 6 or lines[0] != 'WB-ACTIVATION-1' or not lines[1].isascii()
+                or not lines[1].isdigit() or lines[2] != 'healthy'
+                or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', lines[3])):
+            raise ValueError('WorkBuddy 激活记录无效或未就绪')
+        version = lines[3]
+        payload = _inside(root, root / 'versions' / version)
+        exe_name = 'WorkBuddy-app.exe'
+    exe = _inside(payload, payload / exe_name)
+    cli = _inside(payload, payload / 'resources/app.asar.unpacked/cli/bin/codebuddy')
+    if not exe.is_file() or not cli.is_file():
+        raise FileNotFoundError('WorkBuddy 安装缺少运行程序或 CLI')
+    return InstallationLayout(root, exe, cli, version)
+
+
+def installation(home=None):
+    root, exe, cli, active = installation_layout(home)
+    payload = exe.parent
+    archive = _inside(payload, payload / 'resources/app.asar')
+    bundle = _inside(payload, payload / 'resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs')
+    product = _inside(payload, payload / 'resources/app.asar.unpacked/cli/product.json')
     package = _asar_package(archive)
     product_meta = json.loads(product.read_text(encoding='utf-8'))
     if package.get('name') != '@genie/workbuddy-desktop' or product_meta.get('productName') != 'WorkBuddy':
         raise ValueError('WorkBuddy 安装身份或版本未经验证')
+    if active is not None and active != package.get('version'):
+        raise ValueError('WorkBuddy 激活版本与安装包版本不一致')
     ok, caution = version_supported(package.get('version'))
     if not ok:
         raise ValueError('WorkBuddy 安装身份或版本未经验证')
@@ -196,10 +288,10 @@ def command(info, model_id=None, *, native_job=None):
 
 
 def authorize_native_chat(settings):
-    import model_scope
     if not isinstance(settings, dict) or settings.get('paid_allowed') is not True:
         raise ValueError('WorkBuddy 原生账户调用需要已有付费/积分授权')
-    model_scope.check(settings.get('model_scope', model_scope.DEFAULT_SCOPE), paid=True)
+    if settings.get('model_scope', 'all') not in ('all', 'paid_only'):
+        raise ValueError('当前模型范围不允许 WorkBuddy 积分调用')
     # Native credits cannot enforce API request/CNY ceilings. Unknown != free.
     if settings.get('enforce_paid_budget') is not False or settings.get('enforce_model_call_limit') is not False:
         raise ValueError('WorkBuddy 积分/请求计量尚未接入，不能保证当前强制上限；不会绕过或关闭上限')

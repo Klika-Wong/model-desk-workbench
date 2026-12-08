@@ -1,6 +1,20 @@
 # 个人中台 V6 统一架构与前后端冻结契约
 
+`GET /api/v6/workspace/guide` 返回安装目录中的功能与目录说明，content 为 Markdown 正文。传 project 时把该项目已有的目录导航放在首段，目录与当前项目不一致返回 409。
+
+`GET /api/v6/workspace/resources/{skills|magpie|calls}?project=工程绝对路径` 按当前项目读取技能文件、Magpie 实际分配或调用元数据；calls 的 offset 按 20 条翻页。POST workspace/resources/magpie 接受 project、skill、agents，复用 Magpie 的项目分配和读回验证。切换项目后旧请求返回 409。
+
+`GET /api/v6/runs/{id}/benefit?project=工程绝对路径` 返回当前任务已计量 Token、调用数、已验收阶段数、历史样本数值与会话标识、中位数、范围、用量节省百分比和整任务验收差值（百分点）。跨项目返回 409，未知值为 null。该读取不触发采集或模型推理。`GET workspace/cooperative-tasks` 列出当前项目最近 50 项协作任务；`GET workspace/cooperative-tasks/{id}/benefit` 以相同结构返回有归属依据的局部用量，partial 为 true。这两个接口均要求 project 参数。收益响应的 by_model 按执行端和型号汇总 calls 及 tokens。WorkBuddy MCP 的 task_id 可选；无任务 ID 的消息归入项目调用记录。输入和输出合计不含单列的缓存计量。连接器估算的 turn_count 是反重力任务消息登记数，pending_turns 是尚无原生计量记录的登记数。POST agy/prompt 可传当前项目 task_id；agy/agent 保留 MCP 传入的 task_id。调用列表按原生事件 ID 去重并显示已核对的任务归属。
+
+项目记忆页使用 memory/setup（POST project）、memory/agent-sources（GET project）、memory/import-agents（POST project, paths）。配置返回逐客户端状态（clients）与最近一次成功 MCP 读取的工具及时间（reads）；扫描返回 client/path；导入返回 added/updated/duplicate/review/errors。仅接受当前项目的已发现来源。Antigravity ACP 用项目路径派生的服务名绑定记忆，避免与本机已有的全局 personal-workbench 重名。
+
 本文档为 V6 重构的唯一冻结接口契约。后端引擎（`协作核心/v6_*.py` + `桌面程序/v6_window.py`）与现代前端（`前端v6/`）并行开发，严格按本契约对齐。
+
+Windows 桌面启动及选择项目时，向 Claude Code 登记项目级本地 stdio 服务。MCP 的 workbench_connection 返回 project、next_tool、when_no_task、workbuddy_gateway；目录可达与推理验收分别记录。
+
+桌面底栏的 WorkBuddy 型号操作读取本机窗口控件，选中的菜单原文须与实时条目一致，回读当前型号后确认。
+
+Claude Code 的网页设计预览使用 Vite 的 design 模式，在 127.0.0.1:5176 渲染相同的 React 源码。此模式从内置示例读取工作区与概览，未提供的接口及写操作返回 403。正式桌面服务继续使用会话认证。
 
 ## 1. 安全与传输边界
 
@@ -19,6 +33,10 @@
 ## 2. REST API 契约（全部返回 UTF-8 JSON，错误统一 `{ "ok": false, "error": "可读中文说明" }`）
 
 ### 2.1 全局引导与项目切换
+已登记的目录在 bootstrap 和 projects/select 的 active_project.name 返回登记名称。挂载时创建 .workbench/项目导航.md，已有导航和项目自写摘要保留。项目 MCP 的 workbench_project_brief 在导航存在时返回相对路径 project_map。
+
+项目列表统一使用 bootstrap.projects。首次升级将 desktop/workspace.json 中可访问、尚未登记的绝对路径并入 .workbench/roots.json；之后以工作目录登记为准。
+工作区概览不再返回 old_projects 和 legacy_spaces。任务队列和项目记忆档案在展开时分别 GET workspace/legacy-tasks 和 workspace/legacy-memory，传入 project 可校验当前目录，目录已切换时返回 409。
 - `GET /api/v6/bootstrap`
   返回：
   ```json
@@ -79,6 +97,7 @@
   请求：`{ "path": "..." }` -> `{ "ok": true, "projects": [...] }`
 
 ### 2.2 统一任务与多阶段 DAG 流水线（Mission Control）
+桌面端的任务写请求（创建、取消和各阶段操作）携带 `expected_project`，值为点击时所属项目的完整路径。服务在调用执行器前核对路径，项目已切换时返回 HTTP 409。旧客户端可省略此字段。
 - `GET /api/v6/runs` -> `{ "ok": true, "runs": [ RunItem, ... ] }`
   `RunItem` 结构：
   ```json
@@ -252,6 +271,8 @@
 
 ### 跨项目用量地图
 
+界面默认使用 `source=live`，按 UTC+8 自然年、日或小时读取各宿主原生请求及登记项目的本地执行记录。年度响应的 available_projects 包含来源标注的项目，@unassigned 表示缺少目录。年度请求及带 day 的分时请求分别返回全年和选中日期的 billing，按模型公司返回 amounts（按来源单位）、calls 和 missing。errors 标明读取不完整的宿主。未提供的金额与实测零分别处理。
+
 `GET /api/v6/usage/atlas?month=YYYY-MM&source=workbench` 按 UTC+8 汇总登记目录的 SQLite 调用台账。
 `source=native` 单独查询已导入的宿主日志。月份内每个项目返回逐日调用数、实测输入与输出合计及有计量的条数。
 传入登记项目的完整 `project` 路径后返回该项目逐次记录，支持 `day=YYYY-MM-DD` 和 `offset`，每页 50 条。
@@ -268,6 +289,32 @@ Token 年度和小时统计支持 `quality=actual|estimated`。默认仅累计�
 
 年度视图附 `model_slots`，键为型号、值为持久化的配色编号。桌面按色相自上而下排布，地图和折线按同一型号合并宿主。模型颜色与日用量亮度在浅、深主题中共用。
 
+### 本机模型接入
+
+模型入口只监听 127.0.0.1:18779，通过 DPAPI 保管本机凭据。项目连接器按需读取桌面或供应商目录。服务在转发 Messages、模型目录或计量请求前验证固定上游 127.0.0.1:3425 的监听程序和 Windows 出站规则，验证失败返回 503 offline_policy。客户端状态检查只查询工作台回环地址。云推理和联网绘画在此模式下不可用。
+
+工作台 MCP 的技能接口面向已绑定项目。workbench_magpie_skills 按需返回名称、分配和 Magpie 登记的落地位置。workbench_magpie_set_skill 使用 Magpie 的项目命令管理显式指定的完整客户端列表。绘画接口连接 3425 的 /mcp/magpie/image，使用独立的当前用户 DPAPI 凭据，仅授权 magpie-image/generate_image 和 magpie-image/generation_result。发起绘画时，专用密钥的模型范围设为本机图片设置中的具体型号。workbench_magpie_draw 只传提示和显式配置的绘画型号；异步任务 ID 绑定到当前项目。大图链接指向原回环服务。workbench_magpie_image_status 只做发现。WorkBuddy 推理密钥继续禁用 MCP。
+
 ### 产物恢复核验
 
 `recover(action=submit)` 保存本次调用 ID、原异常、读取端 PID、路径及预期产物的 SHA-256。在有原调用 ID 且每个预期文件均有原始变更哈希的失败阶段，可提交相同文件供人工验收。恢复只读取产物。Windows 文件占用或权限拒绝时，阶段保留原状态并记录 evidence_failure。用户接受阶段时重新校验已恢复文件，成功后 acceptance_receipt 保存调用 ID、目标分支和文件哈希。artifact_acceptance.py 支持从桌面外复查同一次操作。
+
+### Antigravity 账号额度
+
+`GET /api/v6/usage/antigravity-quota` 查询当前 Windows 用户已登录的 Antigravity 桌面进程。`groups` 含原生分组名称 `name`、百分比 `5h` 和 `weekly`，未提供的窗口为 null。`refreshed_at` 为服务成功读取的 UTC 时间。离线或失败时返回空组、空时间及 `error`。优先查桌面账号；无可用窗口时在个人账号线路调用 agy usage --json。source 为 desktop、cli 或 null，保留宿主原生的共享额度分组。
+
+## Antigravity 项目会话
+
+GET agy/state?project=当前项目绝对路径。POST agy/connect、agy/model、agy/prompt、agy/permission、agy/cancel、agy/close 传 project，除 connect 外传 state 返回的 session。model 和 prompt 传相同的目录型号 ID，prompt 另传 text。permission 传请求 id 和一次性 choice，null 取消。所有操作使用 V6 本地授权；项目冲突返回 409。响应包含 phase、session、models、model、messages、permissions、usage 和 error。连接和发送前检查本机网关配置。已启用的自定义网关返回明确错误；个人会话关闭额外积分消费。连接使用个人账号 OAuth；目录按宿主返回的 Gemini、Claude、Orchestrator 筛选。中台持久保存会话绑定，断开后按项目和主题恢复。
+
+## 项目接入与跨端对话
+
+POST projects/select 对选中目录配置项目级 MCP，返回 clients（按宿主的 configured、not_installed 或需处理的具体状态）。同名冲突保留原配置。项目 MCP 的 workbench_connection 返回协作说明。workbench_handbook 可列目录或读取章节，workbench_task_handoff 按项目与任务读写带版本的交接摘要。workbench_antigravity 的 task_id 映射为会话主题，发送时附上最新交接。POST agy/connect 支持 topic、fresh、resume_id。会话状态返回 topic、session。POST agy/agent 供本机 MCP 桥使用，按选中项目校验，开放 state、connect、model、prompt。桥凭据独立于桌面 API，仅通过当前 Windows 用户 DPAPI 加密保存。工具授权沿用桌面流程。
+
+## Gemini终端
+
+POST gemini/open 接收 project，必须等于桌面当前选中的绝对路径。成功返回 project 和 pid。Antigravity 原生 MCP 服务只为已挂载项目提供 open_gemini_cli。
+
+## 本机今日用量
+
+GET usage/companies/today 按 UTC+8 返回可读取的本机调用。companies 按模型所属公司分组，可展开 models（含 host）；calls、input、output 和对应 known 记录数分别统计。errors 表示部分来源读取失败。托盘、今日详情共用这一读数。

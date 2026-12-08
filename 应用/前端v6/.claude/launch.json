@@ -1,0 +1,13 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "工作台网页 · 本机设计预览",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["node_modules/vite/bin/vite.js", "--configLoader", "runner", "--mode", "design"],
+      "port": 5176,
+      "autoPort": false,
+      "url": "http://127.0.0.1:5176"
+    }
+  ]
+}

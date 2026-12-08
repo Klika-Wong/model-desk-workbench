@@ -26,7 +26,7 @@ DEFAULT_OPENCODE_CANDIDATES = (
     os.path.expandvars(r"%LOCALAPPDATA%\Programs\ai.opencode.desktop\resources\opencode-cli.exe"),
     os.path.expandvars(r"%USERPROFILE%\.opencode\bin\opencode.exe"),
 )
-DEFAULT_WB_HOME = r"D:\WorkBuddy"
+DEFAULT_WB_HOME = ""
 DEFAULT_WB_PROFILE = str(Path.home() / ".workbuddy")
 
 
@@ -1187,12 +1187,10 @@ def run_workbuddy_acp_stage(
     _check_cancel(cancel_event)
     proj = Path(project_root).resolve(strict=True)
     ledger_root = Path(ledger_project).resolve(strict=True) if ledger_project else proj
-    home = Path(wb_home).resolve(strict=True)
+    from workbuddy_executor import installation_layout
+    layout = installation_layout(wb_home)
+    exe, cli = layout.executable, layout.cli
     profile = Path(wb_profile).resolve(strict=True)
-    exe = home / "WorkBuddy.exe"
-    cli = home / "resources/app.asar.unpacked/cli/bin/codebuddy"
-    if not exe.is_file() or not cli.is_file():
-        raise FileNotFoundError(f"WorkBuddy installation incomplete at {home}")
 
     model = stage["model"]
     effort = stage.get("effort") or "medium"

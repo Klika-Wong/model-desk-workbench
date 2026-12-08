@@ -1,7 +1,7 @@
 """Project-owned task exchange. Controller enqueues/reviews; MCP workers claim/submit.
 
 This is a cooperative workflow, not an OS sandbox or authenticated actor identity.
-It cannot wake an Antigravity conversation or operate its model picker.
+Bound MCP clients can use the selected desktop project conversation.
 
 Context tools map to opencode-acp naming semantics: compress -> workbench_context_compress,
 decompress -> workbench_context_expand, search_context -> workbench_context_search,
@@ -64,6 +64,41 @@ class Exchange:
                 id TEXT PRIMARY KEY, task_id TEXT NOT NULL, source TEXT NOT NULL,
                 sha256 TEXT NOT NULL, brief_sha256 TEXT NOT NULL, bytes INTEGER NOT NULL,
                 recorded_at TEXT NOT NULL)""")
+
+            db.execute("""CREATE TABLE IF NOT EXISTS memory_reads (
+                client TEXT PRIMARY KEY, tool TEXT NOT NULL, recorded_at TEXT NOT NULL)""")
+
+            db.execute("""CREATE TABLE IF NOT EXISTS task_handoffs (
+                task_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, author TEXT NOT NULL,
+                summary TEXT NOT NULL)""")
+
+    def task_handoff(self, task_id, summary=None, revision=0, author=""):
+        self.get(task_id)
+        with self.connect() as db:
+            if summary is not None:
+                text(summary, 4000)
+                db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT revision,author,summary FROM task_handoffs WHERE task_id=?",
+                             (task_id,)).fetchone()
+            current = dict(row) if row else dict(revision=0, author="", summary="")
+            if summary is None:
+                return dict(task_id=task_id, **current)
+            if revision != current["revision"]:
+                raise ConnectorError("交接已更新，请重读当前版本后合并。")
+            db.execute("INSERT OR REPLACE INTO task_handoffs VALUES (?,?,?,?)",
+                       (task_id, revision + 1, author, summary))
+            return dict(task_id=task_id, revision=revision + 1, author=author, summary=summary)
+
+    def record_memory_read(self, client, tool):
+        if client:
+            with self.connect() as db:
+                db.execute("INSERT OR REPLACE INTO memory_reads VALUES(?,?,?)",
+                           (client, tool, datetime.now(timezone.utc).isoformat()))
+
+    def memory_reads(self):
+        with self.connect() as db:
+            return {r["client"]: dict(tool=r["tool"], at=r["recorded_at"])
+                    for r in db.execute("SELECT * FROM memory_reads")}
 
     def _paths(self):
         for path in (self.directory, self.database,
@@ -330,11 +365,92 @@ def serve(exchange, client=None):
     # Reuse the already installed official MCP SDK; no custom protocol implementation.
     from mcp.server.fastmcp import FastMCP
     from project_brief import read_brief
+    from model_guide import topics
     server = FastMCP("personal-workbench", instructions=(
-        "Use only this bound project. Claim one task, follow its goal/scope, then submit. "
+        "Start with workbench_connection for the bound project and WorkBuddy gateway status. Read the returned collaboration guide before handing off tasks. Read context only on demand. Claim one assigned task, follow its scope, then submit. "
         "Submission requires independent controller review. Never edit exchange storage. "
         "For relevant context, plan first, then read one routed source with pinned hashes; do not scan the project. "
-        "Model switching and conversation wakeup are outside these tools."), log_level="ERROR")
+        "Use workbench_antigravity when available to continue the desktop project conversation."), log_level="ERROR")
+
+    @server.tool()
+    def workbench_connection() -> dict:
+        """Get the bound project, next tool and WorkBuddy gateway status without sending a prompt."""
+        from claude_connection import desktop_gateway
+        return dict(project=str(exchange.project), collaboration_guide=topics()["协作交接"], handbook="workbench_handbook",
+                    next_tool="workbench_context_plan",
+                    when_no_task="workbench_project_brief", workbuddy_gateway=desktop_gateway(),
+                    workbuddy_discovery="workbench_workbuddy_models",
+                    skill_catalog="workbench_skill_catalog", invocations="workbench_invocations",
+                    magpie_skills="workbench_magpie_skills", magpie_image="workbench_magpie_image_status")
+
+    @server.tool()
+    def workbench_skill_catalog(query: str = "", offset: int = 0) -> dict:
+        """Find local skill manifests for the bound project, user and plugin cache."""
+        from project_resources import skill_catalog
+        if offset < 0:
+            raise ValueError("页起点无效")
+        matches = [r for r in skill_catalog(exchange.project) if query.casefold() in r["name"].casefold()]
+        return dict(project=str(exchange.project), total=len(matches), skills=matches[offset:offset+20])
+
+    @server.tool()
+    def workbench_invocations(offset: int = 0) -> dict:
+        """Read this project's latest invocation metrics and task references, 20 per page."""
+        from call_ledger import CallLedger
+        from project_resources import invocation_page
+        return invocation_page(CallLedger(exchange.project), offset=offset)
+
+    @server.tool()
+    def workbench_handbook(topic: str = "协作交接") -> dict:
+        """Read a handbook chapter, or pass 目录 to list chapters."""
+        book = topics()
+        if topic == "目录":
+            return dict(topics=list(book))
+        if topic not in book:
+            raise ConnectorError("可选章节：" + "、".join(book))
+        return dict(topic=topic, content=book[topic])
+
+    @server.tool()
+    def workbench_task_handoff(task_id: str, summary: str | None = None, revision: int = 0) -> dict:
+        """Read a task handoff, or replace its summary using the revision last read."""
+        return exchange.task_handoff(task_id, summary, revision, client or "worker")
+
+    if client and client != "antigravity":
+        @server.tool()
+        def workbench_antigravity(action: str, topic: str = "project", session: str = "",
+                                  model: str = "", prompt: str = "", fresh: bool = False,
+                                  resume_id: str = "", task_id: str = "") -> dict:
+            """Control the selected desktop project chat. Connect with a stable task topic, or
+            resume_id for an existing native chat. Poll state, select the exact model with
+            action=model, then action=prompt once. Poll state for output. Desktop handles permissions."""
+            from desktop_chat_bridge import request
+            if action not in ("state", "connect", "model", "prompt"):
+                raise ValueError("未知会话操作")
+            if task_id:
+                if topic not in ("project", task_id):
+                    raise ConnectorError("任务 ID 与会话主题不一致。")
+                topic = task_id
+                handoff = exchange.task_handoff(task_id)
+                if action == "prompt" and prompt.strip():
+                    prompt = (f"项目任务 {task_id} · 交接版本 {handoff['revision']}\n"
+                              f"{handoff['summary'] or '尚无交接摘要'}\n\n本轮请求\n{prompt}")
+            return request(exchange.project, action, dict(topic=topic, session=session, model=model,
+                           text=prompt, fresh=fresh, resume_id=resume_id, task_id=task_id))
+
+    @server.tool()
+    def workbench_workbuddy_models(desktop: bool = False) -> dict:
+        """List provider models on demand. desktop=true reads the live WorkBuddy picker and its rates."""
+        from workbuddy_gateway import request_local
+        return request_local("/workbuddy/desktop-models" if desktop else "/v1/models")
+
+    @server.tool()
+    def workbench_workbuddy_ask(model: str, prompt: str, max_tokens: int = 512, task_id: str = "") -> dict:
+        """Ask the exact provider model. Pass the current project task ID to attribute the measured call."""
+        from workbuddy_gateway import ask_project
+        if not 1 <= max_tokens <= 8192:
+            raise ValueError("max_tokens 应在 1 至 8192 之间")
+        payload = {"model": text(model, 200), "max_tokens": max_tokens,
+                   "messages": [{"role": "user", "content": text(prompt, 16000)}]}
+        return ask_project(exchange.project, payload, task_id)
 
     @server.tool()
     def workbench_context_plan(task_id: str) -> dict:
@@ -349,13 +465,20 @@ def serve(exchange, client=None):
     @server.tool()
     def workbench_project_brief() -> dict:
         """Read only the fixed project summary and hash; no full document or recursive scan."""
-        return read_brief(str(exchange.project))
+        from memory_flow import MemoryFlow
+        from shared_memory import pinned_context
+        result = dict(read_brief(str(exchange.project)), shared_memory=pinned_context(MemoryFlow(str(exchange.project))))
+        if (exchange.project / ".workbench/项目导航.md").is_file():
+            result["project_map"] = ".workbench/项目导航.md"
+        exchange.record_memory_read(client, "workbench_project_brief")
+        return result
 
     @server.tool()
     def workbench_status() -> dict:
         """Get the bound project and actual connector capabilities."""
         return dict(project=str(exchange.project), tasks=exchange.list_tasks(),
-                    conversation_wakeup=False, model_switch="manual", acceptance="controller_only")
+                    conversation_wakeup=bool(client and client != "antigravity"),
+                    model_switch="explicit" if client and client != "antigravity" else "manual", acceptance="controller_only")
 
     @server.tool()
     def workbench_get(task_id: str) -> dict:
@@ -377,7 +500,9 @@ def serve(exchange, client=None):
         """Search this bound project's flowing memory (FTS5 rebuildable index, isolated from shared pool)."""
         from memory_flow import MemoryFlow
         mf = MemoryFlow(str(exchange.project))
-        return mf.query(stage=stage or None, q=query, limit=limit)
+        result = mf.query(stage=stage or None, q=query, limit=limit)
+        exchange.record_memory_read(client, "workbench_memory_search")
+        return result
 
     @server.tool()
     def workbench_memory_propose(actor: str, kind: str, title: str, body: str, fact_time: str = "unknown") -> dict:
@@ -448,6 +573,8 @@ def serve(exchange, client=None):
 
     from agent_memory import bind_memory_tools
     bind_memory_tools(server, exchange.project, client)
+    from magpie_tools import bind as bind_magpie
+    bind_magpie(server, exchange)
     server.run(transport="stdio")
 
 
@@ -457,6 +584,8 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     serve_parser = commands.add_parser("serve")
     serve_parser.add_argument("--agent", help="绑定单个客户端的私有记忆分区")
+    config = commands.add_parser("config")
+    config.add_argument("--agent", required=True)
     commands.add_parser("status")
     enqueue = commands.add_parser("enqueue")
     enqueue.add_argument("--spec", required=True, help="UTF-8 JSON with title,goal,files,acceptance")
@@ -482,7 +611,10 @@ def main():
             from workbench_ui import serve_ui
             serve_ui(exchange, host=args.host, port=args.port)
             return
-        if args.command == "enqueue":
+        if args.command == "config":
+            from project_setup import connector
+            result = {"mcpServers": {"personal-workbench": connector(exchange.project, text(args.agent, 80))}}
+        elif args.command == "enqueue":
             with open(args.spec, encoding="utf-8-sig") as source:
                 payload = json.load(source)
             result = exchange.enqueue(**payload)

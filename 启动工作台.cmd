@@ -1,2 +1,6 @@
 @echo off
-start "" "%~dp0.runtime\venv\Scripts\pythonw.exe" "%~dp0launch.py"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0start-workbench.ps1"
+if errorlevel 1 (
+    pause
+    exit /b 1
+)

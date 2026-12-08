@@ -1,0 +1,52 @@
+.stage-instruction {
+  margin: 0 0 20px auto;
+  width: fit-content;
+  max-width: 90%;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px 12px 3px 12px;
+  background: var(--surface);
+}
+.stage-instruction strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.stage-instruction p, .stage-detail-body p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.stage-instruction p { margin: 5px 0 0; }
+.stage-links { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 2px; }
+.stage-links > button { gap: 6px; }
+.stage-dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(660px, calc(100vw - 24px));
+  max-height: calc(100dvh - 40px);
+  padding: 0;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+}
+.stage-dialog[open] { display: flex; flex-direction: column; }
+.stage-dialog::backdrop { background: rgb(0 0 0 / .46); }
+.stage-dialog header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line);
+}
+.stage-dialog header > div { min-width: 0; }
+.stage-dialog header small { display: block; color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.stage-dialog header h2 { font-size: 17px; margin: 3px 0 0; }
+.stage-dialog header button { flex-shrink: 0; }
+.stage-detail-body { overflow: auto; padding: 0 18px 16px; overflow-wrap: anywhere; }
+.stage-detail-body h3 { margin: 15px 0 8px; font-size: 13px; }
+.stage-detail-body ul { padding-left: 16px; list-style: disc; }
+.stage-detail-body li small { display: block; color: var(--muted); }
+.stage-detail-body .stage-diff { white-space: pre-wrap; background: var(--bg); padding: 10px; }

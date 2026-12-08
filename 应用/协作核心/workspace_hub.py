@@ -141,7 +141,8 @@ def document(home, store, write=False):
                   "- `.workbench/mounts.json`：本工作区的资料引用。",
                   "- `.workbench-connector/v6_workbench.sqlite3`：任务、恢复历史与原生用量快照。",
                   "- `.workbench-connector/exchange.sqlite3`：逐次调用台账。",
-                  "- `.workbench-memory/`：本项目记忆事件与可重建索引。", END]
+                  "- `.workbench-memory/`：本项目记忆事件与可重建索引。", "",
+                  "### match: 项目导航 记忆架构 文件夹架构", "- .workbench/项目导航.md", END]
         block = "\n".join(lines)
         with LOCK:
             if BEGIN in text and END in text:
@@ -155,21 +156,60 @@ def document(home, store, write=False):
     return dict(path=str(path), exists=path.is_file(), content=text)
 
 
+def import_desktop_projects(store):
+    """Import valid desktop registrations once, keeping roots.json authoritative afterwards."""
+    home = store.project
+    source = home / "desktop/workspace.json"
+    if not source.is_file() or store.get_value("desktop_projects_imported"):
+        return
+    try:
+        catalog = read_json(source, {})
+    except (OSError, ValueError):
+        return
+    rows = catalog.get("projects") if isinstance(catalog, dict) else None
+    if not isinstance(rows, list):
+        return
+    target = home / ".workbench/roots.json"
+    _unlinked(target)
+    roots = read_json(target, [])
+    if not isinstance(roots, list):
+        raise ValueError("工作目录登记文件格式错误")
+    seen = {home, *(Path(r["path"]) for r in roots if isinstance(r, dict) and isinstance(r.get("path"), str))}
+    added = []
+    for row in rows:
+        raw = row.get("path") if isinstance(row, dict) else None
+        if not isinstance(raw, str) or not Path(raw).is_absolute():
+            continue
+        try:
+            path = _validated_project(raw)
+        except (OSError, ValueError):
+            continue
+        if path in seen:
+            continue
+        label = row.get("name")
+        added.append(dict(path=str(path), name=label.strip() if isinstance(label, str) and label.strip() else path.name))
+        seen.add(path)
+    if added:
+        target.parent.mkdir(exist_ok=True)
+        temp = target.with_name(f"roots-{uuid.uuid4().hex}.tmp")
+        try:
+            temp.write_text(json.dumps(roots + added, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(temp, target)
+        finally:
+            temp.unlink(missing_ok=True)
+    store.set_value("desktop_projects_imported", True)
+
+
 def overview(home, store):
     root = store.project
-    # Names and counts only; viewing the hub never sends a library to a model.
-    legacy = read_json(root / "desktop/memory.json", {})
-    spaces = legacy.get("spaces", [])
     return dict(home=str(home), project=str(root), document=document(home, store),
                 sources=sources(home, root),
-                legacy_spaces=[dict(name=s.get("name", s.get("id", "")), entries=len(s.get("entries", []))) for s in spaces],
                 runtime_paths=dict(tasks=str(root / ".workbench-connector"), memory=str(root / ".workbench-memory")),
                 native=store.get_value("opencode_native", None),
                 inventory=record_inventory(root),
                 migrations=[dict(at=r.get("at"), counts={key: r.get(key, {}) for key in
                                 ("calls", "feedback", "memory")}, archived_tasks=r.get("legacy_tasks_archived"))
-                            for r in read_json(root / ".workbench/migration-receipt.json", [])],
-                old_projects=read_json(Path(home) / "desktop/workspace.json", {}).get("projects", []))
+                            for r in read_json(root / ".workbench/migration-receipt.json", [])])
 
 
 def legacy_memory(home):

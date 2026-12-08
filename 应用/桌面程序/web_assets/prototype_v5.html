@@ -821,8 +821,8 @@ function requireSingleUseGrant(target,onGranted){
 
 /* 项目列表与导航 */
 var PROJECTS=[
-  {id:"wb",name:"个人中台",path:"C:/Users/LENOVO/Documents/ChatGPT/个人中台",retention:30,vc:"git",agents:"Antigravity, Codex, OpenCode, WorkBuddy",env:".runtime/venv (自包含)"},
-  {id:"e58",name:"58 数据清洗",path:"E:/58",retention:60,vc:"git",agents:"OpenCode, Codex",env:"E:/58/.venv"},
+  {id:"wb",name:"个人中台",path:"示例工作区",retention:30,vc:"git",agents:"Antigravity, Codex, OpenCode, WorkBuddy",env:".runtime/venv (自包含)"},
+  {id:"e58",name:"58 数据清洗",path:"示例项目",retention:60,vc:"git",agents:"OpenCode, Codex",env:"示例项目/.venv"},
   {id:"sci",name:"LLM-Routing",path:"D:/Research/LLM-Routing",retention:30,vc:"git",agents:"Codex, Local-7B",env:"uv venv"},
   {id:"card",name:"CardSolver",path:"D:/Projects/CardSolver",retention:30,vc:"git",agents:"Codex, OpenCode",env:"conda"}
 ];
@@ -1112,10 +1112,10 @@ var FILES_BY_PROJECT={
     ]}
   ],
   e58:[
-    {dir:"数据清洗",ruleSrc:"向上复用 E:/58/.venv (0 克隆)",open:true,files:[
+    {dir:"数据清洗",ruleSrc:"向上复用 示例项目/.venv (0 克隆)",open:true,files:[
       {name:"extract_records.py",status:"M",handoff:{from:"OpenCode",to:"Codex",state:"交接复审中",summary:"OpenCode 完成样本清洗，交由 Codex 核对边界"},diff:"@@ -12,2 +12,3 @@\n def clean(rows):\n+    rows = [r for r in rows if r.get('valid')]\n     return rows",src:"def clean(rows):\n    return [r for r in rows if r.get('valid')]"}
     ]},
-    {dir:".workbench",ruleSrc:"E:/58/.workbench/rules.md",open:false,files:[
+    {dir:".workbench",ruleSrc:"示例项目/.workbench/rules.md",open:false,files:[
       {name:"rules.md",status:"",handoff:{from:"主脑",to:"全部 Agent",state:"只读约束",summary:"严禁修改原始采集表"},diff:"",src:"retention_days: 60\nversion_control: git"}
     ]}
   ],
@@ -1213,7 +1213,7 @@ function makeInitialCanvasPools(){
     active:{
       nodes:[
         /* 外层大套娃 Frame：项目根目录 */
-        {id:"f-root",type:"folder",parentId:null,name:"个人中台/",sub:"一级项目边界 · 套娃根容器",x:28,y:24,w:650,h:415,collapsed:false,path:"C:/Users/LENOVO/Documents/ChatGPT/个人中台",purpose:"项目总边界：包裹内部规则配置与流动记忆库；拖动本框时内部所有子目录与文件整体跟随移动。",agent:"主脑",access:"可读写"},
+        {id:"f-root",type:"folder",parentId:null,name:"个人中台/",sub:"一级项目边界 · 套娃根容器",x:28,y:24,w:650,h:415,collapsed:false,path:"示例工作区",purpose:"项目总边界：包裹内部规则配置与流动记忆库；拖动本框时内部所有子目录与文件整体跟随移动。",agent:"主脑",access:"可读写"},
         /* 内层二级套娃 Frame 1：.workbench 规则与运行态 */
         {id:"f-wb",type:"folder",parentId:"f-root",name:".workbench/",sub:"目录规则与模型卡",x:52,y:76,w:236,h:336,collapsed:false,path:"个人中台/.workbench/",purpose:"保存本目录继承规则、模型卡及双主脑租约，不纳入公开 GitHub 备份。",agent:"主脑",access:"需单次授权"},
         {id:"n-ctx",type:"file",parentId:"f-wb",name:"PROJECT_CONTEXT.md",sub:"项目固定入口与按需指针",x:70,y:126,w:200,h:66,path:"个人中台/PROJECT_CONTEXT.md",purpose:"供所有 Agent 按关键词路由读取上下文，校验 SHA-256，不把全库塞进上下文。",agent:"全部 Agent",access:"只读"},

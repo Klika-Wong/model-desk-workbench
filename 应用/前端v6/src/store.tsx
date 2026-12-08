@@ -1,28 +1,90 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { apiBase, request } from './api/client';
+import { apiBase, pauseProjectWrites, request, resumeProjectWrites } from './api/client';
 import type { Bootstrap, Run, StreamEvent } from './types/v6';
-type Store = { data: Bootstrap | null; runs: Run[]; events: StreamEvent[]; connected: boolean; loading: boolean; error: string; epoch: number; refresh: () => Promise<void>; refreshRuns: () => Promise<void>; projectChanged: () => Promise<void>; upsertRun: (run: Run) => void; notify: (message: string, error?: boolean) => void; act: <T>(fn: () => Promise<T>, message?: string) => Promise<T | undefined> };
+type ProjectSelection = { path: string } | { pick_dialog: true };
+type Store = { data: Bootstrap | null; runs: Run[]; events: StreamEvent[]; connected: boolean; loading: boolean; error: string; epoch: number; refresh: () => Promise<void>; refreshRuns: () => Promise<void>; switching: boolean; selectProject: (target: ProjectSelection) => Promise<boolean>; upsertRun: (run: Run) => void; notify: (message: string, error?: boolean) => void; act: <T>(fn: () => Promise<T>, message?: string) => Promise<T | undefined> };
 const Context = createContext<Store>(null!);
 export const useWorkbench = () => useContext(Context);
 export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const [data, setData] = useState<Bootstrap | null>(null), [runs, setRuns] = useState<Run[]>([]), [events, setEvents] = useState<StreamEvent[]>([]), [connected, setConnected] = useState(false), [loading, setLoading] = useState(true), [error, setError] = useState(''), [epoch, setEpoch] = useState(0);
   const [toasts, setToasts] = useState<{ id: number; message: string; error?: boolean }[]>([]);
   const serial = useRef(0), generation = useRef(0);
+  const currentPath = useRef(''), selecting = useRef(false), needsSnapshot = useRef(false);
+  const pendingTarget = useRef<ProjectSelection | null>(null), streamEpoch = useRef(0);
+  const [switching, setSwitching] = useState(false);
   const notify = useCallback((message: string, error = false) => { const id = ++serial.current; setToasts(t => [...t.slice(-3), { id, message, error }]); window.setTimeout(() => setToasts(t => t.filter(x => x.id !== id)), 6500); }, []);
   const act = useCallback(async <T,>(fn: () => Promise<T>, message?: string) => { try { const result = await fn(); if (message) notify(message); return result; } catch (e) { notify(e instanceof Error ? e.message : String(e), true); return undefined; } }, [notify]);
   const upsertRun = useCallback((run: Run) => setRuns(items => [run, ...items.filter(x => x.run_id !== run.run_id)].sort((a, b) => b.updated_at.localeCompare(a.updated_at))), []);
-  const refresh = useCallback(async () => { const version = generation.current; setLoading(true); try { const next = await request<Bootstrap>('/bootstrap'); if (version !== generation.current) return; setData(next); setRuns(next.runs || []); setError(''); } catch (e) { if (version === generation.current) setError(e instanceof Error ? e.message : String(e)); } finally { if (version === generation.current) setLoading(false); } }, []);
-  const refreshRuns = useCallback(async () => { const version = generation.current; const result = await request<{ runs: Run[] }>('/runs'); if (version === generation.current) setRuns(result.runs); }, []);
-  const projectChanged = useCallback(async () => { generation.current++; setData(null); setRuns([]); setEvents([]); setEpoch(x => x + 1); await refresh(); }, [refresh]);
+  const loadSnapshot = useCallback(async () => {
+    const version = generation.current;
+    setLoading(true);
+    try {
+      const next = await request<Bootstrap>('/bootstrap');
+      if (version !== generation.current || pendingTarget.current) return;
+      if (currentPath.current && next.active_project.path !== currentPath.current) {
+        setEvents([]);
+        streamEpoch.current++;
+        setEpoch(streamEpoch.current);
+      }
+      currentPath.current = next.active_project.path;
+      needsSnapshot.current = false;
+      resumeProjectWrites();
+      setSwitching(false);
+      setData(next);
+      setRuns(next.runs || []);
+      setError('');
+    } catch (e) {
+      if (version === generation.current) setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (version === generation.current) setLoading(false);
+    }
+  }, []);
+  const refresh = useCallback(async () => {
+    if (!selecting.current) await loadSnapshot();
+  }, [loadSnapshot]);
+  const refreshRuns = useCallback(async () => { const version = generation.current; const result = await request<{ runs: Run[] }>('/runs'); if (version === generation.current && !needsSnapshot.current) setRuns(result.runs); }, []);
+  const selectProject = useCallback(async (target: ProjectSelection) => {
+    if (selecting.current) {
+      pendingTarget.current = target;
+      return false;
+    }
+    if (!needsSnapshot.current && 'path' in target && target.path === currentPath.current) return true;
+    let serverPath = needsSnapshot.current ? '' : currentPath.current;
+    pendingTarget.current = target;
+    selecting.current = true;
+    needsSnapshot.current = true;
+    generation.current++;
+    setSwitching(true);
+    await pauseProjectWrites();
+    let selected = false;
+    while (pendingTarget.current) {
+      const desired: ProjectSelection = pendingTarget.current;
+      pendingTarget.current = null;
+      if ('path' in desired && desired.path === serverPath) {
+        selected = true;
+      } else {
+        const result = await act(() => request<Pick<Bootstrap, 'active_project'>>('/projects/select', desired));
+        serverPath = result?.active_project.path || '';
+        selected = !!result;
+      }
+      if (!pendingTarget.current) await loadSnapshot();
+    }
+    selecting.current = false;
+    return selected;
+  }, [act, loadSnapshot]);
   useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => {
-    const version = generation.current;
+    const version = streamEpoch.current;
     let active = true;
     const source = new EventSource(`${apiBase()}/api/v6/events?nonce=${encodeURIComponent(window.__WB_BOOTSTRAP__?.nonce || '')}`);
-    source.onopen = () => { setConnected(true); void refresh(); };
+    source.onopen = () => {
+      if (!active || version !== streamEpoch.current || needsSnapshot.current) return;
+      setConnected(true);
+      if (currentPath.current) void act(refreshRuns);
+    };
     source.onerror = () => setConnected(false);
     const receive = (type: string) => (event: MessageEvent) => {
-      if (!active || version !== generation.current) return;
+      if (!active || version !== streamEpoch.current || needsSnapshot.current) return;
       try {
         const payload = JSON.parse(event.data); const item: StreamEvent = { ...payload, type, id: ++serial.current };
         if (type === 'run_updated' && payload.run) upsertRun(payload.run);
@@ -32,6 +94,6 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     };
     ['run_chunk', 'run_updated', 'terminal_chunk', 'terminal_exit'].forEach(type => source.addEventListener(type, receive(type)));
     return () => { active = false; source.close(); setConnected(false); };
-  }, [epoch, notify, refresh, upsertRun]);
-  return <Context.Provider value={{ data, runs, events, connected, loading, error, epoch, refresh, refreshRuns, projectChanged, upsertRun, notify, act }}>{children}<div className="toast-stack" aria-live="polite">{toasts.map(t => <button className={`toast ${t.error ? 'error' : ''}`} key={t.id} onClick={() => setToasts(all => all.filter(x => x.id !== t.id))}>{t.error ? '!' : '✓'} {t.message}<span>×</span></button>)}</div></Context.Provider>;
+  }, [epoch, act, notify, refreshRuns, upsertRun]);
+  return <Context.Provider value={{ data, runs, events, connected, loading, error, epoch, refresh, refreshRuns, selectProject, switching, upsertRun, notify, act }}>{children}<div className="toast-stack" aria-live="polite">{toasts.map(t => <button className={`toast ${t.error ? 'error' : ''}`} key={t.id} onClick={() => setToasts(all => all.filter(x => x.id !== t.id))}>{t.error ? '!' : '✓'} {t.message}<span>×</span></button>)}</div></Context.Provider>;
 }

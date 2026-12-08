@@ -79,6 +79,7 @@ def load_workspace_roots(workbench_root) -> list[dict]:
     wb = _validate_dir(workbench_root)
     rf = _roots_file(wb)
     roots: list[dict] = []
+    seen = set()
     if rf.is_file() and not _is_link(rf):
         try:
             raw = json.loads(rf.read_text(encoding="utf-8"))
@@ -87,9 +88,13 @@ def load_workspace_roots(workbench_root) -> list[dict]:
                     if isinstance(item, dict) and isinstance(item.get("path"), str):
                         p = Path(item["path"])
                         if p.is_dir() and not _is_link(p):
+                            resolved = p.resolve()
+                            if resolved in seen:
+                                continue
+                            seen.add(resolved)
                             roots.append({
                                 "name": str(item.get("name") or p.name),
-                                "path": str(p.resolve()),
+                                "path": str(resolved),
                             })
         except (OSError, ValueError):
             pass

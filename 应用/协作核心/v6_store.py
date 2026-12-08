@@ -243,10 +243,16 @@ class V6Store:
             oc = bool(resolve_opencode_cli())
         except FileNotFoundError:
             oc = False
+        from workbuddy_executor import installation_layout
         cfg = self.cards.get_workbuddy_config()
+        try:
+            installation_layout(cfg.get("home", ""))
+            wb_installed = True
+        except (OSError, ValueError):
+            wb_installed = False
         installed = {"codex": bool(shutil.which("codex.cmd") or shutil.which("codex")),
                      "opencode": oc, "gemini": bool(shutil.which("gemini.cmd") or shutil.which("gemini")),
-                     "workbuddy": (Path(cfg.get("home", "")) / "WorkBuddy.exe").is_file(),
+                     "workbuddy": wb_installed,
                      "local": bool(shutil.which("ollama"))}
         labels = {"codex": "Codex CLI", "opencode": "OpenCode CLI", "gemini": "Gemini CLI",
                   "workbuddy": "WorkBuddy ACP", "local": "Local 7B (Ollama)"}
@@ -442,11 +448,7 @@ class V6Store:
 
     def memory_query(self, stage=None, q=""):
         with self.lock:
-            rebuilt = self.memory.rebuild_index()
-            with closing(sqlite3.connect(self.memory.index_path)) as db:
-                db.row_factory = sqlite3.Row
-                rows = db.execute("SELECT * FROM entries ORDER BY last_active_at DESC,seq DESC").fetchall()
-            entries = [self.memory._row_to_entry(row) for row in rows]
+            rebuilt, entries = self.memory.indexed_entries()
             entries = [e for e in entries if (stage in (None, "", "all") or e["stage"] == stage) and
                        matches(e["title"] + "\n" + e["text"], q)]
             with self.archive._connect() as db:
@@ -472,10 +474,9 @@ class V6Store:
                 eid = data.get("entry_id")
                 kind = data.get("kind", "fact")
                 if eid:
-                    existing = next((e for e in self.memory_query()["entries"] if e["id"] == eid), None)
-                    if not existing:
+                    kind = self.memory.indexed_kind(eid)
+                    if kind is None:
                         raise ValueError("记忆条目不存在")
-                    kind = existing["kind"]
                 grant = None
                 if kind in ("agreement", "decision"):
                     grant = self.memory.issue_grant(eid or kind, ttl_seconds=60)["token"]

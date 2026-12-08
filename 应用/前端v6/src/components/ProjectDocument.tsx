@@ -12,7 +12,11 @@ export default function ProjectDocument({ content }: { content: string }) {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (line.startsWith('<!--') || !line.trim()) continue;
-    if (line.startsWith('|')) {
+    if (line.startsWith('```')) {
+      const start = i + 1;
+      while (++i < lines.length && !lines[i].startsWith('```')) { /* find the closing fence */ }
+      nodes.push(<pre key={start}><code>{lines.slice(start, i).join('\n')}</code></pre>);
+    } else if (line.startsWith('|')) {
       const rows: string[][] = [];
       while (i < lines.length && lines[i].startsWith('|')) {
         if (!/^\|[\s:|-]+\|$/.test(lines[i])) rows.push(lines[i].split('|').slice(1, -1).map(s => s.trim()));

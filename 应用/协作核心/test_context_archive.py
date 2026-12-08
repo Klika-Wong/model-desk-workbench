@@ -39,6 +39,21 @@ class ContextArchiveTests(unittest.TestCase):
         self.assertEqual(tree["content"], summary)
         self.assertEqual([node["content"] for node in tree["sources"]], originals)
 
+    def test_status_counts_mixed_archive_versions_and_embedded_nul(self):
+        text = "原文\0🙂"
+        original = self.archive.capture(text, task_id="one")["id"]
+        with self.archive._connect() as db:
+            db.execute("ALTER TABLE blocks DROP COLUMN char_count")
+        archive = ContextArchive(self.project)
+        summary = "合并🙂"
+        archive.compress([original], summary, task_id="one")
+        archive.capture("另一个项目任务", task_id="two")
+        status = archive.status(task_id="one")
+        self.assertEqual(status["total_chars"], len(text) + len(summary))
+        self.assertEqual(status["sources"], [original])
+        self.assertEqual(status["total_blocks"], 2)
+        self.assertEqual(status["tier_counts"], {0: 1, 1: 1, 2: 0, 3: 0})
+
     def test_tier_boundaries_zero_through_three(self):
         current = self.archive.capture("root")["id"]
         self.assertEqual(self.archive.expand(current)["tier"], 0)

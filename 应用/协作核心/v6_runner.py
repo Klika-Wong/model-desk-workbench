@@ -128,6 +128,9 @@ class StreamingExecutor:
     cancel_event, read_only=False, on_native_session=None) -> result dict.
     The engine, never an executor, owns CallLedger begin/finish.
     """
+    def __init__(self, workbuddy_config=None):
+        self.workbuddy_config = workbuddy_config
+
     def __call__(self, selection, cwd, prompt, emit, cancel_event, *,
                  read_only=False, on_native_session=None):
         host, model, effort = (selection[k] for k in ("host", "model", "effort"))
@@ -326,8 +329,11 @@ class StreamingExecutor:
             if sent:
                 return dict(ok=False, output="".join(client.chunks), error=str(exc), result_unknown=True)
             emit("tool", "Gateway 不可用，转为宿主原生适配器\n")
+            config = self.workbuddy_config() if self.workbuddy_config else {}
             result = stage_executors.run_workbuddy_stage(cwd, dict(selection, prompt=prompt, stage_id="v6", goal_id="v6"),
                                                         None, ledger=object(), call_id=uuid.uuid4().hex,
+                                                        wb_home=config.get("home") or stage_executors.DEFAULT_WB_HOME,
+                                                        wb_profile=config.get("profile") or stage_executors.DEFAULT_WB_PROFILE,
                                                         cancel_event=cancel_event)
             if result.get("output"):
                 emit("stdout", result["output"])
@@ -343,7 +349,7 @@ class RunManager:
     def __init__(self, store, bus=None, *, runner_override=None):
         self.store = store
         self.bus = bus or EventBus()
-        self.executor = runner_override or StreamingExecutor()
+        self.executor = runner_override or StreamingExecutor(store.cards.get_workbuddy_config)
         self.lock = threading.RLock()
         self.threads = {}
         self.cancel_events = {}
@@ -647,6 +653,11 @@ class RunManager:
             rules.append({key: effective[key] for key in ("directory", "sources", "values")})
         prompt += "\n[工作区配置与来源]\n" + dumps(rules)
         audit = dict(at=now(), blocks=[], rules=rules, upstream=dependencies(stage))
+        from shared_memory import pinned_context
+        shared = pinned_context(self.store.memory)
+        if shared:
+            audit["shared_memory"] = shared
+            prompt += "\n[项目已确认的常驻记忆]\n" + dumps(shared)
         for bid in stage["context_block_ids"]:
             block = self.store.archive.expand(bid)
             audit["blocks"].append(dict(id=bid, tier=block["tier"], source_ids=block["source_ids"],

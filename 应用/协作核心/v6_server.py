@@ -21,8 +21,10 @@ from starlette.routing import Route
 from sse_starlette.sse import EventSourceResponse
 import uvicorn
 
+from antigravity_acp import AntigravityChat
 from env_resolver import resolve_environment
 from agent_memory import client_store, pool_directories
+from company_usage import CompanyUsage
 from feedback_inbox import FeedbackInbox
 from memory_flow import _validated_project, _unlinked
 from model_cards import refresh_workbuddy_catalog_standalone
@@ -36,6 +38,10 @@ import worktree_runner
 import workspace_hub
 
 
+class TaskProjectConflict(ValueError):
+    """The task action came from a project that is no longer selected."""
+
+
 class WorkbenchService:
     def __init__(self, project, *, runner_override=None, hosts_override=None, pick_directory=None,
                  sessions_root=None, stats_runner=None):
@@ -45,10 +51,12 @@ class WorkbenchService:
         self.projects = {}
         self.runner_override = runner_override
         self.hosts_override = hosts_override
+        self.connect_claude_projects = None
         self.pick_directory = pick_directory
+        self.company_usage = CompanyUsage(codex_root=sessions_root, roots=self.roots)
         self.sessions_root = sessions_root
         self.stats_runner = stats_runner
-        self.context(self.root)
+        workspace_hub.import_desktop_projects(self.context(self.root)["store"])
 
     def context(self, project=None):
         with self.lock:
@@ -59,7 +67,7 @@ class WorkbenchService:
                 bus = EventBus()
                 self.projects[key] = dict(store=store, bus=bus,
                     runs=RunManager(store, bus, runner_override=self.runner_override),
-                    terminal=TerminalManager(path, bus))
+                    terminal=TerminalManager(path, bus), agy=AntigravityChat(path, store))
             return self.projects[key]
 
     @property
@@ -76,12 +84,20 @@ class WorkbenchService:
     def bootstrap(self):
         ctx = self.context()
         store = ctx["store"]
-        memory = store.memory_query()
-        return dict(active_project=self.active(), projects=self.roots(), hosts=store.hosts(), pool=store.pool(),
+        with store.lock:
+            counts = store.memory.indexed_counts()
+            archive_status = store.archive.status()
+        roots = self.roots()
+        active = next((r for r in roots if Path(r["path"]) == store.project),
+                      {"name": store.project.name, "path": str(store.project)})
+        return dict(active_project=active,
+                    projects=roots, hosts=store.hosts(), pool=store.pool(),
                     runs=store.list_runs(), worktrees=worktree_runner.list_task_worktrees(store.project),
-                    memory_counts=memory["counts"], context_status=memory["context_status"])
+                    memory_counts=counts, context_status=archive_status)
 
     def has_running(self):
+        if any(ctx["agy"].is_busy() for ctx in list(self.projects.values())):
+            return True
         return any(any(s["state"] in ("running", "reviewing") for s in run["stages"])
                    for ctx in self.projects.values() for run in ctx["store"].list_runs())
 
@@ -89,6 +105,7 @@ class WorkbenchService:
         for ctx in list(self.projects.values()):
             ctx["bus"].close()
         for ctx in list(self.projects.values()):
+            ctx["agy"].stop()
             ctx["terminal"].shutdown()
             ctx["runs"].shutdown()
 
@@ -125,6 +142,8 @@ class WorkbenchService:
         return dict(host=host, models=models, pool=store.pool())
 
     def dispatch(self, method, path, query, data):
+        if path == "usage/companies/today" and method == "GET":
+            return self.company_usage.today()
         if path == "usage/atlas/collect" and method == "POST":
             selected = next((r["path"] for r in self.roots() if r["path"] == data.get("project")), None)
             if selected is None:
@@ -133,17 +152,94 @@ class WorkbenchService:
             return dict(report=measured.collect())
         if path == "usage/atlas" and method == "GET":
             from usage_atlas import usage_atlas
-            report = usage_atlas(self.roots(), query)
+            if query.get("source") == "live":
+                from native_atlas import native_atlas
+                report = native_atlas(self.company_usage, query)
+            else:
+                report = usage_atlas(self.roots(), query)
             if query.get("view") == "contributions":
                 models = {r["model"] or "未标注型号" for p in report["projects"] for r in p["days"]}
                 report["model_slots"] = self.context(self.root)["store"].usage_model_slots(models)
             return report
+        if path == "agy/agent" and method == "POST":
+            with self.lock:
+                if data.get("project") != str(self.active_project):
+                    raise TaskProjectConflict("请先在个人中台选中此项目。")
+                chat = self.context()["agy"]
+                action = data.get("action")
+                with chat.lock:
+                    if action == "state":
+                        return chat.snapshot()
+                    if action not in ("connect", "model", "prompt"):
+                        raise ValueError("此操作须在桌面完成。")
+                    if action != "connect" and data.get("topic", "project") != chat.topic:
+                        raise TaskProjectConflict("会话主题已切换，请重新连接原任务。")
+                    return chat.action(action, data)
         ctx = self.context()
         store, runner, terminal = ctx["store"], ctx["runs"], ctx["terminal"]
+        if path == "gemini/open" and method == "POST":
+            with self.lock:
+                if data.get("project") != str(self.active_project):
+                    raise TaskProjectConflict("请回到要启动 Gemini CLI 的项目。")
+                from gemini_launcher import launch
+                return launch(self.active_project)
+        if path.startswith("agy/"):
+            expected = (query if method == "GET" else data).get("project")
+            if expected != str(store.project):
+                raise TaskProjectConflict("项目已切换，请回到原项目查看会话。")
+            if path == "agy/state" and method == "GET":
+                return ctx["agy"].snapshot()
+            if method == "POST":
+                return ctx["agy"].action(path[4:], data)
+            raise KeyError("未知的 Antigravity 操作")
         if path == "bootstrap" and method == "GET":
             return self.bootstrap()
+        if method == "POST" and path == "workspace/resources/magpie":
+            from magpie_tools import set_skill
+            with self.lock:
+                if data.get("project") != str(self.active_project) or store.project != self.active_project:
+                    raise TaskProjectConflict("项目已切换，请重新打开技能分配。")
+                skill, agents = data.get("skill"), data.get("agents")
+                if not isinstance(skill, str) or not isinstance(agents, list) or not all(isinstance(a, str) for a in agents):
+                    raise ValueError("请填写技能和客户端 ID 列表。")
+                return set_skill(store.project, skill, agents)
+        if method == "GET" and path.startswith("workspace/resources/"):
+            if query.get("project") != str(store.project):
+                raise TaskProjectConflict("项目已切换，请重新打开资源目录。")
+            from project_resources import invocation_page, skill_catalog
+            if path == "workspace/resources/skills":
+                return dict(skills=skill_catalog(store.project))
+            if path == "workspace/resources/calls":
+                return invocation_page(store.ledger, offset=int(query.get("offset", 0)))
+            if path == "workspace/resources/magpie":
+                from magpie_tools import skill_state
+                return skill_state(store.project)
+            raise KeyError("资源类型不存在")
+        if method == "GET" and (path == "workspace/cooperative-tasks" or path.startswith("workspace/cooperative-tasks/")):
+            if query.get("project") != str(store.project):
+                raise TaskProjectConflict("工作目录已切换，请重新选择任务。")
+            if path == "workspace/cooperative-tasks":
+                return dict(tasks=store.ledger.exchange.list_tasks())
+            parts = path.split("/")
+            if len(parts) == 4 and parts[3] == "benefit" and len(parts[2]) == 32 and all(c in "0123456789abcdef" for c in parts[2]):
+                from benefits.estimate import estimate
+                return estimate(store, parts[2], connector=True)
+            raise KeyError("未知的协作任务")
         if path == "workspace" and method == "GET":
             return workspace_hub.overview(self.root, store)
+        if path == "workspace/guide" and method == "GET":
+            guide = Path(__file__).resolve().parents[1] / "文档/工作台功能与目录.md"
+            content = guide.read_text(encoding="utf-8")
+            if query.get("project"):
+                if query["project"] != str(store.project):
+                    raise TaskProjectConflict("项目已切换，请重新打开目录说明。")
+                navigation = safe_relative(store.project, ".workbench/项目导航.md")
+                if navigation.is_file():
+                    with navigation.open("rb") as stream:
+                        raw = stream.read(32769)
+                    project_map = raw.decode("utf-8-sig") if len(raw) <= 32768 else "项目导航超过 32 KiB，可在项目目录打开完整文件。"
+                    content = project_map + "\n\n" + content
+            return dict(content=content)
         if path == "workspace/document" and method == "POST":
             return dict(document=workspace_hub.document(self.root, store, write=True))
         if path == "workspace/mount" and method == "POST":
@@ -154,10 +250,15 @@ class WorkbenchService:
             return workspace_hub.source_files(self.root, store.project, query.get("id"))
         if path == "workspace/source-read" and method == "GET":
             return workspace_hub.source_read(self.root, store.project, query.get("id"), query.get("path"))
+        if path in ("workspace/legacy-memory", "workspace/legacy-tasks") and query.get("project") not in (None, str(store.project)):
+            raise TaskProjectConflict("工作目录已切换，请重新打开归档。")
         if path == "workspace/legacy-memory" and method == "GET":
             return workspace_hub.legacy_memory(store.project)
         if path == "workspace/legacy-tasks" and method == "GET":
             return workspace_hub.legacy_tasks(store.project)
+        if path == "usage/antigravity-quota" and method == "GET":
+            from antigravity_quota import read_quota
+            return read_quota()
         if path == "usage/native" and method == "GET":
             return dict(opencode=store.get_value("opencode_native", None), report=store.get_value("native_refresh_report"))
         if path == "usage/sync-opencode" and method == "POST":
@@ -173,16 +274,24 @@ class WorkbenchService:
                     return dict(ok=False, cancelled=True, error="已取消选择")
             selected = _validated_project(selected)
             with self.lock:
-                self.context(selected)
+                target_store = self.context(selected)["store"]
+                from project_setup import setup
+                registration = setup(self.root, target_store)
                 roots = worktree_runner.add_workspace_root(self.root, selected)
                 self.active_project = selected
-            return dict(active_project=self.active(), projects=roots)
+            if self.connect_claude_projects:
+                self.connect_claude_projects([selected])
+            active = next(r for r in roots if Path(r["path"]) == selected)
+            return dict(active_project=active, projects=roots, clients=registration)
         if path == "projects/remove" and method == "POST":
             with self.lock:
                 roots = worktree_runner.remove_workspace_root(self.root, data.get("path"))
                 if str(self.active_project).casefold() == str(Path(data["path"]).resolve()).casefold():
                     self.active_project = self.root
             return dict(projects=roots)
+        if method == "POST" and (path == "runs" or path.startswith("runs/")):
+            if data.get("expected_project", str(store.project)) != str(store.project):
+                raise TaskProjectConflict("工作目录已切换，请回到该任务所属项目再操作。")
         if path == "runs":
             if method == "GET":
                 return dict(runs=store.list_runs())
@@ -191,6 +300,11 @@ class WorkbenchService:
         parts = path.split("/")
         if len(parts) >= 3 and parts[0] == "runs":
             rid = parts[1]
+            if parts[2:] == ["benefit"] and method == "GET":
+                if query.get("project") != str(store.project):
+                    raise TaskProjectConflict("工作目录已切换，请重新选择任务。")
+                from benefits.estimate import estimate
+                return estimate(store, rid)
             if parts[2:] == ["cancel"] and method == "POST":
                 return dict(run=runner.cancel(rid, data.get("reason", "用户停止")))
             if parts[2:] == ["diff"] and method == "GET":
@@ -239,6 +353,23 @@ class WorkbenchService:
             return dict(report, opencode=store.get_value("opencode_native"))
         if path == "memory" and method == "GET":
             return store.memory_query(query.get("stage"), query.get("q", ""))
+        if (path, method) in {("memory/setup", "POST"), ("memory/agent-sources", "GET"),
+                              ("memory/import-agents", "POST")}:
+            params = query if method == "GET" else data
+            if params.get("project") != str(store.project):
+                raise ValueError("项目已切换，请重新打开项目记忆")
+            from shared_memory import discover, import_selected
+            if path == "memory/agent-sources":
+                return dict(sources=discover(store.project))
+            if path == "memory/import-agents":
+                return import_selected(store, data.get("paths"))
+            from project_setup import setup
+            from claude_connection import register_projects
+            with self.lock:
+                clients = setup(self.root, store)
+                clients["claude-code"] = register_projects(self.root, [store.project])[str(store.project)]
+            from project_connector import Exchange
+            return dict(clients=clients, reads=Exchange(store.project).memory_reads(), project=str(store.project))
         if path == "memory/mutate" and method == "POST":
             return store.memory_mutate(data, authenticated=True)
         if (path, method) in {("memory/private", "GET"), ("memory/private", "POST")}:
@@ -384,6 +515,8 @@ def create_app(project, *, auth_nonce=None, runner_override=None, hosts_override
             result = await run_in_threadpool(service.dispatch, request.method, request.path_params["path"],
                                              dict(request.query_params), data)
             return JSONResponse(dict(ok=True) | result)
+        except TaskProjectConflict as exc:
+            return JSONResponse(dict(ok=False, error=str(exc)), status_code=409)
         except PermissionError as exc:
             return JSONResponse(dict(ok=False, error=str(exc)), status_code=403)
         except KeyError as exc:
@@ -429,6 +562,7 @@ def create_app(project, *, auth_nonce=None, runner_override=None, hosts_override
                             Route("/{path:path}", asset)], lifespan=lifespan)
     app.state.service = service
     app.state.auth_nonce = auth_nonce
+    app.state.chat_key = secrets.token_hex(32)
 
     async def authenticate(request, call_next):
         host = request.url.hostname
@@ -438,8 +572,12 @@ def create_app(project, *, auth_nonce=None, runner_override=None, hosts_override
         if is_asset and not provided:
             provided = request.cookies.get("wb_asset_nonce", "")
         trusted_origin = f"{request.url.scheme}://{request.url.netloc}"
+        expected_key = auth_nonce
+        if request.url.path == "/api/v6/agy/agent" and request.method == "POST" and not origin:
+            provided = request.headers.get("x-wb-chat") or ""
+            expected_key = app.state.chat_key
         if host != "127.0.0.1" or (origin and origin != trusted_origin) or not secrets.compare_digest(
-                provided.encode("utf-8"), auth_nonce.encode("utf-8")):
+                provided.encode("utf-8"), expected_key.encode("utf-8")):
             return JSONResponse(dict(ok=False, error="本地会话认证失败"), status_code=403)
         response = await call_next(request)
         response.headers["Cache-Control"] = "no-store"

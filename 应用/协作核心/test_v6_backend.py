@@ -88,6 +88,23 @@ class V6BackendTests(unittest.TestCase):
         self.git("add", ".gitignore", "base.txt")
         self.git("commit", "-m", "baseline")
 
+    def test_stale_task_writes_never_reach_active_project(self):
+        client, app = self.client()
+        other = Path(self.temp.name) / "other"
+        other.mkdir()
+        with client:
+            client.post("/api/v6/projects/select", json={"path": str(other)}).raise_for_status()
+            runner = app.state.service.context()["runs"]
+            with patch.object(runner, "create", return_value={}) as create, patch.object(runner, "verdict") as verdict:
+                for route in ("runs", "runs/same-id/stages/s1/verdict"):
+                    response = client.post("/api/v6/" + route, json={"expected_project": str(self.root)})
+                    self.assertEqual(response.status_code, 409)
+                create.assert_not_called()
+                verdict.assert_not_called()
+                for payload in ({"expected_project": str(other)}, {}):
+                    client.post("/api/v6/runs", json=payload).raise_for_status()
+                self.assertEqual(create.call_count, 2)
+
     def test_atlas_cross_project_month_paging_and_read_only_scope(self):
         import worktree_runner
         other = Path(self.temp.name) / "other"
@@ -134,9 +151,15 @@ class V6BackendTests(unittest.TestCase):
         (dist / "app.js").write_text("console.log('v6')", encoding="utf-8")
         client, app = self.client(dist_dir=dist)
         with client:
-            result = client.get("/api/v6/bootstrap")
+            store = app.state.service.context()["store"]
+            store.archive.capture("归档样例")
+            expected = store.memory_query()
+            with patch.object(store, "memory_query", side_effect=AssertionError("full memory read")):
+                result = client.get("/api/v6/bootstrap")
             self.assertEqual(result.status_code, 200)
             data = result.json()
+            self.assertEqual(data["memory_counts"], expected["counts"])
+            self.assertEqual(data["context_status"], json.loads(json.dumps(expected["context_status"])))
             self.assertTrue(data["ok"])
             for key in ("active_project", "projects", "hosts", "pool", "runs", "worktrees", "memory_counts", "context_status"):
                 self.assertIn(key, data)
@@ -570,7 +593,13 @@ class V6BackendTests(unittest.TestCase):
         data = self.store.memory_mutate(dict(action="propose", kind="agreement",
                                              title="中文约定 Alpha", text="所有阶段必须独立复审"), authenticated=True)
         eid = data["entries"][0]["id"]
-        self.store.memory_mutate(dict(action="confirm", entry_id=eid), authenticated=True)
+        from unittest.mock import patch
+        with patch.object(self.store, "memory_query", wraps=self.store.memory_query) as read_snapshot:
+            updated = self.store.memory_mutate(dict(action="confirm", entry_id=eid), authenticated=True)
+            read_snapshot.assert_called_once_with()
+        self.assertEqual(updated["entries"][0]["stage"], "active")
+        with self.assertRaisesRegex(ValueError, "记忆条目不存在"):
+            self.store.memory_mutate(dict(action="pin", entry_id="absent"), authenticated=True)
         found = self.store.memory_query(q="中文 ALPHA 独立")
         self.assertEqual(len(found["entries"]), 1)
         self.assertEqual(self.store.memory_query(q="中文 不存在")["entries"], [])

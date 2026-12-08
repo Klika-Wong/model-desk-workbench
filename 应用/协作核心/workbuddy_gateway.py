@@ -1,0 +1,210 @@
+"""Loopback Anthropic Messages gateway for an explicitly configured WorkBuddy provider."""
+import hmac
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+import httpx
+from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
+from starlette.responses import JSONResponse, StreamingResponse
+from starlette.routing import Route
+import win32crypt
+from magpie_offline import require_listener
+
+ROOT = Path(__file__).resolve().parents[2]
+PORT = 18779
+BASE = f"http://127.0.0.1:{PORT}"
+MAGPIE = "http://127.0.0.1:3425"
+
+
+def local_settings():
+    from win32com.shell import shell, shellcon
+    return Path(shell.SHGetFolderPath(0, shellcon.CSIDL_LOCAL_APPDATA, 0, 0)) / "PersonalWorkbench"
+
+
+def relay_key():
+    directory = local_settings()
+    directory.mkdir(exist_ok=True)
+    file = directory / "relay.dpapi"
+    if not file.exists():
+        blob = win32crypt.CryptProtectData(secrets.token_urlsafe(32).encode(), None, None, None, None, 1)
+        with tempfile.NamedTemporaryFile(dir=directory, delete=False) as temp:
+            temp.write(blob)
+        try:
+            os.link(temp.name, file)
+        except FileExistsError:
+            pass
+        finally:
+            Path(temp.name).unlink()
+    return win32crypt.CryptUnprotectData(file.read_bytes(), None, None, None, 1)[1].decode()
+
+
+def authorize():
+    from workbuddy_executor import authorize_native_chat
+    settings = json.loads((ROOT / ".workbench/workflow.json").read_bytes())
+    if settings.get("enabled") is not True:
+        raise ValueError("工作台已停用模型派发")
+    authorize_native_chat(settings)
+
+
+def upstream():
+    base = os.environ.get("WORKBENCH_WORKBUDDY_BASE_URL", "").strip().rstrip("/")
+    if base and base != MAGPIE:
+        raise ValueError("工作台仅允许固定的本机 Magpie 地址")
+    require_listener()
+    return MAGPIE
+
+
+def failure(status, kind, message):
+    return JSONResponse({"type": "error", "error": {"type": kind, "message": message}}, status_code=status)
+
+
+async def relay(request):
+    if request.headers.get("host") != f"127.0.0.1:{PORT}" or request.headers.get("origin"):
+        return failure(403, "permission_error", "仅接受本机客户端")
+    supplied = request.headers.get("x-api-key") or request.headers.get("authorization", "").removeprefix("Bearer ")
+    if not hmac.compare_digest(supplied.encode(), relay_key().encode()):
+        return failure(401, "authentication_error", "需要本机网关凭据")
+    if request.url.path == "/workbuddy/desktop-models":
+        return JSONResponse(await run_in_threadpool(desktop_models))
+    try:
+        base = await run_in_threadpool(upstream)
+    except (ValueError, OSError, subprocess.TimeoutExpired):
+        unavailable = failure(503, "api_error", "仅本机策略未就绪，已停止转发")
+        unavailable.headers["x-workbench-state"] = "offline_policy"
+        return unavailable
+    if request.method == "POST":
+        try:
+            authorize()
+        except ValueError as exc:
+            return failure(403, "permission_error", str(exc))
+    headers = {k: request.headers[k] for k in ("anthropic-version", "anthropic-beta", "content-type", "content-length", "accept")
+               if k in request.headers}
+    headers.setdefault("anthropic-version", "2023-06-01")
+    headers["accept-encoding"] = "identity"
+    try:
+        headers["x-api-key"] = magpie_key()
+    except OSError:
+        return failure(503, "api_error", "缺少本机 Magpie 凭据")
+    client = httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(180, connect=8))
+    try:
+        req = client.build_request(request.method, base + request.url.path, params=request.query_params.multi_items(),
+                                   headers=headers, content=request.stream() if request.method == "POST" else None)
+        result = await client.send(req, stream=True)
+    except httpx.RequestError:
+        await client.aclose()
+        return failure(502, "api_error", "WorkBuddy 上游连接失败")
+    except BaseException:
+        await client.aclose()
+        raise
+    async def body():
+        async for block in result.aiter_bytes():
+            yield block
+
+    passed = {k: result.headers[k] for k in ("content-type", "request-id", "retry-after") if k in result.headers}
+    async def stream(scope, receive, send):
+        try:
+            await StreamingResponse(body(), status_code=result.status_code, headers=passed)(scope, receive, send)
+        finally:
+            await result.aclose()
+            await client.aclose()
+    return stream
+
+
+def magpie_key():
+    return win32crypt.CryptUnprotectData((local_settings() / "magpie-key.dpapi").read_bytes(),
+                                         None, None, None, 1)[1].decode()
+
+
+def desktop_models():
+    picker = Path(__file__).with_name("workbuddy_gui.py")
+    python = ROOT / ".runtime/venv/Scripts/python.exe"
+    try:
+        result = subprocess.run([str(python), str(picker), "list"], capture_output=True,
+                                timeout=15, creationflags=subprocess.CREATE_NO_WINDOW)
+        return {"source": "desktop", **json.loads(result.stdout)}
+    except subprocess.TimeoutExpired:
+        return {"source": "desktop", "state": "picker_timeout"}
+    except (OSError, ValueError):
+        return {"source": "desktop", "state": "picker_unavailable"}
+
+
+app = Starlette(routes=[Route("/workbuddy/desktop-models", relay), Route("/v1/models", relay), Route("/v1/messages", relay, methods=["POST"]),
+                        Route("/v1/messages/count_tokens", relay, methods=["POST"])])
+
+
+def request_local(path, payload=None):
+    headers = {"x-api-key": relay_key(), "anthropic-version": "2023-06-01"}
+    try:
+        with httpx.Client(trust_env=False, timeout=185) as client:
+            r = (client.get(BASE + path, headers=headers) if payload is None else
+                 client.post(BASE + path, headers=headers, json=payload))
+            if not r.is_success:
+                return {"state": r.headers.get("x-workbench-state", "unavailable"), "http_status": r.status_code}
+            return r.json()
+    except (httpx.RequestError, ValueError):
+        return {"state": "unreachable"}
+
+
+def ask_project(project, payload, task_id=""):
+    """Record one local Messages request in the bound project. Keep conversation bodies out of the ledger."""
+    from call_ledger import CallLedger
+
+    ledger = CallLedger(project)
+    if task_id:
+        with ledger.exchange.connect() as db:
+            if not db.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone():
+                raise ValueError("当前项目找不到该协作任务")
+
+    call_id = "wb-ask-" + uuid.uuid4().hex
+    source = "workbuddy-messages"
+    ledger.begin(call_id, dict(task_id=task_id or "project:workbuddy", phase="unknown", attempt=1,
+                               agent="workbuddy", model=payload["model"], usage_profile=source,
+                               record_origin=source))
+    started = time.monotonic()
+    outcome = "interrupted"
+    usage = {}
+    route = {}
+    try:
+        reply = request_local("/v1/messages", payload)
+        if isinstance(reply, dict):
+            if isinstance(reply.get("usage"), dict):
+                usage = reply["usage"]
+            model = reply.get("model")
+            if isinstance(model, str) and 0 < len(model) <= 200:
+                route["applied_config"] = dict(host="workbuddy", model=model)
+            if reply.get("state") != "unreachable":
+                content = reply.get("content")
+                answered = isinstance(content, list) and any(isinstance(part, dict)
+                    and part.get("type") == "text" and isinstance(part.get("text"), str)
+                    and part["text"].strip() for part in content)
+                outcome = "completed" if answered and not reply.get("error") else "failed"
+        return reply
+    finally:
+        observations = []
+        for metric, field in (("input_tokens", "input_tokens"), ("output_tokens", "output_tokens"),
+                              ("cache_read_tokens", "cache_read_input_tokens"),
+                              ("cache_write_tokens", "cache_creation_input_tokens")):
+            value = usage.get(field)
+            actual = type(value) is int and value >= 0
+            observations.append(dict(id=call_id, metric=metric, value=value if actual else None,
+                                     quality="actual" if actual else "unknown", source=source))
+        ledger.finish(call_id, outcome, round((time.monotonic() - started) * 1000), observations, route=route)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["credential"]:
+        print(relay_key())
+    elif sys.argv[1:] == ["serve"]:
+        import uvicorn
+        relay_key()
+        uvicorn.run(app, host="127.0.0.1", port=PORT, access_log=False, proxy_headers=False, log_config=None)
+    else:
+        sys.exit("Usage: workbuddy_gateway.py serve | credential")

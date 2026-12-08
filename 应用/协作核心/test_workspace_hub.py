@@ -20,6 +20,20 @@ class WorkspaceTests(unittest.TestCase):
             p.mkdir()
         self.store = V6Store(self.project, hosts_override={})
 
+    def test_upgraded_directory_can_be_unmounted_permanently(self):
+        from workspace_hub import import_desktop_projects
+        from worktree_runner import load_workspace_roots, remove_workspace_root
+        desktop = self.project / "desktop"
+        desktop.mkdir()
+        (desktop / "workspace.json").write_text(json.dumps({"projects": [
+            {"path": str(self.library), "name": "Imported"}, {"path": str(self.library)},
+            {"path": str(self.home / "missing")}]}), encoding="utf-8")
+        import_desktop_projects(self.store)
+        self.assertEqual(load_workspace_roots(self.project)[1:], [{"path": str(self.library), "name": "Imported"}])
+        remove_workspace_root(self.project, self.library)
+        import_desktop_projects(self.store)
+        self.assertEqual([r["path"] for r in load_workspace_roots(self.project)], [str(self.project)])
+
     def test_reference_and_document_are_workspace_owned_and_idempotent(self):
         original = self.library / "guide.md"
         original.write_text("# Original\n", encoding="utf-8")

@@ -24,7 +24,11 @@ def deploy(source, home):
     previous = json.loads(receipt_path.read_text(encoding="utf-8")) if receipt_path.is_file() else {}
     files = []
     for folder in ("协作核心", "桌面程序"):
-        files += [p for p in (source / folder).iterdir() if p.is_file() and p.suffix in (".py", ".md", ".ico")]
+        files += [p for p in (source / folder).iterdir() if p.is_file() and p.suffix in (".py", ".md", ".ico", ".ps1", ".mjs")]
+    files.extend((source / "协作核心/benefits").glob("*.py"))
+    guide = source / "文档/工作台功能与目录.md"
+    if guide.is_file():
+        files.append(guide)
     frontend = source / "前端v6"
     for folder in ("src", "dist", "tests"):
         files += [p for p in (frontend / folder).rglob("*") if p.is_file()]
@@ -47,16 +51,24 @@ def deploy(source, home):
         hashes[rel] = sha(dst)
     runtime = home / ".runtime"
     runtime.mkdir(exist_ok=True)
-    lock = "\n".join(sorted(d.metadata["Name"] + "==" + d.version for d in importlib.metadata.distributions()))
-    (runtime / "requirements.lock").write_text(lock + "\n", encoding="utf-8")
-    launcher = ('@echo off\n'
-                'start "" "%~dp0.runtime\\venv\\Scripts\\pythonw.exe" "%~dp0launch.py"\n')
-    (home / "启动工作台.cmd").write_text(launcher, encoding="utf-8")
-    (home / "launch.py").write_text(
-        'import os, runpy\nfrom pathlib import Path\n'
-        'home = Path(__file__).resolve().parent\nos.environ["WORKBENCH_HOME"] = str(home)\n'
-        'runpy.run_path(str(home / "应用" / "桌面程序" / "main.py"), run_name="__main__")\n',
-        encoding="utf-8")
+    distribution = source.parent
+    if (distribution / "start-workbench.ps1").is_file():
+        for name in ("启动工作台.cmd", "start-workbench.ps1", "launch.py", ".agents/workbench.json", ".runtime/requirements.lock"):
+            target = home / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if (distribution / name).resolve() != target.resolve():
+                shutil.copy2(distribution / name, target)
+    else:
+        lock = "\n".join(sorted(d.metadata["Name"] + "==" + d.version for d in importlib.metadata.distributions()))
+        (runtime / "requirements.lock").write_text(lock + "\n", encoding="utf-8")
+        launcher = ('@echo off\n'
+                    'start "" "%~dp0.runtime\\venv\\Scripts\\pythonw.exe" "%~dp0launch.py"\n')
+        (home / "启动工作台.cmd").write_text(launcher, encoding="utf-8")
+        (home / "launch.py").write_text(
+            'import os, runpy\nfrom pathlib import Path\n'
+            'home = Path(__file__).resolve().parent\nos.environ["WORKBENCH_HOME"] = str(home)\n'
+            'runpy.run_path(str(home / "应用" / "桌面程序" / "main.py"), run_name="__main__")\n',
+            encoding="utf-8")
     receipt = dict(source=str(source), home=str(home), deployed_at=datetime.now(timezone.utc).isoformat(), files=hashes)
     receipt_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")
     return dict(home=str(home), files=len(hashes), launcher=str(home / "启动工作台.cmd"))
