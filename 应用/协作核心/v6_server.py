@@ -143,7 +143,8 @@ class WorkbenchService:
 
     def dispatch(self, method, path, query, data):
         if path == "network/settings" and method in ("GET", "POST"):
-            from first_use import network, save_network
+            from first_use import network_state, save_network
+            service_notice = ""
             if method == "POST":
                 with self.lock:
                     save_network(data.get("mode"), data.get("port"), data.get("gateway"))
@@ -151,7 +152,11 @@ class WorkbenchService:
                         from first_use import APP
                         subprocess.Popen([str(APP / ".runtime/venv/Scripts/pythonw.exe"), str(APP / "launch.py"),
                                           "--start-services"], cwd=APP, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            return dict(settings=network(), gateway_url="http://127.0.0.1:18779")
+                    else:
+                        from workbuddy_gateway import stop_desktop_gateway
+                        service_notice = stop_desktop_gateway()
+            settings, warning = network_state()
+            return dict(settings=settings, warning=warning or service_notice, gateway_url="http://127.0.0.1:18779")
         if path == "usage/companies/today" and method == "GET":
             return self.company_usage.today()
         if path == "usage/atlas/collect" and method == "POST":

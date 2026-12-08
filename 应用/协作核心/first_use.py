@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import sys
@@ -27,12 +28,27 @@ def write_json(path, data):
         tmp.unlink(missing_ok=True)
 
 
-def network():
+def validated_network(mode=None, port=None, gateway=None):
+    if mode not in ("system", "direct", "local") or type(port) is not int or not 1 <= port <= 65535 or type(gateway) is not bool:
+        raise ValueError("请检查代理模式和端口。")
+    return dict(mode=mode, port=port, gateway=gateway)
+
+
+def network_state():
     root = settings_dir()
-    path = root / "network.json"
-    if path.exists():
-        return json.loads(path.read_text(encoding="utf8"))
-    return dict(mode="system", port=7890, gateway=(root / "magpie-key.dpapi").is_file())
+    defaults = dict(mode="system", port=7890, gateway=False)
+    try:
+        record = json.loads((root / "network.json").read_text(encoding="utf-8-sig"))
+        return validated_network(**record), ""
+    except FileNotFoundError:
+        defaults["gateway"] = (root / "magpie-key.dpapi").is_file()
+        return defaults, ""
+    except (OSError, ValueError, TypeError):
+        return defaults, "网络配置无法读取，已临时使用系统代理并关闭桌面网关。请核对后保存设置。"
+
+
+def network():
+    return network_state()[0]
 
 
 def gateway_disabled():
@@ -40,9 +56,30 @@ def gateway_disabled():
 
 
 def save_network(mode, port, gateway):
-    if mode not in ("system", "direct", "local") or type(port) is not int or not 1 <= port <= 65535 or type(gateway) is not bool:
-        raise ValueError("请检查代理模式和端口。")
-    write_json(settings_dir() / "network.json", dict(mode=mode, port=port, gateway=gateway))
+    settings = validated_network(mode, port, gateway)
+    path = settings_dir() / "network.json"
+    if network_state()[1]:
+        shutil.copyfile(path, path.with_name("network.invalid-" + uuid4().hex + ".bak"))
+    write_json(path, settings)
+
+
+def windows_proxy_bypass():
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Internet Settings") as key:
+            if not winreg.QueryValueEx(key, "ProxyEnable")[0]:
+                return []
+            rules = winreg.QueryValueEx(key, "ProxyOverride")[0]
+    except OSError:
+        return []
+    hosts = []
+    for item in str(rules).split(";"):
+        host = item.strip()
+        if host.startswith("*."):
+            host = host[1:]
+        if host == "*" or re.fullmatch(r"[\w.:-]+|\[[a-fA-F0-9:]+\](?::\d+)?", host):
+            hosts.append(host)
+    return hosts
 
 
 def proxy_env():
@@ -50,6 +87,9 @@ def proxy_env():
     config = network()
     env = os.environ.copy()
     values = getproxies() if config["mode"] == "system" else {}
+    if os.name == "nt" and values.get("no") and not any(values.get(k) for k in ("http", "https", "all")):
+        from urllib.request import getproxies_registry
+        values = {**getproxies_registry(), **values}
     if config["mode"] == "local":
         values = dict.fromkeys(("http", "https"), "http://127.0.0.1:" + str(config["port"]))
     for key in list(env):
@@ -58,7 +98,10 @@ def proxy_env():
     for key in ("http", "https", "all"):
         if values.get(key):
             env[key.upper() + "_PROXY"] = values[key]
-    bypass = values.get("no", "").split(",") + ["127.0.0.1", "localhost", "::1"]
+    bypass = [entry.strip() for entry in values.get("no", "").split(",")]
+    if config["mode"] == "system" and os.name == "nt":
+        bypass.extend(windows_proxy_bypass())
+    bypass.extend(["127.0.0.1", "localhost", "::1"])
     env["NO_PROXY"] = "*" if config["mode"] == "direct" else ",".join(dict.fromkeys(x for x in bypass if x))
     return env
 

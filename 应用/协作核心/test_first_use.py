@@ -1,4 +1,8 @@
 import os
+import socket
+import subprocess
+import sys
+import time
 from pathlib import Path
 import tempfile
 import unittest
@@ -42,6 +46,67 @@ class FirstUseTests(unittest.TestCase):
         (notes / "decision.md").unlink()
         with self.assertRaises(ValueError):
             import_selected(store, list(sources), owner_sources=True)
+
+    def test_damaged_network_settings_can_be_repaired(self):
+        path = first_use.settings_dir() / "network.json"
+        path.parent.mkdir(parents=True)
+        (path.parent / "magpie-key.dpapi").touch()
+        for damaged in (b"{", b"[]", b'{"gateway": "yes"}', b"\xff"):
+            path.write_bytes(damaged)
+            settings, warning = first_use.network_state()
+            self.assertTrue(warning)
+            self.assertFalse(settings["gateway"])
+            self.assertTrue(first_use.gateway_disabled())
+            self.assertEqual(path.read_bytes(), damaged)
+        first_use.save_network("direct", 1234, False)
+        self.assertEqual(next(path.parent.glob("network.invalid-*.bak")).read_bytes(), damaged)
+        self.assertEqual(first_use.network_state(), (dict(mode="direct", port=1234, gateway=False), ""))
+
+    def test_windows_exceptions_merge_with_environment(self):
+        rules = dict(ProxyEnable=1, ProxyOverride="intranet.example;*.corp.example;<local>;10.*")
+        with patch("winreg.OpenKey"), patch("winreg.QueryValueEx", side_effect=lambda key, name: (rules[name], 1)), \
+                patch("urllib.request.getproxies", return_value={"http":"http://proxy.example", "no":"env.example"}):
+            env = first_use.proxy_env()
+            self.assertEqual(env["NO_PROXY"], "env.example,intranet.example,.corp.example,127.0.0.1,localhost,::1")
+            with patch("urllib.request.getproxies", return_value={"no": "env.example"}), \
+                    patch("urllib.request.getproxies_registry", return_value={"https": "http://proxy.example"}):
+                self.assertEqual(first_use.proxy_env()["HTTPS_PROXY"], "http://proxy.example")
+            first_use.save_network("local", 7890, False)
+            self.assertNotIn("intranet.example", first_use.proxy_env()["NO_PROXY"])
+
+    def test_desktop_gateway_hands_port_to_standalone(self):
+        import workbuddy_gateway as gateway
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        self.enterContext(patch.object(gateway, "PORT", port))
+        first_use.save_network("system", 7890, True)
+        def launch(standalone):
+            script = ("import sys,workbuddy_gateway as gw; gw.PORT=int(sys.argv[1]); "
+                      "gw.relay_key=lambda: None; gw.serve(standalone=sys.argv[2]=='True')")
+            proc = subprocess.Popen([sys.executable, "-B", "-c", script, str(port), str(standalone)],
+                                    cwd=Path(__file__).parent, creationflags=subprocess.CREATE_NO_WINDOW)
+            def cleanup():
+                if proc.poll() is None:
+                    proc.terminate()
+                proc.wait(timeout=10)
+            self.addCleanup(cleanup)
+            for _ in range(100):
+                if proc.poll() is not None:
+                    self.fail("gateway exited before binding")
+                with socket.socket() as probe:
+                    probe.settimeout(.05)
+                    if probe.connect_ex(("127.0.0.1", port)) == 0:
+                        return proc
+                time.sleep(.05)
+            self.fail("no listener")
+        desktop = launch(False)
+        first_use.save_network("system", 7890, False)
+        self.assertEqual(gateway.stop_desktop_gateway(), "")
+        self.assertEqual(desktop.wait(timeout=10), 0)
+        standalone = launch(True)
+        self.assertIn("其他实例", gateway.stop_desktop_gateway())
+        self.assertIsNone(standalone.poll())
 
     def test_process_proxy_and_gateway_preferences(self):
         self.assertFalse(first_use.network()["gateway"])

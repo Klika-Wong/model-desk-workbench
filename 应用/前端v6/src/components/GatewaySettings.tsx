@@ -3,7 +3,7 @@ import { request } from '../api/client';
 import { useWorkbench } from '../store';
 
 type Settings = { mode: 'system' | 'direct' | 'local'; port: number; gateway: boolean };
-type Network = { settings: Settings; gateway_url: string };
+type Network = { settings: Settings; gateway_url: string; warning?: string };
 
 export default function GatewaySettings() {
   const { act } = useWorkbench();
@@ -26,6 +26,7 @@ export default function GatewaySettings() {
   }
   return <section className="gateway-settings stack">
     <h2>本机模型网关</h2>
+    {value.warning && <p role="status">{value.warning}</p>}
     <label className="row"><input type="checkbox" checked={settings.gateway} disabled={busy} onChange={e => edit({gateway:e.target.checked})}/>启用并随工作台启动</label>
     <code className="select-text">{value.gateway_url}</code>
     <p>仅本机访问。可单独双击安装目录的「启动模型网关.cmd」，按 Ctrl+C 停止独立实例。</p>

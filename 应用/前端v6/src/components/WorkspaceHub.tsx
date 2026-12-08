@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { FileText, RefreshCw, Link2 } from 'lucide-react';
 import { enc, request, readLocal, saveLocal } from '../api/client';
 import { useWorkbench } from '../store';
@@ -40,6 +40,32 @@ export default function WorkspaceHub({openMemory, openUsage}: {openMemory: () =>
   const [section, setSection] = useState(() => readLocal(sectionKey, '项目文档'));
   const [guide, setGuide] = useState('');
   const [guideOpen, setGuideOpen] = useState(false);
+  const sourceRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => sourceRequest.current?.abort(), []);
+  function readSource(source: Source, file?: string) {
+    sourceRequest.current?.abort();
+    const controller = new AbortController();
+    sourceRequest.current = controller;
+    setPreview('');
+    if (file === undefined) {
+      setSelected(source);
+      setFiles([]);
+    }
+    const id = enc(source.id);
+    void act(async () => {
+      try {
+        if (file === undefined) {
+          const result = await request<{entries: typeof files}>(`/workspace/source-files?id=${id}`, undefined, controller.signal);
+          if (!controller.signal.aborted) setFiles(result.entries);
+        } else {
+          const result = await request<{content: string}>(`/workspace/source-read?id=${id}&path=${enc(file)}`, undefined, controller.signal);
+          if (!controller.signal.aborted) setPreview(result.content);
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) throw error;
+      }
+    });
+  }
   async function mount(directory: string) {
     setBusy(true);
     await act(async () => { await request('/workspace/mount', { path: directory }); await load(); setPath(''); }, '资料已引用到当前工作区');
@@ -75,12 +101,12 @@ export default function WorkspaceHub({openMemory, openUsage}: {openMemory: () =>
           <input aria-label="资料源路径" placeholder="资料文件夹的绝对路径" value={path} onChange={e => setPath(e.target.value)}/><button disabled={busy || !path.trim()}>挂载</button>
         </form>
         <div className="source-list">{info?.sources.map(s => <article key={s.id}>
-          <div className="row spread"><button className="source-name" disabled={!s.exists || !s.mounted} onClick={() => void act(async () => { setSelected(s); setPreview(''); const result = await request<{ entries: typeof files }>(`/workspace/source-files?id=${enc(s.id)}`); setFiles(result.entries); })}><Link2 size={14}/>{s.name}</button>
+          <div className="row spread"><button className="source-name" disabled={!s.exists || !s.mounted} onClick={() => readSource(s)}><Link2 size={14}/>{s.name}</button>
             {s.mounted ? <span className="success small">已挂载</span> : <button disabled={busy || !s.exists} onClick={() => void mount(s.path)}>挂到此项目</button>}</div>
           <p className="small muted">{s.path}{!s.exists && '（路径缺失）'}</p>
           {s.native_status && <p className="small muted">{s.native_status === 'registered' ? `OpenCode 原生引用：${s.alias}` : 'OpenCode 有现存 JSONC 配置，合并片段已写入 .workbench/opencode-reference.json。'}</p>}
         </article>)}</div>
-        {selected && <div className="source-browser"><strong>{selected.name} / 原文件</strong><div className="source-files scroll">{files.map(f => <button key={f.path} disabled={f.archive} onClick={() => void act(async () => { const value = await request<{ content: string }>(`/workspace/source-read?id=${enc(selected.id)}&path=${enc(f.path)}`); setPreview(value.content); })}>{f.path}<span>{f.archive ? '快照包' : `${f.size.toLocaleString()} B`}</span></button>)}</div>
+        {selected && <div className="source-browser"><strong>{selected.name} / 原文件</strong><div className="source-files scroll">{files.map(f => <button key={f.path} disabled={f.archive} onClick={() => readSource(selected, f.path)}>{f.path}<span>{f.archive ? '快照包' : `${f.size.toLocaleString()} B`}</span></button>)}</div>
           {preview && <pre className="source-preview scroll select-text">{preview}</pre>}</div>}
       </section>
     </div>

@@ -7,7 +7,7 @@ import json
 import math
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from project_connector import Exchange
 
@@ -179,11 +179,15 @@ class CallLedger:
         return item
 
     def calls_between(self, start, end):
-        # begin() records timestamps in UTC; the recorded_at index bounds this read.
-        bounds = (start.astimezone(timezone.utc).isoformat(), end.astimezone(timezone.utc).isoformat())
+        # Native imports retain their original UTC offset. Bound the index by calendar
+        # dates first, then compare instants so old records and midnight agree.
+        lower = start.astimezone(timezone.utc).date() - timedelta(days=1)
+        upper = end.astimezone(timezone.utc).date() + timedelta(days=2)
         with self.exchange.connect() as db:
-            return [self._decode_row(row) for row in db.execute(
-                "SELECT * FROM call_records WHERE recorded_at >= ? AND recorded_at < ?", bounds)]
+            rows = db.execute("SELECT * FROM call_records WHERE recorded_at >= ? AND recorded_at < ?",
+                              (lower.isoformat(), upper.isoformat()))
+            return [self._decode_row(row) for row in rows
+                    if start <= datetime.fromisoformat(row["recorded_at"]).astimezone(timezone.utc) < end]
 
     def export(self):
         with self.exchange.connect() as db:

@@ -7,7 +7,7 @@ import sys
 import threading
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu")
@@ -54,6 +54,17 @@ class Fixture(SimpleHTTPRequestHandler):
         data = {"bootstrap": bootstrap, "runs": {"runs": runs},
                 "workspace": {"project": "example", "document": {}, "sources": [], "inventory": [],
                               "runtime_paths": {}}}.get(route, {})
+        if route == "workspace":
+            data["sources"] = [dict(id=i, name=i, path=i, mounted=True, exists=True) for i in ("A", "B")]
+        if route in ("workspace/source-files", "workspace/source-read"):
+            query = parse_qs(urlsplit(self.path).query)
+            source = query["id"][0]
+            filename = query.get("path", [""])[0]
+            if source == "A" or filename == "slow.md":
+                slow_started.set()
+                release_slow.wait(5)
+            data = ({"content": filename} if filename else
+                    {"entries": [dict(path=name, size=1, archive=False) for name in (source + ".md", "slow.md")]})
         if route == "workspace/guide":
             guide = Path(__file__).resolve().parents[2] / "文档/工作台功能与目录.md"
             data = {"content": guide.read_text(encoding="utf-8")}
@@ -77,7 +88,10 @@ class Fixture(SimpleHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (ConnectionResetError, BrokenPipeError, ConnectionAbortedError):
+            pass  # The UI cancels superseded reads.
 
 def wait(ms):
     loop = QEventLoop()
@@ -123,6 +137,27 @@ def check():
     assert js("[...document.querySelectorAll('details.hub-document pre')].some(pre=>pre.textContent.includes('benefits/'))")
     assert js("document.querySelectorAll('details.hub-document table').length >= 2")
     click("details.hub-document > summary")
+    click(".hub-sections button:nth-child(2)")
+    for slow, fast, verify in (
+        (".source-list article:nth-child(1) .source-name", ".source-list article:nth-child(2) .source-name",
+         "document.querySelector('.source-browser strong')?.textContent.startsWith('B') && document.querySelector('.source-files button')?.textContent.startsWith('B.md')"),
+        (".source-files button:nth-child(2)", ".source-files button:nth-child(1)",
+         "document.querySelector('.source-preview')?.textContent==='B.md'"),
+    ):
+        slow_started.clear()
+        release_slow.clear()
+        click(slow)
+        assert slow_started.wait(2)
+        click(fast)
+        for _ in range(30):
+            if js(verify):
+                break
+            wait(50)
+        assert js(verify)
+        release_slow.set()
+        wait(200)
+        assert js(verify)
+    print("Out-of-order source and file responses preserved the latest selection", flush=True)
     click("nav[aria-label='工作区内容'] button:nth-child(3)")
     click("nav[aria-label='项目资源'] button:nth-child(1)")
     for _ in range(25):
@@ -262,6 +297,7 @@ if __name__ == "__main__":
     assert (dist/"index.html").is_file()
     chunks = queue.Queue()
     closed = threading.Event()
+    slow_started, release_slow = threading.Event(), threading.Event()
     server = ThreadingHTTPServer(("127.0.0.1",0), functools.partial(Fixture,directory=str(dist)))
     threading.Thread(target=server.serve_forever,daemon=True).start()
     app=QApplication([]); view=QWebEngineView(); view.resize(1001,680); view.show()

@@ -260,10 +260,8 @@ class V6Store:
 
     def today_usage(self):
         count, tokens = 0, 0
-        today = datetime.now(ZONE).date()
-        for call in self.ledger.export()["calls"]:
-            if datetime.fromisoformat(call["recorded_at"].replace("Z", "+00:00")).astimezone(ZONE).date() != today:
-                continue
+        midnight = datetime.now(ZONE).replace(hour=0, minute=0, second=0, microsecond=0)
+        for call in self.ledger.calls_between(midnight, midnight + timedelta(days=1)):
             result = call.get("result") or {}
             observations = result.get("observations", [])
             # A started invocation is an actual call even if native tokens are absent.
@@ -319,32 +317,38 @@ class V6Store:
             entries = [e for e in self._entries() if e.get("host") == host and e.get("model") == model
                        and (account_ref is None or e.get("account_ref", "default") == account_ref)]
             card = next((e for e in entries if e.get("enabled")), entries[0] if entries else {})
-            free = _is_explicitly_free(card)
-            reason = ""
-            if not workflow["enabled"]:
-                reason = "项目工作流已关闭"
-            elif not card:
-                reason = "模型未在项目模型池中登记"
-            elif not card.get("enabled"):
-                reason = "模型已禁用"
-            elif not self.hosts().get(host, {}).get("installed"):
-                reason = "宿主未安装"
-            elif card.get("quota_status") == "exhausted":
-                reason = "已知模型额度耗尽，请刷新额度状态"
-            elif not free and not workflow["paid_allowed"]:
-                reason = "当前仅允许免费或本地模型"
-            elif not free and workflow["enforce_model_call_limit"] and workflow["today_calls_actual"] >= workflow["max_model_calls"]:
-                reason = "当日实测调用次数已达到上限"
-            elif not free and workflow["enforce_paid_budget"]:
-                reason = "尚无原生人民币费用观测，无法确认付费预算"
+            reason = self._gate_reason(card, workflow, self.hosts().get(host, {}).get("installed"))
             selection = dict(host=host, model=model, effort=effort, account_ref=account_ref)
             return dict(allow=not reason, reason=reason or "允许派发",
                         effective_selection={"requested": selection, "applied": selection if not reason else None})
+
+    @staticmethod
+    def _gate_reason(card, workflow, installed):
+        free = _is_explicitly_free(card)
+        reason = ""
+        if not workflow["enabled"]:
+            reason = "项目工作流已关闭"
+        elif not card:
+            reason = "模型未在项目模型池中登记"
+        elif not card.get("enabled"):
+            reason = "模型已禁用"
+        elif not installed:
+            reason = "宿主未安装"
+        elif card.get("quota_status") == "exhausted":
+            reason = "已知模型额度耗尽，请刷新额度状态"
+        elif not free and not workflow["paid_allowed"]:
+            reason = "当前仅允许免费或本地模型"
+        elif not free and workflow["enforce_model_call_limit"] and workflow["today_calls_actual"] >= workflow["max_model_calls"]:
+            reason = "当日实测调用次数已达到上限"
+        elif not free and workflow["enforce_paid_budget"]:
+            reason = "尚无原生人民币费用观测，无法确认付费预算"
+        return reason
 
     def pool(self):
         with self.pool_guard():
             entries = self._entries()
             hosts = self.hosts()
+            workflow = self.workflow()
             for e in entries:
                 e.setdefault("account_ref", "default")
                 e.setdefault("priority", 10)
@@ -352,9 +356,9 @@ class V6Store:
                     e.setdefault(k, v)
                 e["efforts"] = EFFORTS.get(e["host"], ["default"])
                 e["host_installed"] = hosts.get(e["host"], {}).get("installed", False)
-                decision = self.gate(host=e["host"], model=e["model"], account_ref=e["account_ref"])
-                e.update(dispatch_allowed=decision["allow"], reason=decision["reason"])
-            return {"entries": sorted(entries, key=lambda e: (-e["priority"], e["id"])), "workflow": self.workflow()}
+                reason = self._gate_reason(e, workflow, e["host_installed"])
+                e.update(dispatch_allowed=not reason, reason=reason or "允许派发")
+            return {"entries": sorted(entries, key=lambda e: (-e["priority"], e["id"])), "workflow": workflow}
 
     def create_run(self, data):
         specs = data.get("stages")

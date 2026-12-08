@@ -6,7 +6,7 @@
 
 `GET /api/v6/runs/{id}/benefit?project=工程绝对路径` 返回当前任务已计量 Token、调用数、已验收阶段数、历史样本数值与会话标识、中位数、范围、用量节省百分比和整任务验收差值（百分点）。跨项目返回 409，未知值为 null。该读取不触发采集或模型推理。`GET workspace/cooperative-tasks` 列出当前项目最近 50 项协作任务；`GET workspace/cooperative-tasks/{id}/benefit` 以相同结构返回有归属依据的局部用量，partial 为 true。这两个接口均要求 project 参数。收益响应的 by_model 按执行端和型号汇总 calls 及 tokens。WorkBuddy MCP 的 task_id 可选；无任务 ID 的消息归入项目调用记录。输入和输出合计不含单列的缓存计量。连接器估算的 turn_count 是反重力任务消息登记数，pending_turns 是尚无原生计量记录的登记数。POST agy/prompt 可传当前项目 task_id；agy/agent 保留 MCP 传入的 task_id。调用列表按原生事件 ID 去重并显示已核对的任务归属。
 
-桌面「首次使用」绑定打开时的项目。程序发现和记忆发现分别报告；用户级与手动登记来源仅供桌面显式选择。导入复用候选、来源与去重记录。first_use.py 提供 inspect / connect / register 命令。网络设置由当前 Windows 用户持有，CLI 派发读取代理，本机网关检查启用状态。
+桌面「首次使用」绑定打开时的项目。程序发现和记忆发现分别报告；用户级与手动登记来源仅供桌面显式选择。导入复用候选、来源与去重记录。first_use.py 提供 inspect / connect / register 命令。网络设置由当前 Windows 用户持有。GET / POST network/settings 的响应含 settings、gateway_url 和 warning。配置损坏时返回系统代理、关闭桌面网关和恢复提示，保存前保留原文件。关闭设置会通知本安装的桌面网关退出并等待端口释放，独立实例通过其控制台管理。
 
 项目记忆页使用 memory/setup（POST project）、memory/agent-sources（GET project）、memory/import-agents（POST project, paths）。配置返回逐客户端状态（clients）与最近一次成功 MCP 读取的工具及时间（reads）；扫描返回 client/path；导入返回 added/updated/duplicate/review/errors。仅接受当前项目的已发现来源。Antigravity ACP 用项目路径派生的服务名绑定记忆，避免与本机已有的全局 personal-workbench 重名。
 

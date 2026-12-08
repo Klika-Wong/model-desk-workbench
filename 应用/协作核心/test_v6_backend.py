@@ -479,6 +479,30 @@ class V6BackendTests(unittest.TestCase):
         self.store.save_workflow(dict(enforce_model_call_limit=False))
         self.assertTrue(self.store.gate(host="codex", model="gpt-6-astra")["allow"])
 
+    def test_usage_window_handles_original_native_offsets_at_midnight(self):
+        ledger = self.store.ledger
+        start = datetime.fromisoformat("2026-12-08T00:00:00+08:00")
+        end = datetime.fromisoformat("2026-12-09T00:00:00+08:00")
+        stamps = (("before", "2026-12-08T05:59:59.999999+14:00"),
+                  ("first", "2026-12-07T06:00:00-10:00"),
+                  ("last", "2026-12-09T05:59:59.999999+14:00"),
+                  ("next", "2026-12-08T16:00:00Z"))
+        with ledger.exchange.connect() as db:
+            db.executemany("INSERT INTO call_records(id,metadata,recorded_at) VALUES(?, '{}', ?)", stamps)
+        self.assertEqual({r["id"] for r in ledger.calls_between(start, end)}, {"first", "last"})
+
+    def test_pool_reads_the_current_day_once(self):
+        ledger = self.store.ledger
+        with ledger.exchange.connect() as db:
+            db.execute("INSERT INTO call_records(id,metadata,recorded_at) VALUES(?,?,?)",
+                       ("old", "{}", "2000-01-01T00:00:00+00:00"))
+        with patch.object(ledger, "calls_between", wraps=ledger.calls_between) as window, \
+                patch.object(ledger, "export", side_effect=AssertionError("full ledger scan")):
+            pool = self.store.pool()
+        self.assertGreater(len(pool["entries"]), 1)
+        self.assertEqual(pool["workflow"]["today_calls_actual"], 0)
+        window.assert_called_once()
+
     def test_concurrent_dispatch_reservations_obey_actual_call_limit(self):
         self.store.save_workflow(dict(enforce_model_call_limit=True, max_model_calls=1))
         running, release = threading.Event(), threading.Event()

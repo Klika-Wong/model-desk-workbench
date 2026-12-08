@@ -1,10 +1,13 @@
 """Loopback Anthropic Messages gateway for an explicitly configured WorkBuddy provider."""
+import hashlib
 import hmac
 import json
 import os
 from pathlib import Path
 import secrets
+import socket
 import subprocess
+import threading
 import sys
 import tempfile
 import time
@@ -15,8 +18,12 @@ from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
+import win32api
+import win32con
 import win32crypt
-from magpie_offline import require_listener
+import win32event
+import winerror
+import pywintypes
 
 ROOT = Path(__file__).resolve().parents[2]
 PORT = 18779
@@ -55,6 +62,7 @@ def authorize():
 
 
 def upstream():
+    from magpie_offline import require_listener
     base = os.environ.get("WORKBENCH_WORKBUDDY_BASE_URL", "").strip().rstrip("/")
     if base and base != MAGPIE:
         raise ValueError("工作台仅允许固定的本机 Magpie 地址")
@@ -79,7 +87,7 @@ async def relay(request):
         return JSONResponse(await run_in_threadpool(desktop_models))
     try:
         base = await run_in_threadpool(upstream)
-    except (ValueError, OSError, subprocess.TimeoutExpired):
+    except (ValueError, OSError, pywintypes.com_error, subprocess.TimeoutExpired):
         unavailable = failure(503, "api_error", "仅本机策略未就绪，已停止转发")
         unavailable.headers["x-workbench-state"] = "offline_policy"
         return unavailable
@@ -202,11 +210,74 @@ def ask_project(project, payload, task_id=""):
         ledger.finish(call_id, outcome, round((time.monotonic() - started) * 1000), observations, route=route)
 
 
+def _event_prefix():
+    from first_use import settings_dir
+    identity = os.path.normcase(str(ROOT)) + "|" + os.path.normcase(str(settings_dir()))
+    return "Local\\ModelDeskGateway-" + hashlib.sha256(identity.encode()).hexdigest()
+
+
+def stop_desktop_gateway():
+    prefix = _event_prefix()
+    try:
+        stopped = win32event.OpenEvent(win32con.SYNCHRONIZE, False, prefix + "-stopped")
+    except pywintypes.error as exc:
+        if exc.winerror != winerror.ERROR_FILE_NOT_FOUND:
+            raise
+    else:
+        try:
+            stop = win32event.CreateEvent(None, True, False, prefix + "-stop")
+            try:
+                win32event.SetEvent(stop)
+                if win32event.WaitForSingleObject(stopped, 8000) == win32event.WAIT_TIMEOUT:
+                    return "桌面网关正在结束连接，端口释放后可独立启动。"
+            finally:
+                stop.Close()
+        finally:
+            stopped.Close()
+    with socket.socket() as probe:
+        probe.settimeout(.25)
+        if probe.connect_ex(("127.0.0.1", PORT)) == 0:
+            return "端口仍有独立网关或其他实例监听。请在该实例中管理。"
+    return ""
+
+
 def serve(*, standalone=False):
     import uvicorn
     app.state.standalone = standalone
     relay_key()
-    uvicorn.run(app, host="127.0.0.1", port=PORT, access_log=False, proxy_headers=False, log_config=None)
+    config = uvicorn.Config(app, host="127.0.0.1", port=PORT, access_log=False,
+                            proxy_headers=False, log_config=None)
+    server = uvicorn.Server(config)
+    if standalone:
+        server.run()
+        return
+
+    from first_use import network
+    prefix = _event_prefix()
+    stopped = win32event.CreateEvent(None, True, False, prefix + "-stopped")
+    if win32api.GetLastError() == winerror.ERROR_ALREADY_EXISTS:
+        stopped.Close()
+        return
+    try:
+        stop = win32event.CreateEvent(None, True, False, prefix + "-stop")
+        try:
+            if not network()["gateway"]:
+                return
+            def wait_for_stop():
+                win32event.WaitForSingleObject(stop, win32event.INFINITE)
+                server.should_exit = True
+            watcher = threading.Thread(target=wait_for_stop, daemon=True)
+            watcher.start()
+            try:
+                server.run()
+            finally:
+                win32event.SetEvent(stop)
+                watcher.join()
+        finally:
+            stop.Close()
+    finally:
+        win32event.SetEvent(stopped)
+        stopped.Close()
 
 
 if __name__ == "__main__":
