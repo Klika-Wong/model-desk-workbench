@@ -6,7 +6,7 @@
 
 ## 启动
 
-Windows 用户从 GitHub 选择 **Code → Download ZIP**，完整解压到自己有写入权限的目录，双击 **启动工作台.cmd**。首次启动会定位 Python 3.12 和 Node.js 22 或更高版本，创建项目运行环境、联网安装锁定依赖并构建界面。日后双击同一个文件即可。使用 Git 工作树功能时需要安装 Git。
+[下载 Windows 工作台 ZIP](https://github.com/Klika-Wong/model-desk-workbench/archive/refs/heads/main.zip)，完整解压到自己有写入权限的目录，双击 **启动工作台.cmd**。在 Windows 10/11 x64 上，启动器优先寻找本机的 64 位 Python 3.12；找不到时会下载固定版本的便携 Python，核对 SHA-256 后解压到工作台自己的 `.runtime` 目录。首次启动需联网。ZIP 自带桌面界面，正常使用无需安装 Node.js。只有自行开发或需要重建缺失的界面文件时才需要 Node.js 22 或更高版本。日后双击同一个文件即可。使用 Git 工作树功能时需要安装 Git。
 
 启动器支持 Python Launcher、PATH、uv 和 Windows 常用安装目录。若提示缺少运行时，请安装提示中对应的软件，再双击启动。工作台按当前目录保存本机设置，在「工作目录」添加自己的项目。WorkBuddy 支持已登记的自定义安装位置；账户登录和模型选择使用各用户自己的设置。
 
@@ -31,6 +31,12 @@ npm.cmd --prefix 应用/前端v6 run build
 独立运行网关时，双击根目录 **启动模型网关.cmd**。它在单独的控制台监听回环地址，无需打开桌面工作台或构建前端。按 Ctrl+C 结束这个实例。选择独立运行时，可以关闭设置中的随桌面启动选项。
 
 左栏「当前项目」包含工作区、任务、记忆和项目设置；「全局 → 模型用量与网关」保留自己的查询范围。切换左栏项目时停留在原页面。工作区的文档、资料、资源和记录分别查看，窄屏任务页可在执行区直接进入变更审查。局部过渡遵循系统减少动效偏好。
+
+## 设置与作者反馈
+
+打开右下角 **设置 → 关于与反馈**，可直接报告错误、建议修改或查看处理进展。反馈表单在系统浏览器打开，由你确认后提交。首次扫描本机 AI 时也可以使用反馈页。
+
+[报告 Bug](https://github.com/Klika-Wong/model-desk-workbench/issues/new?template=bug_report.yml) · [提出修改建议](https://github.com/Klika-Wong/model-desk-workbench/issues/new?template=feature_request.yml) · [已有反馈](https://github.com/Klika-Wong/model-desk-workbench/issues) · [作者 Klika-Wong](https://github.com/Klika-Wong)
 
 ## 用量地图
 

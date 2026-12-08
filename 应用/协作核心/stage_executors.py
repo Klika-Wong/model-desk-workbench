@@ -1396,6 +1396,8 @@ def run_codex_stage(
 ) -> dict:
     """Run one stage via Codex CLI with workspace writes and CallLedger recording."""
     _check_cancel(cancel_event)
+    from workbench_health import guard_codex
+    guard_codex()
     exe = shutil.which("codex")
     if not exe:
         raise FileNotFoundError("codex CLI not found on PATH")

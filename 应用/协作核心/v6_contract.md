@@ -320,3 +320,7 @@ POST gemini/open 接收 project，必须等于桌面当前选中的绝对路径�
 ## 本机今日用量
 
 GET usage/companies/today 按 UTC+8 返回可读取的本机调用。companies 按模型所属公司分组，可展开 models（含 host）；calls、input、output 和对应 known 记录数分别统计。errors 表示部分来源读取失败。托盘、今日详情共用这一读数。
+
+## 本机连接检测
+
+V6 桌面设置按当前 Windows 用户保存开关。开启时后台读取本机诊断，工作台 Codex 阶段在新进程启动前核对冷却期。桌面按需启动用户选择的 Antigravity 程序并核对窗口。检测启用时，底栏提供最近报错入口，合并 Codex 最近 24 小时的 429 和本次桌面会话检测到的异常，按时间倒序展示最多 20 条。

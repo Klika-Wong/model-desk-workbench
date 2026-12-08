@@ -151,6 +151,8 @@ class StreamingExecutor:
                 "input_tokens": data.get("prompt_eval_count"), "output_tokens": data.get("eval_count")})
         env = stage_executors._opencode_proxy_env()
         if host == "codex":
+            from workbench_health import guard_codex
+            guard_codex()
             executable = shutil.which("codex.cmd") or shutil.which("codex")
             if not executable:
                 raise FileNotFoundError("Codex CLI 未安装")

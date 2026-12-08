@@ -76,6 +76,8 @@ class WorkbenchV6Window(QMainWindow):
         self.workbuddy_button = QPushButton("WorkBuddy 型号", self)
         self.workbuddy_button.clicked.connect(lambda: self._workbuddy_gui("list"))
         self.statusBar().addPermanentWidget(self.workbuddy_button)
+        from connection_settings import ConnectionSettings
+        self.connection_settings = ConnectionSettings(self)
         service = self.server.app.state.service
         from usage_tray import UsageTray
         self.usage_tray = UsageTray(self, service)
@@ -101,13 +103,13 @@ class WorkbenchV6Window(QMainWindow):
         self._theme_timer.timeout.connect(self._sync_theme)
         self._theme_timer.start(1500)
         self.view.loadFinished.connect(lambda ok: self._sync_theme())
+        from first_use_settings import install_settings
+        install_settings(self)
         self.view.loadStarted.connect(self._usage_loading)
         self.view.loadFinished.connect(self._usage_loaded)
 
     def _usage_loading(self):
         self._usage_page_ready = False
-        from first_use_settings import install_settings
-        install_settings(self)
 
     def _usage_loaded(self, ok):
         self._usage_page_ready = ok
@@ -245,6 +247,7 @@ class WorkbenchV6Window(QMainWindow):
             self._title_theme)
 
     def _title_theme(self, theme):
+        self.workbench_theme = theme
         if self._closing or os.name != "nt":
             return
         dark = ctypes.c_int(0 if theme == "light" else 1)

@@ -50,10 +50,10 @@ export default function WorkspaceHub({openMemory, openUsage}: {openMemory: () =>
       <button onClick={() => void act(load)}><RefreshCw size={14}/>刷新目录信息</button></div>
     <nav className="hub-sections atlas-nav" aria-label="工作区内容">{['项目文档','挂载资料','项目资源','记录来源'].map(name =>
       <button key={name} aria-pressed={section === name} onClick={() => { setSection(name); saveLocal(sectionKey, name); }}>{name}</button>)}</nav>
-    <div hidden={section !== '项目资源'}>
+    {section === '项目资源' && <div>
     {data?.active_project.path && <ProjectResources key={data.active_project.path} project={data.active_project.path} openMemory={openMemory} openUsage={openUsage}/>}
     {data?.active_project.path && <CooperativeBenefits key={data.active_project.path} project={data.active_project.path}/>}
-    </div>
+    </div>}
     <details hidden={section !== '项目文档'} className="hub-document" onToggle={e => {
       const open = e.currentTarget.open;
       setGuideOpen(open);
@@ -67,7 +67,8 @@ export default function WorkspaceHub({openMemory, openUsage}: {openMemory: () =>
       <section hidden={section !== '项目文档'} className="hub-document"><div className="section-heading"><h2><FileText size={18}/>项目文档</h2>
         <button disabled={busy} onClick={() => void act(async () => { await request('/workspace/document', {}); await load(); }, '脚本已更新项目文档')}>更新记录</button></div>
         <p className="small muted">{info?.document.path}</p>
-        <ProjectDocument content={info?.document.content || '正在读取…'}/>
+        {info?.document?.content?.trim() ? <ProjectDocument content={info.document.content}/> :
+          <p className="muted">{info ? '还没有项目文档。点击「更新记录」生成当前项目的文档。' : '正在读取项目文档…'}</p>}
       </section>
       <section hidden={section !== '挂载资料'} className="hub-sources"><h2>挂载资料</h2><p className="muted">保留原文件与目录。挂载关系写入当前项目，不搬进工作台。</p>
         <form className="row" onSubmit={e => { e.preventDefault(); if (path.trim()) void mount(path.trim()); }}>

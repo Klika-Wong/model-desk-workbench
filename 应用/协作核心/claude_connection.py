@@ -50,8 +50,9 @@ def desktop_gateway():
     """Read only the WorkBuddy profile. Never forward Desktop credentials or invoke inference."""
     import pywintypes
     from win32com.shell import shell, shellcon
-    lib = Path(shell.SHGetFolderPath(0, shellcon.CSIDL_LOCAL_APPDATA, 0, 0)) / "Claude-3p/configLibrary"
     try:
+        local = os.environ.get("LOCALAPPDATA") or shell.SHGetFolderPath(0, shellcon.CSIDL_LOCAL_APPDATA, 0, 0)
+        lib = Path(local) / "Claude-3p/configLibrary"
         meta = json.loads((lib / "_meta.json").read_bytes())
         entry = next((e for e in meta["entries"] if e["name"] == "WorkBuddy"), None)
         if not entry:

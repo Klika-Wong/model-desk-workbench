@@ -19,7 +19,7 @@ const compactQuery = '(max-width: 1000px)';
 export default function MissionControl({ preferred }: { preferred?: PoolEntry }) {
   const { runs, events, data, refreshRuns, upsertRun, act } = useWorkbench();
   const [selected, setSelected] = useState(''), [stageId, setStageId] = useState(''), [filter, setFilter] = useState('全部'), [q, setQ] = useState('');
-  const [left, setLeft] = useState(readLocal('left-width', 290)), [right, setRight] = useState(readLocal('right-width', 380)), [fold, setFold] = useState(false);
+  const [left, setLeft] = useState(readLocal('left-width', 290)), [right, setRight] = useState(readLocal('right-width', 380)), [fold, setFold] = useState(true);
   const [template, setTemplate] = useState<{ text: string; id: number } | null>(null), [busy, setBusy] = useState(false);
   const mission = useRef<HTMLDivElement>(null);
   const queue = useRef<HTMLDivElement>(null);
@@ -153,7 +153,7 @@ export default function MissionControl({ preferred }: { preferred?: PoolEntry })
       </div>
       <div ref={queue} className="scroll task-list">{filtered.map(r => <button className={`task-item ${selected === r.run_id ? 'selected' : ''}`} key={r.run_id} onClick={() => { setSelected(r.run_id); setStageId(''); openExecution(); }}>
         <div className="row spread"><Badge state={r.state}/><span className="small muted">{time(r.updated_at)}</span></div>
-        <strong>{r.title}</strong>
+        <strong title={r.title}>{r.title}</strong>
         <div className="task-meta"><span className="tag">{r.kind === 'single' ? '单次' : `${r.stages.length} 阶段`}</span><span className="mono truncate"><GitBranch size={11}/>{r.worktree_branch || '项目工作区'}</span></div>
         <div className="stage-dots">{r.stages.map(s => <i key={s.stage_id} className={`dot-${s.state}`} title={`${s.title} · ${s.state}`}/>)}</div>
       </button>)}
@@ -166,7 +166,7 @@ export default function MissionControl({ preferred }: { preferred?: PoolEntry })
     <section data-pane="execution" data-panel="execution" tabIndex={-1} hidden={compact && pane !== 'execution'} className="execution-pane">
       <div className="pane-heading"><strong><WorkbenchIcon name="execution" size={14}/><span className="truncate" title={run?.title}>{run ? run.title : '执行时间线'}</span></strong><div className="row">
         {stage && <button className="icon-button" title="复制当前阶段输出" onClick={() => void act(() => navigator.clipboard.writeText(`${stage.output || ''}${stage.stderr ? '\n' + stage.stderr : ''}`), '输出已复制')}><Copy size={14}/></button>}
-        {!compact && fold && <button title="展开变更审查" className="icon-button" onClick={() => setFold(false)}><PanelRightOpen size={16}/></button>}
+        {!compact && fold && run && <button title="展开变更审查" onClick={() => setFold(false)}><PanelRightOpen size={15}/>变更审查</button>}
       </div></div>
       {run && stage && <>
         {data?.active_project.path && <TaskBenefit key={data.active_project.path + run.run_id} project={data.active_project.path} runId={run.run_id} updated={run.updated_at}/>}
@@ -197,15 +197,15 @@ export default function MissionControl({ preferred }: { preferred?: PoolEntry })
           <StageDetails key={JSON.stringify([run.run_id, stage.stage_id, stage.attempt])} run={run} stage={stage}/>
         </> : <div className="mission-welcome">
           <div className="welcome-symbol"><TerminalSquare size={30}/><span className="crosshair x1"/><span className="crosshair x2"/></div>
-          <span className="eyebrow">你的项目，你的指挥台</span><h1>把目标变成<br/><span>可验收的交付。</span></h1>
-          <p>选择执行模型，编排阶段。<br/>从第一行输出到最后一次审查，都在这里。</p>
+          <h1>新建任务</h1>
+          <p>填写任务说明，选择执行模型，或从下面的指令开始。</p>
           <div className="quick-start">{['检查项目结构，梳理关键模块与启动方式，输出简洁的架构说明。', '定位并修复一个明确的问题，运行相关验证，提交变更说明与证据。'].map((text, i) => <button key={text} onClick={() => setTemplate({ text, id: Date.now() })}>{i === 0 ? <Search size={15}/> : <GitBranch size={15}/>}<span>{i === 0 ? '了解项目结构' : '开始一次修复'}</span><span className="muted">↗</span></button>)}</div>
         </div>}
       </div>
       {!following && stage && <button className="follow-button" onClick={() => { pinned.current = true; setFollowing(true); scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: 'smooth' }); }}><ArrowDown size={12}/>回到最新输出</button>}
       {compact && run && <button className="quick-review" onClick={() => showPane('review')}>查看当前任务的变更审查</button>}
       <Composer preferred={preferred} template={template} onCreated={r => { if (!mounted.current) return; upsertRun(r); setSelected(r.run_id); setStageId(''); }}/></section>
-    {!compact && !fold && <ResizeHandle onDelta={d => setRight(w => Math.max(270, Math.min(520, w - d)))}/>}<aside data-pane="review" data-panel="review" tabIndex={-1} hidden={compact ? pane !== 'review' : fold} className="review-pane" style={{ width: right }}><ReviewPanel run={run} stage={stage} fold={compact ? openExecution : () => setFold(true)} stageAction={stageAction} busy={busy || !!executing}/></aside>
+    {!compact && run && !fold && <ResizeHandle onDelta={d => setRight(w => Math.max(270, Math.min(520, w - d)))}/>}<aside data-pane="review" data-panel="review" tabIndex={-1} hidden={compact ? pane !== 'review' : fold || !run} className="review-pane" style={{ width: right }}><ReviewPanel run={run} stage={stage} fold={compact ? openExecution : () => setFold(true)} stageAction={stageAction} busy={busy || !!executing}/></aside>
   </div>;
 }
 

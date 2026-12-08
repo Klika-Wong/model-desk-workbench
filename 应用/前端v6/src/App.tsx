@@ -20,7 +20,7 @@ export default function App() {
   const { data, error, loading, refresh, epoch, switching, selectProject, act } = useWorkbench();
   const [workspace, setWorkspace] = useState(0), [theme, setTheme] = useState(() => readLocal('workspace-theme', 'dark'));
   const [command, setCommand] = useState(false), [handoff, setHandoff] = useState(false), [full, setFull] = useState(false);
-  const [collapsed, setCollapsed] = useState(() => typeof window !== 'undefined' && window.innerHeight < 800), [terminalHeight, setTerminalHeight] = useState(220), [preferred, setPreferred] = useState<PoolEntry>();
+  const [collapsed, setCollapsed] = useState(() => typeof window !== 'undefined' && window.innerHeight <= 800), [terminalHeight, setTerminalHeight] = useState(220), [preferred, setPreferred] = useState<PoolEntry>();
   const [taskChat, setTaskChat] = useState(false);
   const [usageTab, setUsageTab] = useState(0);
   const [networkPage, setNetworkPage] = useState(false);

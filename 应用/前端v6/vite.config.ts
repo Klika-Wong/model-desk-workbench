@@ -12,6 +12,7 @@ export default defineConfig(({ mode }) => ({
     outDir: "dist",
     emptyOutDir: true,
     sourcemap: false,
+    manifest: true,
   },
   server: {
     host: "127.0.0.1",

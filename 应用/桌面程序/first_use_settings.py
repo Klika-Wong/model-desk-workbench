@@ -1,7 +1,8 @@
 """Owner-facing first-use dialog, bound to the project active when opened."""
 import threading
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QFont
 from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox,
     QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QPlainTextEdit, QPushButton, QTabWidget, QVBoxLayout, QWidget)
@@ -19,13 +20,8 @@ def row(layout, *widgets):
 
 
 def install_settings(window):
-    connection = getattr(window, "connection_settings", None)
-    if connection is None:
-        button = QPushButton("设置", window)
-        window.statusBar().addPermanentWidget(button)
-    else:
-        button = QPushButton("首次使用 · 记忆与网络", connection.dialog)
-        connection.dialog.layout().insertWidget(0, button)
+    button = QPushButton("设置", window)
+    window.statusBar().addPermanentWidget(button)
 
     def open_settings():
         service = window.server.app.state.service
@@ -41,16 +37,29 @@ class FirstUseDialog(QDialog):
         super().__init__(window)
         self.store = store
         self.project = store.project
-        self.setWindowTitle("设置 · 首次使用")
+        self.setWindowTitle("工作台设置")
+        font = QFont(self.font())
+        font.setFamilies(["Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", font.family()])
+        self.setFont(font)
+        if getattr(window, "workbench_theme", "dark") != "light":
+            self.setStyleSheet("""
+                QDialog, QTabWidget::pane, QTabWidget QWidget { background: #1a2027; color: #e5eaf0; }
+                QTabBar::tab, QPushButton { background: #262e38; color: #e5eaf0; padding: 6px 12px; }
+                QTabBar::tab:selected { border-bottom: 2px solid #78c9bc; }
+                QPushButton:focus { border: 1px solid #78c9bc; }
+                QPushButton:disabled { color: #89949e; }
+                QLineEdit, QListWidget, QPlainTextEdit { background: #14191f; padding: 5px; }
+            """)
         self.resize(780, 580)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         layout = QVBoxLayout(self)
         path = QLineEdit(str(self.project))
         path.setReadOnly(True)
-        layout.addWidget(path)
         self.tabs = QTabWidget()
         layout.addWidget(self.tabs)
         guide = self.tab("首次使用")
+        guide.addWidget(QLabel("当前项目"))
+        guide.addWidget(path)
         guide.addWidget(QLabel("1. 核对下列程序和当前项目。"))
         self.programs = QListWidget()
         guide.addWidget(self.programs)
@@ -70,6 +79,10 @@ class FirstUseDialog(QDialog):
         self.reads.setWordWrap(True)
         guide.addWidget(self.reads)
         memory = self.tab("记忆来源")
+        memory_path = QLineEdit(str(self.project))
+        memory_path.setReadOnly(True)
+        memory.addWidget(QLabel("导入到当前项目"))
+        memory.addWidget(memory_path)
         memory.addWidget(QLabel("选择要复制到当前项目的规则或记忆。导入后在「项目记忆 → 待确认」复核。"))
         self.sources = QListWidget()
         memory.addWidget(self.sources)
@@ -84,12 +97,53 @@ class FirstUseDialog(QDialog):
                 window.connection_settings.dialog.close()
         network_link.clicked.connect(open_network)
         guide.addWidget(network_link)
+        if getattr(window, "connection_settings", None):
+            diagnostics = QPushButton("本机连接检测与最近报错")
+            def open_diagnostics():
+                self.accept()
+                window.connection_settings.show()
+            diagnostics.clicked.connect(open_diagnostics)
+            guide.addWidget(diagnostics)
+        feedback = self.tab("关于与反馈")
+        feedback.setSpacing(12)
+        title = QLabel("Model Desk Workbench")
+        title_font = QFont(font)
+        title_font.setPointSize(16)
+        title_font.setBold(True)
+        title.setFont(title_font)
+        feedback.addWidget(title)
+        feedback.addWidget(QLabel("作者  ·  Klika-Wong"))
+        feedback.addWidget(QLabel("反馈在 GitHub 公开。打开表单后可检查内容，再自行提交。"))
+        repository = "https://github.com/Klika-Wong/model-desk-workbench"
+        self.feedback_result = QLabel()
+        self.feedback_result.setWordWrap(True)
+        self.feedback_result.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        for label, url in (
+            ("报告 Bug", repository + "/issues/new?template=bug_report.yml"),
+            ("提出修改建议", repository + "/issues/new?template=feature_request.yml"),
+            ("查看已有反馈", repository + "/issues"),
+            ("作者 GitHub 主页", "https://github.com/Klika-Wong"),
+        ):
+            link = QPushButton(label)
+            link.setToolTip(url)
+            link.clicked.connect(lambda checked=False, address=url: self.open_feedback(address))
+            feedback.addWidget(link)
+        feedback.addWidget(self.feedback_result)
+        feedback.addStretch()
         self.status = QLabel()
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
+        self.tabs.currentChanged.connect(lambda index: self.status.setVisible(index in (0, 1)))
         self.finished_job.connect(self.complete, Qt.ConnectionType.QueuedConnection)
         self.scan()
+
+    def open_feedback(self, address):
+        if QDesktopServices.openUrl(QUrl(address)):
+            self.feedback_result.setText("已请求在默认浏览器中打开。")
+        else:
+            QApplication.clipboard().setText(address)
+            self.feedback_result.setText("链接已复制，可粘贴到浏览器中打开。\n" + address)
 
     def tab(self, label):
         page = QWidget()
@@ -97,7 +151,8 @@ class FirstUseDialog(QDialog):
         return QVBoxLayout(page)
 
     def run(self, description, fn, done):
-        self.tabs.setEnabled(False)
+        for index in (0, 1):
+            self.tabs.widget(index).setEnabled(False)
         self.status.setText(description)
         def worker():
             try:
@@ -111,7 +166,8 @@ class FirstUseDialog(QDialog):
         threading.Thread(target=worker, daemon=True).start()
 
     def complete(self, result, done):
-        self.tabs.setEnabled(True)
+        for index in (0, 1):
+            self.tabs.widget(index).setEnabled(True)
         if isinstance(result, Exception):
             self.status.setText("操作失败：" + str(result))
         else:

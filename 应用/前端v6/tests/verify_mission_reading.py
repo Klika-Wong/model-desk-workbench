@@ -112,9 +112,10 @@ def lum(rgb):
 
 def check():
     for _ in range(50):
-        if js("!!document.querySelector(\"nav[aria-label='项目资源'] button\")"):
+        if js("document.body.innerText.includes('还没有项目文档')"):
             break
         wait(100)
+    assert js("document.body.innerText.includes('还没有项目文档')")
     click("details.hub-document > summary")
     for _ in range(25):
         if js("[...document.querySelectorAll('details.hub-document pre')].some(pre=>pre.textContent.includes('benefits/'))"): break
@@ -152,6 +153,13 @@ def check():
     for _ in range(30):
         if js("document.querySelector('.execution-output pre')?.textContent.includes('line 075')"): break
         wait(80)
+    assert js("document.querySelector('.review-pane').hidden")
+    click("button[title=展开变更审查]")
+    assert js("!document.querySelector('.review-pane').hidden")
+    click(".composer-fold")
+    assert js("document.querySelector('.composer-body').hidden")
+    click(".composer-fold")
+    assert js("!document.querySelector('.composer-body').hidden")
     assert js("document.body.innerText.includes('任务收益估算') && document.body.innerText.includes('16 Token')")
     js("[...document.querySelectorAll('summary')].find(n=>n.textContent.includes('任务收益估算')).click()")
     js("[...document.querySelectorAll('summary')].find(n=>n.textContent.includes('按执行端和型号')).click()")

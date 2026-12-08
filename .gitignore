@@ -15,6 +15,7 @@ __pycache__/
 *.sqlite*
 node_modules/
 dist/
+!/应用/前端v6/dist/
 dist-*/
 *.tsbuildinfo
 
