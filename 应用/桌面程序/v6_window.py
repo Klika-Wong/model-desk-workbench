@@ -9,9 +9,9 @@ from pathlib import Path
 import sys
 import threading
 
-from PySide6.QtCore import QEvent, QObject, QProcess, QTimer, QUrl, Signal, Slot, Qt
+from PySide6.QtCore import QEvent, QObject, QTimer, QUrl, Signal, Slot, Qt
 from PySide6.QtGui import QColor, QDesktopServices, QIcon
-from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QPushButton, QMainWindow, QMenu, QMessageBox
+from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow, QMenu, QMessageBox
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 
@@ -73,9 +73,6 @@ class WorkbenchV6Window(QMainWindow):
         self.server.start()
         publish_chat_bridge(self.server.port, self.server.app.state.chat_key)
         self.dialog_bridge.connection_checked.connect(self.statusBar().showMessage)
-        self.workbuddy_button = QPushButton("WorkBuddy 型号", self)
-        self.workbuddy_button.clicked.connect(lambda: self._workbuddy_gui("list"))
-        self.statusBar().addPermanentWidget(self.workbuddy_button)
         from connection_settings import ConnectionSettings
         self.connection_settings = ConnectionSettings(self)
         service = self.server.app.state.service
@@ -123,50 +120,6 @@ class WorkbenchV6Window(QMainWindow):
         path = json.dumps(str(self.server.app.state.service.active_project))
         self.page.runJavaScript(f"document.documentElement.dataset.trayUsage={path};"
                                 "window.dispatchEvent(new Event('workbench:usage'))")
-
-    def _workbuddy_gui(self, action, choice=None):
-        process = QProcess(self)
-        self.workbuddy_button.setEnabled(False)
-        def failed():
-            self.workbuddy_button.setEnabled(True)
-            self.statusBar().showMessage("无法启动 WorkBuddy 控件读取程序")
-            process.deleteLater()
-
-        def finished(*_):
-            self.workbuddy_button.setEnabled(True)
-            try:
-                result = json.loads(bytes(process.readAllStandardOutput()))
-            except (ValueError, UnicodeError):
-                self.statusBar().showMessage("WorkBuddy 控件读取失败")
-                process.deleteLater()
-                return
-            process.deleteLater()
-            if "error" in result:
-                self.statusBar().showMessage(result["error"])
-                if action == "list" and result["error"] == "WorkBuddy 主窗口未打开":
-                    if QMessageBox.question(self, "WorkBuddy", "打开 WorkBuddy 桌面窗口？") == QMessageBox.StandardButton.Yes:
-                        self._workbuddy_gui("open")
-                return
-            if action == "list" and result["options"]:
-                options = result["options"]
-                selected, ok = QInputDialog.getItem(
-                    self, "WorkBuddy 型号", "当前型号：" + result["current"],
-                    options, options.index(result["selected"]) if result["selected"] in options else -1, False)
-                if ok and selected:
-                    self._workbuddy_gui("select", selected)
-            elif action == "select":
-                self.statusBar().showMessage("WorkBuddy 当前型号：" + result["current"])
-            elif action == "open":
-                self.statusBar().showMessage("已打开 WorkBuddy，请在新任务界面读取型号")
-            else:
-                self.statusBar().showMessage("WorkBuddy 未列出可选型号")
-
-        process.errorOccurred.connect(lambda error: failed() if error == QProcess.ProcessError.FailedToStart else None)
-        process.finished.connect(finished)
-        args = [str(CORE / "workbuddy_gui.py"), action]
-        if choice:
-            args.extend(["--choice", choice])
-        process.start(str(Path(sys.executable).with_name("python.exe")), args)
 
     def _connect_projects(self, paths):
         threading.Thread(target=self._check_connections, args=(paths,), daemon=True).start()

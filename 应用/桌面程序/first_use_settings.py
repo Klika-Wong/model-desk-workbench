@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox,
 import first_use
 from project_connector import Exchange
 from shared_memory import import_selected
+from workbuddy_model_row import WorkBuddyModelRow
 
 
 def row(layout, *widgets):
@@ -63,6 +64,11 @@ class FirstUseDialog(QDialog):
         guide.addWidget(QLabel("1. 核对下列程序和当前项目。"))
         self.programs = QListWidget()
         guide.addWidget(self.programs)
+        self.workbuddy_item = QListWidgetItem(self.programs)
+        self.workbuddy_item.setData(Qt.ItemDataRole.AccessibleTextRole, "WorkBuddy 型号")
+        self.workbuddy_row = WorkBuddyModelRow(self.workbuddy_item, self.programs)
+        self.programs.setItemWidget(self.workbuddy_item, self.workbuddy_row)
+        self.finished.connect(self.workbuddy_row.stop)
         guide.addWidget(QLabel("2. 复制配置指令，交给你平时使用的本机 AI 执行。"))
         self.prompt = QPlainTextEdit()
         self.prompt.setReadOnly(True)
@@ -181,11 +187,16 @@ class FirstUseDialog(QDialog):
         self.run("正在查找程序与记忆文件…", read, self.display)
 
     def display(self, report):
-        self.programs.clear()
+        while self.programs.count() > 1:
+            self.programs.takeItem(1)
         self.sources.clear()
         programs = report["programs"]
         for name, path in programs.items():
-            self.programs.addItem(f"{name}  ·  {path or '未发现程序'}")
+            if name == "WorkBuddy":
+                self.workbuddy_row.name.setText("WorkBuddy" if path else "WorkBuddy · 未发现程序")
+                self.workbuddy_row.setToolTip(path or "未发现程序")
+            else:
+                self.programs.addItem(f"{name}  ·  {path or '未发现程序'}")
         for item in report["custom"].values():
             self.programs.addItem(f"{item['name']}  ·  手动登记  ·  {item['executable'] or item['folder']}")
         names = [name for name, path in programs.items() if path] + [r["name"] for r in report["custom"].values()]

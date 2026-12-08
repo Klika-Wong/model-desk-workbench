@@ -14,7 +14,7 @@
 
 Windows 桌面启动及选择项目时，向 Claude Code 登记项目级本地 stdio 服务。MCP 的 workbench_connection 返回 project、next_tool、when_no_task、workbuddy_gateway；目录可达与推理验收分别记录。
 
-桌面底栏的 WorkBuddy 型号操作读取本机窗口控件，选中的菜单原文须与实时条目一致，回读当前型号后确认。
+桌面「设置 → 首次使用」中 WorkBuddy 行的「切换型号」操作读取本机窗口控件，选中的菜单原文须与实时条目一致，回读当前型号后确认。
 
 Claude Code 的网页设计预览使用 Vite 的 design 模式，在 127.0.0.1:5176 渲染相同的 React 源码。此模式从内置示例读取工作区与概览，未提供的接口及写操作返回 403。正式桌面服务继续使用会话认证。
 
@@ -314,7 +314,7 @@ GET agy/state?project=当前项目绝对路径。POST agy/connect、agy/model、
 
 ## 项目接入与跨端对话
 
-POST projects/select 对选中目录配置项目级 MCP，返回 clients（按宿主的 configured、not_installed 或需处理的具体状态）。同名冲突保留原配置。项目 MCP 的 workbench_connection 返回协作说明。workbench_handbook 可列目录或读取章节，workbench_task_handoff 按项目与任务读写带版本的交接摘要。workbench_antigravity 的 task_id 映射为会话主题，发送时附上最新交接。POST agy/connect 支持 topic、fresh、resume_id。会话状态返回 topic、session。POST agy/agent 供本机 MCP 桥使用，按选中项目校验，开放 state、connect、model、prompt。桥凭据独立于桌面 API，仅通过当前 Windows 用户 DPAPI 加密保存。工具授权沿用桌面流程。
+POST projects/select 对选中目录配置项目级 MCP，返回 clients（按宿主的 configured、not_installed 或需处理的具体状态）。同名冲突保留原配置。项目 MCP 的 workbench_connection 返回协作说明。workbench_handbook 可列目录或读取章节，workbench_task_handoff 按项目与任务读写带版本的交接摘要。workbench_antigravity 的 task_id 映射为会话主题，发送时附上最新交接。POST agy/connect 支持 topic、fresh、resume_id。会话状态返回 topic、session。POST agy/agent 供本机 MCP 桥使用，按桥接请求的已登记项目定位独立会话，无须在前台选中，开放 state、connect、model、prompt。MCP 的 ask 组合连接、选型和一次 prompt，state 查询实际回复。项目接入遇到文件并发更新或短时占用时，每个客户端独立重试一次。桥凭据独立于桌面 API，仅通过当前 Windows 用户 DPAPI 加密保存。工具授权沿用桌面流程。
 
 ## Gemini终端
 
