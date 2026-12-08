@@ -1,0 +1,29 @@
+name: Frontend build
+on:
+  push:
+    branches: [main]
+    paths:
+      - '应用/前端v6/**'
+      - '.github/workflows/frontend-build.yml'
+  pull_request:
+    paths:
+      - '应用/前端v6/**'
+      - '.github/workflows/frontend-build.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: 应用/前端v6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build

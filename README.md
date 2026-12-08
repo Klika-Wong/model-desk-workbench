@@ -1,16 +1,65 @@
-# Model Desk Workbench
+<p align="center"><img src="docs/readme/logo.png" width="76" height="76" alt="个人中台图标"></p>
 
-在 Windows 桌面管理多个工作目录、查看模型用量、派发任务和核对产物。当前界面使用 PySide6、React 和本机服务。项目记录保存在各工作目录的 SQLite 数据库中。
+# Model Desk Workbench · 个人中台 [![Tweet this](https://img.shields.io/badge/Tweet_this-111111?logo=x&logoColor=white)](https://twitter.com/intent/tweet?text=%E5%90%8C%E6%97%B6%E7%94%A8%20Codex%20%E5%92%8C%20OpenCode%20%E5%86%99%E4%BB%A3%E7%A0%81%E6%97%B6%EF%BC%8C%E6%88%91%E6%83%B3%E5%9C%A8%E4%B8%80%E4%B8%AA%E5%9C%B0%E6%96%B9%E7%9C%8B%E5%88%B0%E5%AE%83%E4%BB%AC%E6%94%B9%E4%BA%86%E4%BB%80%E4%B9%88%E3%80%82Model%20Desk%20Workbench%20%E6%8A%8A%E4%BB%BB%E5%8A%A1%E3%80%81Diff%E3%80%81%E9%A1%B9%E7%9B%AE%E8%AE%B0%E5%BF%86%E5%92%8C%20Token%20%E7%94%A8%E9%87%8F%E6%94%BE%E5%9C%A8%E5%90%8C%E4%B8%80%E4%B8%AA%20Windows%20%E5%B7%A5%E4%BD%9C%E5%8F%B0%E9%87%8C%E3%80%82&url=https%3A%2F%2Fgithub.com%2FKlika-Wong%2Fmodel-desk-workbench)
 
-功能入口、代码位置、项目数据目录和性能基准见[工作台功能与目录](应用/文档/工作台功能与目录.md)。
+**在 Windows 上同时用 Codex、OpenCode 等 AI 编程时，把任务派给指定模型，在同一个项目里看它改了哪些文件，再决定验收还是退回。**
 
-## 启动
+[![前端构建](https://github.com/Klika-Wong/model-desk-workbench/actions/workflows/frontend-build.yml/badge.svg?branch=main)](https://github.com/Klika-Wong/model-desk-workbench/actions/workflows/frontend-build.yml)
+[![界面版本](https://img.shields.io/github/package-json/v/Klika-Wong/model-desk-workbench?filename=%E5%BA%94%E7%94%A8%2F%E5%89%8D%E7%AB%AFv6%2Fpackage.json&label=UI)](应用/前端v6/package.json)
+[![Windows 10/11 x64 ZIP](https://img.shields.io/badge/Windows_10%2F11_x64-下载_ZIP-176B55)](https://github.com/Klika-Wong/model-desk-workbench/archive/refs/heads/main.zip)
+[![MIT License](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
 
-[下载 Windows 工作台 ZIP](https://github.com/Klika-Wong/model-desk-workbench/archive/refs/heads/main.zip)，完整解压到自己有写入权限的目录，双击 **启动工作台.cmd**。在 Windows 10/11 x64 上，启动器优先寻找本机的 64 位 Python 3.12；找不到时会下载固定版本的便携 Python，核对 SHA-256 后解压到工作台自己的 `.runtime` 目录。首次启动需联网。ZIP 自带桌面界面，正常使用无需安装 Node.js。只有自行开发或需要重建缺失的界面文件时才需要 Node.js 22 或更高版本。日后双击同一个文件即可。使用 Git 工作树功能时需要安装 Git。
+[下载 Windows ZIP](https://github.com/Klika-Wong/model-desk-workbench/archive/refs/heads/main.zip) · [快速开始](#快速开始) · [AI 接入手册](应用/协作核心/模型手册.md)
 
-启动器支持 Python Launcher、PATH、uv 和 Windows 常用安装目录。若提示缺少运行时，请安装提示中对应的软件，再双击启动。工作台按当前目录保存本机设置，在「工作目录」添加自己的项目。WorkBuddy 支持已登记的自定义安装位置；账户登录和模型选择使用各用户自己的设置。
+![工作台演示：先读项目目标，再打开模型提交的任务，最后在变更审查中逐行核对 README](docs/readme/walkthrough.gif)
 
-也可在仓库根目录手动准备环境：
+*约 10 秒，正式前端界面，使用示例任务和用量数据。*
+
+## 快速开始
+
+**Windows 10 或 11（64 位）**。下载上面的 ZIP，完整解压到可写目录，双击 **启动工作台.cmd**。首次启动需联网，启动器会准备 Python 3.12 和依赖。ZIP 已包含桌面界面。
+
+习惯用 Git 的读者可以在 PowerShell 运行这三行。
+
+```powershell
+git clone https://github.com/Klika-Wong/model-desk-workbench.git
+cd model-desk-workbench
+.\启动工作台.cmd
+```
+
+1. 在左栏 **工作目录** 旁点文件夹加号，选择一个自己的项目。
+2. 打开右下角 **设置 → 首次使用**，点击 **复制给我的 AI**，把接入指令交给已登录的本机客户端。重载客户端后，回到设置点击 **重新发现并检查接入回执**。
+3. 进入 **任务执行**，选择已配置的宿主和型号。第一条任务可以写「为这个项目补充一条启动说明，只改 README」。提交后点开任务，在 **变更审查** 查看 Diff，选择 **验收通过** 或填写原因并 **退回重做**。
+
+## 什么时候用它
+
+| 如果你经常…… | 打开这里 |
+| --- | --- |
+| 在几个 AI 客户端之间切换，想知道这轮用了哪个模型、交回了什么 | **任务执行**保留每个阶段的上下文、输出和文件差异，也可以派给另一个执行端独立复审。 |
+| 换一个 AI 接手，就要重讲项目约定 | **项目记忆**让支持 MCP 的客户端读取已确认的项目决定。每个客户端也有自己的私有笔记区。 |
+| 想知道某天哪个模型消耗最多，再回看具体调用 | **全局 → 模型用量与网关 → 全局用量地图**可从日期下钻到小时和逐次记录，查看输入、输出、推理、缓存和耗时。 |
+
+## 使用与开发文档
+
+- [工作台功能与目录](应用/文档/工作台功能与目录.md)涵盖界面入口、项目 SQLite 数据位置和性能基准。
+- [AI Agent 操作手册](应用/协作核心/模型手册.md)说明各客户端如何接入 MCP、共享记忆和交接任务。
+- [V6 接口契约](应用/协作核心/v6_contract.md)供开发本地服务和桌面界面时查阅。
+
+<details>
+<summary>本机模型、记忆导入和网关设置</summary>
+
+各执行端沿用本机的安装、登录和额度设置。可在「记忆来源」选择已有 Markdown 或 MDC，导入后到「项目记忆 → 待确认」复核。用「登记其他 AI」可添加程序或记忆目录。跨项目复用时，先分享有效条目，再从目标项目导入。
+
+「全局 → 模型用量与网关 → 网关与网络代理」可为新派发的 CLI 任务选择系统代理、直连或本机 HTTP 代理。跟随系统时会合并环境变量和 Windows 手动代理的主机例外。需要直连的通配主机可在 `NO_PROXY` 逐项列出。
+
+如需单独运行兼容 Anthropic Messages 的本机网关，先关闭桌面中已启用的网关并等端口释放，再双击 **启动模型网关.cmd**。它通过本机已配置的 WorkBuddy / Magpie 上游提供服务，按 Ctrl+C 关闭。接入后可分别核对端口连通、模型目录和实际推理结果。
+
+</details>
+
+<details>
+<summary>从源码构建与验证</summary>
+
+启动器优先使用本机 64 位 Python 3.12，也可下载便携运行时并校验 SHA-256。使用 Git 工作树功能需安装 Git。手动重建前端时需 Node.js 22 或更高版本。在仓库根目录运行以下命令。
 
 ```powershell
 py -3.12 -m venv .runtime/venv
@@ -20,47 +69,19 @@ npm.cmd --prefix 应用/前端v6 run build
 .\启动工作台.cmd
 ```
 
-## 首次接入自己的 AI
-
-先在左栏选择自己的项目，再点击桌面右下角「设置」，进入「首次使用」。核对项目路径，点击「复制给我的 AI」，把指令交给已经登录的本机客户端。它可以检查本机工具、为当前项目配置 MCP。重载客户端并读取项目摘要后，回到设置点击「重新发现并检查接入回执」。
-
-「记忆来源」列出文件所属工具、范围和位置。勾选后导入，在「项目记忆 → 待确认」复核。未预设的客户端可用「登记其他 AI」选择程序、记忆目录或两者。同名可更新，目录第一层支持 Markdown 与 MDC。登记仅表示位置已保存，客户端接入需另行验证。
-
-「全局 → 模型用量与网关 → 网关与网络代理」默认给新派发的 Codex、OpenCode、Gemini CLI 任务传入系统手动代理或环境变量，也可选择直连或指定本机 HTTP 代理端口。本机模型网关供兼容 Anthropic Messages 的客户端按需启用，使用现有 WorkBuddy / Magpie 上游。本机端口可连接、模型目录可用和实际推理是三个不同结果。
-
-独立运行网关时，双击根目录 **启动模型网关.cmd**。它在单独的控制台监听回环地址，无需打开桌面工作台或构建前端。按 Ctrl+C 结束这个实例。从桌面网关切换时，先在「网关与网络代理」取消勾选并保存，等端口释放后再双击启动。独立网关由自己的控制台管理。如果提示端口仍被占用，请在原实例中关闭它。
-
-跟随系统代理时，CLI 的 `NO_PROXY` 会合并环境变量与 Windows 手动代理的主机、域名后缀等例外。`<local>` 和任意位置的通配符缺少通用的 `NO_PROXY` 表达方式；需要直连的这类主机可以通过环境变量逐个列出。网络配置损坏时工作台仍可打开，设置页会显示恢复提示。核对并保存后，原文件会备份在当前用户的工作台设置目录。
-
-左栏「当前项目」包含工作区、任务、记忆和项目设置；「全局 → 模型用量与网关」保留自己的查询范围。切换左栏项目时停留在原页面。工作区的文档、资料、资源和记录分别查看，窄屏任务页可在执行区直接进入变更审查。局部过渡遵循系统减少动效偏好。
-
-## 设置与作者反馈
-
-打开右下角 **设置 → 关于与反馈**，可直接报告错误、建议修改或查看处理进展。反馈表单在系统浏览器打开，由你确认后提交。首次扫描本机 AI 时也可以使用反馈页。
-
-[报告 Bug](https://github.com/Klika-Wong/model-desk-workbench/issues/new?template=bug_report.yml) · [提出修改建议](https://github.com/Klika-Wong/model-desk-workbench/issues/new?template=feature_request.yml) · [已有反馈](https://github.com/Klika-Wong/model-desk-workbench/issues) · [作者 Klika-Wong](https://github.com/Klika-Wong)
-
-## 用量地图
-
-在「全局 → 模型用量与网关 → 全局用量地图」查看 GitHub 风格的年度活动方格。每天的方格从上到下排列模型色带。模型首次出现时分配颜色并存入中台 SQLite，切换年份、项目或昼夜主题时保持映射。相同型号跨宿主合计，同一指标的日用量越高，对应色带越亮。选择日期查看 24 小时折线，模型图例可以筛选系列，「曲线线型」可调整实线或虚线，双击曲线区域查看该小时的明细。项目下拉框或当天项目行可进入逐次记录，再切换当天或整月。查看明细时任务与终端仍绑定原项目。
-
-六个指标分别统计调用次数、输入、输出、推理、缓存读取 Token 和耗时。工作台调用与已采集的宿主日志各自汇总。实测零、部分实测与未知保留各自含义。原生日志可在项目明细中同步。
-
-## 项目记忆与 Agent 接入
-
-「项目记忆」左侧图层定位条目，中间画布支持嵌套分组、缩放、连线与抓手平移，右侧检查器查看来源和状态。已有画布可点「按来源整理」重新排布，再用撤销返回。跨项目复用时，先选择有效条目分享到公共池或指定子项目，再在目标项目选择导入。
-
-支持本机 MCP 的客户端可共用项目记忆，并使用各自的私有分区。桌面所有者可在「项目记忆 → AI 私有笔记」写笔记或将单条笔记提交项目复核。接入参数、共享范围、上下文读取顺序和验收流程见 [AI Agent 操作手册](应用/协作核心/模型手册.md)。
-
-## 任务和资料
-
-工作区首页可挂载来源、查看历史迁移收据、更新项目文档。进入「任务执行」可查看每轮派发的上下文和目录规则、比对产物、退回重做并验收。反馈草稿在当前窗口内按项目保留。
-
-## 验证
+运行后端与前端测试。
 
 ```powershell
 .runtime/venv/Scripts/python.exe -X utf8 -m unittest discover -s 应用/协作核心 -p test_v6_backend.py
 npm.cmd --prefix 应用/前端v6 test
 ```
 
-接口说明见 [V6 契约](应用/协作核心/v6_contract.md)。历史版本保留在 Git 提交记录中。模型执行端需按各宿主自己的安装、登录和额度情况配置。
+</details>
+
+## 反馈与 Star History
+
+欢迎在反馈里写下你使用的客户端、希望完成的任务，以及具体卡在哪一步。也可以从桌面右下角 **设置 → 关于与反馈** 打开表单。
+
+[报告 Bug](https://github.com/Klika-Wong/model-desk-workbench/issues/new?template=bug_report.yml) · [提出建议](https://github.com/Klika-Wong/model-desk-workbench/issues/new?template=feature_request.yml) · [查看已有反馈](https://github.com/Klika-Wong/model-desk-workbench/issues)
+
+[![Model Desk Workbench 的 GitHub Star History](https://api.star-history.com/svg?repos=Klika-Wong/model-desk-workbench&type=Date)](https://www.star-history.com/#Klika-Wong/model-desk-workbench&Date)
