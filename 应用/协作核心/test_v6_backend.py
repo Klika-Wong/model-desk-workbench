@@ -570,6 +570,52 @@ class V6BackendTests(unittest.TestCase):
         self.manager()
         self.assertEqual(self.store.get_run(other["run_id"])["state"], "pending_recovery")
 
+    def test_plain_folder_requires_explicit_direct_execution(self):
+        manager = self.manager()
+        with self.assertRaisesRegex(ValueError, "关闭隔离"):
+            manager.create(dict(stages=[stage()], isolate_worktree=True))
+        self.assertEqual(self.store.list_runs(), [])
+        run = manager.create(dict(stages=[stage()], isolate_worktree=False))
+        self.assertEqual(manager.wait(run["run_id"])["state"], "submitted")
+
+    def test_stale_review_and_retry_cleanup_after_merge(self):
+        self.init_git()
+        self.store.upsert_model(dict(host="opencode", model="review/model", enabled=True))
+        def execute(selection, cwd, prompt, emit, cancel_event, **kwargs):
+            if not kwargs.get("read_only"):
+                (cwd / "sample.txt").write_bytes(b"first")
+            return fake_runner(selection, cwd, prompt, emit, cancel_event, **kwargs)
+        manager = self.manager(execute)
+        run = manager.create(dict(stages=[stage(expected_artifacts=["sample.txt"])]))
+        rid = run["run_id"]
+        worktree = Path(manager.wait(rid)["worktree_path"])
+        from v6_store import digest
+        old = digest(manager.diff(rid)["files"])
+        manager.auto_review(rid, "s1", dict(reviewer_host="opencode", reviewer_model="review/model"))
+        manager.wait(rid)
+        (worktree / "sample.txt").write_bytes(b"second")
+        accept = dict(action="accept", expected_snapshot=old, merge_worktree=True)
+        with self.assertRaisesRegex(ValueError, "复审后的文件已改变"):
+            manager.verdict(rid, "s1", accept)
+        self.assertTrue(self.store.get_run(rid)["stages"][0]["review"]["stale"])
+        with self.assertRaisesRegex(ValueError, "刷新变更"):
+            manager.verdict(rid, "s1", accept)
+        self.assertFalse((self.root / "sample.txt").exists())
+        self.git("worktree", "lock", str(worktree))
+        accept["expected_snapshot"] = digest(manager.diff(rid)["files"])
+        merged = manager.verdict(rid, "s1", accept)
+        self.assertEqual(merged["state"], "accepted")
+        self.assertTrue(merged["cleanup_pending"])
+        self.assertTrue(merged["cleanup_error"])
+        self.assertEqual(merged["worktree_path"], str(worktree))
+        self.assertEqual((self.root / "sample.txt").read_bytes(), b"second")
+        head = self.git("rev-parse", "HEAD")
+        self.git("worktree", "unlock", str(worktree))
+        self.assertTrue(manager.cleanup(rid)["worktree_closed"])
+        self.assertFalse(manager.cleanup(rid)["cleanup_pending"])
+        self.assertFalse(worktree.exists())
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+
     def test_auto_worktree_diff_sha_review_and_explicit_merge(self):
         self.init_git()
         original_branch = self.git("branch", "--show-current")
@@ -958,7 +1004,7 @@ class V6BackendTests(unittest.TestCase):
             self.assertTrue(response["ok"], response)
             self.assertEqual(manager.wait(rid)["stages"][0]["review"]["verdict"], "accepted")
             self.assertEqual(client.post(prefix + "verdict", json=dict(action="accept")).json()["run"]["state"], "accepted")
-            another = client.post("/api/v6/runs", json=dict(stages=[stage()], auto_start=False)).json()["run"]
+            another = client.post("/api/v6/runs", json=dict(stages=[stage()], auto_start=False, isolate_worktree=False)).json()["run"]
             cancelled = client.post(f"/api/v6/runs/{another['run_id']}/cancel", json=dict(reason="测试停止")).json()
             self.assertEqual(cancelled["run"]["state"], "cancelled")
             self.assertTrue(client.post("/api/v6/terminal/exec", json=dict(command="Write-Output 'api-terminal'")).json()["started"])

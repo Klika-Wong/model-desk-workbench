@@ -183,6 +183,12 @@ def diff_worktree(project, task_id: str) -> str:
 
 def merge_worktree(project, task_id: str, commit_message: str | None = None) -> dict:
     """Commit worktree changes on its isolated branch, merge into current branch, and clean up."""
+    merge_task_branch(project, task_id, commit_message)
+    discard_worktree(project, task_id, merged=True)
+    return {"merged": True, "task_id": task_id, "branch": f"wb-task/{task_id}"}
+
+
+def merge_task_branch(project, task_id, commit_message=None, *, verify_snapshot=None):
     repo = _validate_dir(project)
     if not isinstance(task_id, str) or not _SAFE_ID.fullmatch(task_id):
         raise WorktreeError("invalid task_id")
@@ -195,12 +201,16 @@ def merge_worktree(project, task_id: str, commit_message: str | None = None) -> 
     if status:
         _git(wt_path, "add", "-A")
         _git(wt_path, "commit", "-m", commit_message or f"Merge isolated task {task_id}")
-    _git(repo, "merge", "--no-ff", branch, "-m", commit_message or f"Merge {branch}")
-    discard_worktree(repo, task_id)
-    return {"merged": True, "task_id": task_id, "branch": branch}
+    commit = _git(wt_path, "rev-parse", "HEAD").stdout.strip()
+    if verify_snapshot:
+        verify_snapshot()
+        if _git(wt_path, "diff", "--quiet", commit, "--", check=False).returncode:
+            raise WorktreeError("已提交的内容与当前工作树有差异，请重新核对")
+    _git(repo, "merge", "--no-ff", commit, "-m", commit_message or f"Merge {branch}")
+    return commit
 
 
-def discard_worktree(project, task_id: str) -> dict:
+def discard_worktree(project, task_id: str, *, merged=False) -> dict:
     """Remove an isolated task worktree and delete its temporary branch."""
     repo = _validate_dir(project)
     if not isinstance(task_id, str) or not _SAFE_ID.fullmatch(task_id):
@@ -208,8 +218,9 @@ def discard_worktree(project, task_id: str) -> dict:
     wt_path = _worktrees_base(repo) / task_id
     branch = f"wb-task/{task_id}"
     if wt_path.exists():
-        _git(repo, "worktree", "remove", "--force", str(wt_path), check=False)
-    _git(repo, "branch", "-D", branch, check=False)
+        _git(repo, "worktree", "remove", *([] if merged else ["--force"]), str(wt_path))
+    if _git(repo, "branch", "--list", branch).stdout.strip():
+        _git(repo, "branch", "-d" if merged else "-D", branch)
     return {"discarded": True, "task_id": task_id, "branch": branch}
 
 

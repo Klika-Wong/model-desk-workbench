@@ -189,8 +189,11 @@ Claude Code 的网页设计预览使用 Vite 的 design 模式，在 127.0.0.1:5
   功能：启动非执行者模型在只读模式下独立审查本次 Diff 与验收标准，完成后更新 `stage.review = { "reviewer_host", "reviewer_model", "verdict": "accepted" | "rejected" | "inconclusive", "summary", "evidence_sha256", "reviewed_at" }`，但最终 Stage 状态仍留待用户点击验收确认或采纳！
   返回：`{ "ok": true, "run": RunItem }`
 - `POST /api/v6/runs/{run_id}/stages/{stage_id}/verdict`
-  请求：`{ "action": "accept" | "reject", "merge_worktree"?: false, "discard_worktree"?: false, "notes"?: "...", "artifact_paths"?: [] }`
+  请求：`{ "action": "accept" | "reject", "merge_worktree"?: false, "discard_worktree"?: false, "notes"?: "...", "artifact_paths"?: [], "expected_snapshot"?: "..." }`
   返回：`{ "ok": true, "run": RunItem }`
+
+变更接口返回整个文件清单的 `snapshot`，查看单文件与全部变更使用同一摘要。桌面验收携带 `expected_snapshot`；旧客户端省略时按阶段提交的文件清单核对。已变更的复审记录转为 inconclusive，刷新 Diff 后可人工确认或重新复审。无 Git 的项目须明确关闭隔离，变更页只能核对已声明的产物。
+合并成功后若 `cleanup_pending` 为 true，保留工作树路径，`cleanup_error` 记录清理错误。解除占用后可 `POST /api/v6/runs/{run_id}/cleanup`（携带 expected_project）仅重试清理。
 
 ### 2.3 实时事件流（SSE）
 - `GET /api/v6/events?nonce=...` (`Content-Type: text/event-stream`)

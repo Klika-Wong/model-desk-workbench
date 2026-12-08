@@ -323,7 +323,10 @@ class WorkbenchService:
             if parts[2:] == ["cancel"] and method == "POST":
                 return dict(run=runner.cancel(rid, data.get("reason", "用户停止")))
             if parts[2:] == ["diff"] and method == "GET":
-                return runner.diff(rid, query.get("path", ""))
+                evidence = runner.diff(rid, query.get("path", ""))
+                return dict(evidence, snapshot=digest(evidence["files"]))
+            if parts[2:] == ["cleanup"] and method == "POST":
+                return dict(run=runner.cleanup(rid))
             if len(parts) == 5 and parts[2] == "stages" and method == "POST":
                 sid, action = parts[3:]
                 if action == "start":

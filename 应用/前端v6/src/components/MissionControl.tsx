@@ -10,7 +10,7 @@ import TaskBenefit from './TaskBenefit';
 import ProjectArchive from './ProjectArchive';
 import { WorkbenchIcon } from './WorkbenchIcon';
 import { Badge, Empty, ResizeHandle } from './ui';
-type Diff = { files: { path: string; status: string; additions: number; deletions: number }[]; diff: string; content: string };
+type Diff = { snapshot: string; files: { path: string; status: string; additions: number; deletions: number }[]; diff: string; content: string };
 
 const paneLabels = { queue: '任务队列', execution: '执行时间线', review: '变更审查' } as const;
 type Pane = keyof typeof paneLabels;
@@ -130,7 +130,7 @@ export default function MissionControl({ preferred }: { preferred?: PoolEntry })
     setBusy(true);
     try {
       await act(async () => {
-        const result = await request<{ run: Run }>(action === 'cancel' ? `/runs/${enc(run.run_id)}/cancel` : `/runs/${enc(run.run_id)}/stages/${enc(stage.stage_id)}/${action}`, { ...body, expected_project: data.active_project.path });
+        const result = await request<{ run: Run }>(['cancel', 'cleanup'].includes(action) ? `/runs/${enc(run.run_id)}/${action}` : `/runs/${enc(run.run_id)}/stages/${enc(stage.stage_id)}/${action}`, { ...body, expected_project: data.active_project.path });
         if (mounted.current) upsertRun(result.run);
       });
     } finally {
@@ -213,20 +213,23 @@ function formatConfig(c?: Config | null) { return c ? `${c.host} / ${c.model} / 
 function ReviewPanel({ run, stage, fold, stageAction, busy }: { run?: Run; stage?: Stage; fold: () => void; stageAction: (action: string, body: object) => Promise<void>; busy: boolean }) {
   const { data, act } = useWorkbench();
   const [tab, setTab] = useState(0), [diff, setDiff] = useState<Diff | null>(null), [tree, setTree] = useState<FileTree | null>(null), [path, setPath] = useState(''), [content, setContent] = useState(''), [source, setSource] = useState(false);
+  const [revision, setRevision] = useState(0);
   const [notes, setNotes] = useState(''), [merge, setMerge] = useState(false), [reviewOpen, setReviewOpen] = useState(false), [reviewer, setReviewer] = useState<Config>({ host: '', model: '', effort: 'default' });
   useEffect(() => { setPath(''); setNotes(''); setMerge(false); setDiff(null); }, [run?.run_id, stage?.stage_id, stage?.attempt]);
   useEffect(() => {
     const controller = new AbortController();
-    if (tab === 0 && run) void request<Diff>(`/runs/${enc(run.run_id)}/diff?path=${enc(path)}`, undefined, controller.signal).then(setDiff).catch(e => { if (!controller.signal.aborted) void act(() => Promise.reject(e)); });
+    setDiff(null);
+    if (tab === 0 && run) void request<Diff>(`/runs/${enc(run.run_id)}/diff?path=${enc(path)}`, undefined, controller.signal).then(result => { if (!controller.signal.aborted) setDiff(result); }).catch(e => { if (!controller.signal.aborted) void act(() => Promise.reject(e)); });
     else if (tab === 1) void request<FileTree>('/files/tree?only_changed=false', undefined, controller.signal).then(setTree).catch(e => { if (!controller.signal.aborted) void act(() => Promise.reject(e)); });
     return () => controller.abort();
-  }, [run?.run_id, run?.updated_at, path, tab, act]);
+  }, [run?.run_id, run?.updated_at, stage?.stage_id, path, tab, act, revision]);
   useEffect(() => {
     const executor = stage?.applied_config || stage;
     const entry = data?.pool.entries.find(e => e.enabled && e.dispatch_allowed && e.host !== executor?.host);
     setReviewer({ host: entry?.host || '', model: entry?.model || '', effort: entry?.default_effort || 'default' });
   }, [stage?.stage_id, stage?.host, stage?.applied_config?.host, data]);
   const reviewable = run?.state !== 'cancelled' && stage && ['submitted', 'reviewing'].includes(stage.state);
+  const staleReview = stage?.review?.stale || (diff && stage?.review?.snapshot && stage.review.snapshot !== diff.snapshot);
   const canMerge = !!run?.worktree_path && run.stages.every(s => s.stage_id === stage?.stage_id || s.state === 'accepted');
   return <>
     <div className="pane-heading"><div className="tabbar">
@@ -236,6 +239,10 @@ function ReviewPanel({ run, stage, fold, stageAction, busy }: { run?: Run; stage
     {tab === 0 ? <>
       <div className="review-top scroll">
         {run && stage && <StageRecovery key={`${run.run_id}:${stage.stage_id}:${stage.state}:${stage.attempt || 1}`} run={run} stage={stage} busy={busy} action={stageAction}/>}
+        {run?.cleanup_pending && <div className="acceptance"><strong>已合并 · 工作树待清理</strong>
+          <p>{run.cleanup_error || run.worktree_path}</p>
+          <button disabled={busy} onClick={() => void stageAction('cleanup', {})}>重试清理</button>
+        </div>}
         {reviewable && <div className="acceptance">
           <div className="row"><ShieldCheck size={16}/><strong>独立验收</strong><Badge state={stage.state}/></div>
           <button className="full" onClick={() => setReviewOpen(!reviewOpen)}>派发独立 Agent 复审 <span>⌄</span></button>
@@ -247,11 +254,12 @@ function ReviewPanel({ run, stage, fold, stageAction, busy }: { run?: Run; stage
           <textarea rows={2} aria-label="验收备注或退回原因" placeholder="验收备注 / 退回原因（退回时必填）" value={notes} onChange={e => setNotes(e.target.value)}/>
           {canMerge && <label className="small"><input type="checkbox" checked={merge} onChange={e => setMerge(e.target.checked)}/>合并并清理隔离 Worktree</label>}
           <div className="row">
-            <button className="success-button" disabled={busy} onClick={() => void stageAction('verdict', { action: 'accept', merge_worktree: canMerge && merge, notes })}><Check size={13}/>验收通过</button>
+            <button disabled={busy} onClick={() => setRevision(n => n + 1)}>刷新变更</button>
+            <button className="success-button" disabled={busy || !diff?.snapshot} onClick={() => void stageAction('verdict', { action: 'accept', expected_snapshot: diff?.snapshot, merge_worktree: canMerge && merge, notes })}><Check size={13}/>验收通过</button>
             <button className="danger" disabled={busy || !notes.trim()} onClick={() => void stageAction('verdict', { action: 'reject', notes })}>退回重做</button>
           </div>
         </div>}
-        {stage?.review && <div className="review-result"><strong>复审结论 · {stage.review.verdict}</strong><p>{stage.review.summary}</p><small className="mono">{stage.review.reviewer_host} / {stage.review.reviewer_model}</small><div className="hash">evidence_sha256<br/>{stage.review.evidence_sha256}</div></div>}
+        {stage?.review && <div className="review-result"><strong>复审结论 · {staleReview ? '已过期' : stage.review.verdict}</strong><p>{stage.review.summary}</p><small className="mono">{stage.review.reviewer_host} / {stage.review.reviewer_model}</small><div className="hash">evidence_sha256<br/>{stage.review.evidence_sha256}</div></div>}
         {diff?.files.map(f => <button key={f.path} className={`file-row ${path === f.path ? 'selected' : ''}`} onClick={() => setPath(f.path)}><span className={`file-status status-${f.status}`}>{f.status}</span><span className="truncate mono">{f.path}</span><span className="success">+{f.additions}</span><span className="danger">−{f.deletions}</span></button>)}
       </div>
       {run && !!diff?.files.length ? <>

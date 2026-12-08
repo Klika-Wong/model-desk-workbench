@@ -1,3 +1,5 @@
+**简体中文** · [English](README.en.md)
+
 <p align="center"><img src="docs/readme/logo.png" width="76" height="76" alt="个人中台图标"></p>
 
 # Model Desk Workbench · 个人中台 [![Tweet this](https://img.shields.io/badge/Tweet_this-111111?logo=x&logoColor=white)](https://twitter.com/intent/tweet?text=%E5%90%8C%E6%97%B6%E7%94%A8%20Codex%20%E5%92%8C%20OpenCode%20%E5%86%99%E4%BB%A3%E7%A0%81%E6%97%B6%EF%BC%8C%E6%88%91%E6%83%B3%E5%9C%A8%E4%B8%80%E4%B8%AA%E5%9C%B0%E6%96%B9%E7%9C%8B%E5%88%B0%E5%AE%83%E4%BB%AC%E6%94%B9%E4%BA%86%E4%BB%80%E4%B9%88%E3%80%82Model%20Desk%20Workbench%20%E6%8A%8A%E4%BB%BB%E5%8A%A1%E3%80%81Diff%E3%80%81%E9%A1%B9%E7%9B%AE%E8%AE%B0%E5%BF%86%E5%92%8C%20Token%20%E7%94%A8%E9%87%8F%E6%94%BE%E5%9C%A8%E5%90%8C%E4%B8%80%E4%B8%AA%20Windows%20%E5%B7%A5%E4%BD%9C%E5%8F%B0%E9%87%8C%E3%80%82&url=https%3A%2F%2Fgithub.com%2FKlika-Wong%2Fmodel-desk-workbench)
@@ -27,9 +29,11 @@ cd model-desk-workbench
 .\启动工作台.cmd
 ```
 
-1. 在左栏 **工作目录** 旁点文件夹加号，选择一个自己的项目。
+1. 在左栏 **工作目录** 旁点文件夹加号，选择至少已有一次提交的 Git 仓库根目录。如果需要直接在普通文件夹工作，派发前关闭 **Worktree 分支隔离**，执行端会写入该目录。
 2. 打开右下角 **设置 → 首次使用**，点击 **复制给我的 AI**，把接入指令交给已登录的本机客户端。重载客户端后，回到设置点击 **重新发现并检查接入回执**。
-3. 进入 **任务执行**，选择已配置的宿主和型号。第一条任务可以写「为这个项目补充一条启动说明，只改 README」。提交后点开任务，在 **变更审查** 查看 Diff，选择 **验收通过** 或填写原因并 **退回重做**。
+3. 进入 **任务执行**，选择已配置的宿主和型号。第一条任务可以写「为这个项目补充一条启动说明，只改 README」。提交后点开任务，在 **变更审查** 查看 Diff，选择 **验收通过** 或填写原因并 **退回重做**。要把最终改动合回原分支，在最后一个阶段验收前勾选 **合并并清理隔离 Worktree**。
+
+复审后文件有改动时，先刷新变更再确认。若合并成功但清理受阻，解除锁定或关闭占用程序，再点 **重试清理**。
 
 ## 什么时候用它
 

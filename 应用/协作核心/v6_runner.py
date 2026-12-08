@@ -346,6 +346,11 @@ class StreamingExecutor:
                 client.close()
 
 
+def review_payload(stage, evidence):
+    return dict(goal=stage["prompt"], expected_artifacts=stage["expected_artifacts"],
+                files=evidence["files"], diff=evidence["diff"])
+
+
 class RunManager:
     def __init__(self, store, bus=None, *, runner_override=None):
         self.store = store
@@ -403,6 +408,8 @@ class RunManager:
                 s["state"] = "ready" if set(dependencies(s)) <= ready else "waiting"
 
     def create(self, data):
+        if data.get("isolate_worktree", True) and not (self.store.project / ".git").exists():
+            raise ValueError("Worktree 分支隔离需要 Git 仓库。请选择仓库根目录，或关闭隔离后在原目录执行。")
         run = self.store.create_run(data)
         self.bus.publish("run_updated", {"run": run})
         if run["auto_start"]:
@@ -539,7 +546,7 @@ class RunManager:
                 base = worktree_runner._git(self.store.project, "rev-parse", "HEAD").stdout.strip()
                 branch = worktree_runner._git(self.store.project, "branch", "--show-current").stdout.strip()
                 self._update(run_id, lambda r: r.update(base_commit=base, original_branch=branch))
-            if run["isolate_worktree"] and (self.store.project / ".git").exists() and not run["worktree_path"]:
+            if run["isolate_worktree"] and not run["worktree_path"]:
                 worktree = worktree_runner.create_task_worktree(self.store.project, run_id)
                 self._update(run_id, lambda r: r.update(worktree_path=worktree["path"], worktree_branch=worktree["branch"]))
             while not cancel.is_set():
@@ -719,7 +726,7 @@ class RunManager:
     def diff(self, run_id, path=""):
         run = self.store.get_run(run_id)
         root = Path(run["worktree_path"] or self.store.project)
-        if run.get("worktree_closed") or not root.exists():
+        if run.get("cleanup_pending") or run.get("worktree_closed") or not root.exists():
             evidence = run.get("evidence", dict(worktree_branch=run["worktree_branch"], files=[], diff="", content=""))
             result = dict(evidence)
             if path:
@@ -733,7 +740,11 @@ class RunManager:
                 content = target.read_bytes()[:2_000_000].decode("utf-8", errors="replace")
         base = run.get("base_commit")
         if not base:
-            return dict(worktree_branch=run["worktree_branch"], files=[], diff="", content=content)
+            paths = sorted({rel for s in run["stages"] for rel in s["expected_artifacts"]})
+            existing = [p for p in paths if safe_relative(root, p).is_file()]
+            files = [dict(path=rel, status="文件", sha256=sha, additions=0, deletions=0)
+                     for rel, sha in inspect_artifacts(root, existing).items()]
+            return dict(worktree_branch=run["worktree_branch"], files=files, diff="", content=content)
         tracked = worktree_runner._git(root, "-c", "core.quotepath=false", "diff", "--name-only", "-z", base).stdout.split("\0")
         untracked = worktree_runner._git(root, "ls-files", "--others", "--exclude-standard", "-z").stdout.split("\0")
         files, patches = [], []
@@ -759,6 +770,20 @@ class RunManager:
                 patches.append(patch)
         return dict(worktree_branch=run["worktree_branch"], files=files, diff="\n".join(patches), content=content)
 
+    def cleanup(self, run_id):
+        with self.lock:
+            run = self.store.get_run(run_id)
+            if not run.get("cleanup_pending"):
+                if run.get("worktree_closed"):
+                    return run
+                raise ValueError("当前任务没有待清理的已合并工作树")
+            try:
+                worktree_runner.discard_worktree(self.store.project, run_id, merged=True)
+            except (OSError, subprocess.SubprocessError, worktree_runner.WorktreeError) as exc:
+                return self._update(run_id, lambda r: r.update(cleanup_error=str(exc)))
+            return self._update(run_id, lambda r: r.update(cleanup_pending=False, cleanup_error="",
+                                                          worktree_path="", worktree_closed=True))
+
     def verdict(self, run_id, stage_id, data):
         action = data.get("action")
         if action not in ("accept", "reject"):
@@ -770,8 +795,13 @@ class RunManager:
             stage = self._stage(run, stage_id)
             if run["state"] == "cancelled" or stage["state"] != "submitted":
                 raise ValueError("只能验收已提交阶段")
+            if data.get("discard_worktree") and action != "reject":
+                raise ValueError("仅拒绝验收时可以丢弃 Worktree")
+            if run.get("worktree_path") and not Path(run["worktree_path"]).is_dir():
+                raise ValueError("隔离工作树不存在，请核对工作目录")
             evidence = self.diff(run_id)
             receipt = None
+            merged = False
             if action == "accept":
                 hashes = inspect_artifacts(Path(run["worktree_path"] or self.store.project),
                                            [*stage["expected_artifacts"], *(data.get("artifact_paths") or [])])
@@ -779,7 +809,18 @@ class RunManager:
                                  if r["action"] == "submit" and r.get("attempt") == stage.get("attempt", 1)), {})
                 if any(hashes.get(rel) != sha for rel, sha in restored.get("artifacts", {}).items()):
                     raise ValueError("恢复后产物已改变，请重新核对或退回重做")
-                receipt = dict(at=now(), call_id=stage.get("call_id"), artifacts=hashes,
+                snapshot = digest(evidence["files"])
+                review = stage.get("review")
+                if review and not review.get("stale"):
+                    reviewed = digest(review_payload(stage, evidence))
+                    if reviewed != review.get("evidence_sha256"):
+                        self._update(run_id, lambda r: self._stage(r, stage_id)["review"].update(
+                            stale=True, verdict="inconclusive", summary="复审后的文件已改变，请重新核对当前变更。"))
+                        raise ValueError("复审后的文件已改变，请刷新变更或重新复审")
+                expected = data.get("expected_snapshot", digest(stage.get("changed_files", [])))
+                if snapshot != expected:
+                    raise ValueError("文件已改变，请刷新变更并重新验收")
+                receipt = dict(at=now(), call_id=stage.get("call_id"), artifacts=hashes, snapshot=snapshot,
                                target_branch=run.get("original_branch"))
             if data.get("merge_worktree"):
                 if action != "accept" or any(s["state"] != "accepted" for s in run["stages"] if s["stage_id"] != stage_id):
@@ -790,21 +831,28 @@ class RunManager:
                 if run["worktree_path"]:
                     receipt["git_blob_ids"] = {rel: worktree_runner._git(Path(run["worktree_path"]), "hash-object",
                         "--path=" + Path(rel).as_posix(), "--", rel).stdout.strip() for rel in receipt["artifacts"]}
-                    worktree_runner.merge_worktree(self.store.project, run_id)
+                    def verify_snapshot():
+                        if digest(self.diff(run_id)["files"]) != snapshot:
+                            raise ValueError("文件已改变，请刷新变更并重新验收")
+                    receipt["merged_commit"] = worktree_runner.merge_task_branch(
+                        self.store.project, run_id, verify_snapshot=verify_snapshot)
+                    merged = True
             if data.get("discard_worktree"):
-                if action != "reject":
-                    raise ValueError("仅拒绝验收时可以丢弃 Worktree")
                 if run["worktree_path"]:
                     worktree_runner.discard_worktree(self.store.project, run_id)
             def change(r):
                 self._stage(r, stage_id).update(state="accepted" if action == "accept" else "rejected",
                                                verdict_notes=data.get("notes", ""), acceptance_receipt=receipt, accepted_evidence_sha256=digest(evidence))
                 r["evidence"] = evidence
-                if data.get("merge_worktree") or data.get("discard_worktree"):
+                if merged:
+                    r.update(cleanup_pending=True, cleanup_error="")
+                if data.get("discard_worktree"):
                     r["worktree_path"] = ""
                     r["worktree_closed"] = True
                 self._derive(r)
             updated = self._update(run_id, change)
+            if merged:
+                return self.cleanup(run_id)
             if action == "accept" and updated["auto_start"] and updated["state"] not in (
                     "pending_recovery", "rejected") and any(s["state"] == "ready" for s in updated["stages"]):
                 self.start(run_id)
@@ -835,8 +883,7 @@ class RunManager:
             def review():
                 try:
                     evidence = self.diff(run_id)
-                    payload = dict(goal=stage["prompt"], expected_artifacts=stage["expected_artifacts"],
-                                   files=evidence["files"], diff=evidence["diff"])
+                    payload = review_payload(stage, evidence)
                     sha = digest(payload)
                     prompt = ('独立只读审查以下真实证据，指出缺失与风险。仅返回 JSON：'
                               '{"verdict":"accepted|rejected|inconclusive","summary":"建议及证据"}\n' + dumps(payload))
@@ -856,7 +903,7 @@ class RunManager:
                     # Review suggestions are not user acceptance.
                     record = dict(reviewer_host=host, reviewer_model=model, verdict=verdict,
                                   summary=parsed.get("summary") or text or result["error"],
-                                  evidence_sha256=sha, reviewed_at=now())
+                                  evidence_sha256=sha, snapshot=digest(evidence["files"]), reviewed_at=now())
                     if changed_during_review:
                         record["summary"] = "复审期间产物已改变，需重新复审。\n" + record["summary"]
                     if result["call_id"]:
