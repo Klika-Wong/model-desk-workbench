@@ -25,7 +25,8 @@ def launch(project):
         if manifest["name"] != "@google/gemini-cli" or not entry.is_relative_to(package.resolve()):
             raise ValueError("Gemini CLI 安装入口无效。")
         args = [node, str(entry)]
-    proc = subprocess.Popen(args, cwd=directory, creationflags=subprocess.CREATE_NEW_CONSOLE,
+    from first_use import proxy_env
+    proc = subprocess.Popen(args, cwd=directory, env=proxy_env(), creationflags=subprocess.CREATE_NEW_CONSOLE,
                             close_fds=True)
     return dict(project=str(directory), pid=proc.pid)
 

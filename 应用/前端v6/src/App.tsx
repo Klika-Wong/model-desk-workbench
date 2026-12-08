@@ -5,6 +5,7 @@ import MissionControl from './components/MissionControl';
 import WorkspaceHub from './components/WorkspaceHub';
 import UsageAtlas from './components/UsageAtlas';
 import NativeUsage from './components/NativeUsage';
+import GatewaySettings from './components/GatewaySettings';
 import AntigravityQuota from './components/AntigravityQuota';
 import BottomTerminal from './components/BottomTerminal';
 import CommandPalette from './components/CommandPalette';
@@ -22,9 +23,10 @@ export default function App() {
   const [collapsed, setCollapsed] = useState(() => typeof window !== 'undefined' && window.innerHeight < 800), [terminalHeight, setTerminalHeight] = useState(220), [preferred, setPreferred] = useState<PoolEntry>();
   const [taskChat, setTaskChat] = useState(false);
   const [usageTab, setUsageTab] = useState(0);
+  const [networkPage, setNetworkPage] = useState(false);
   const [trayUsage, setTrayUsage] = useState({project: '', revision: 0});
   const navigate = useCallback((index: number) => {
-    setFull(false); setWorkspace(index); if (index === 2) setUsageTab(0);
+    setFull(false); setWorkspace(index);
     setTrayUsage(prev => prev.project ? {project: '', revision: prev.revision} : prev);
   }, []);
   useEffect(() => {
@@ -32,16 +34,21 @@ export default function App() {
       const path = document.documentElement.dataset.trayUsage;
       if (!path) return;
       delete document.documentElement.dataset.trayUsage;
-      setFull(false); setWorkspace(2); setUsageTab(0);
+      setFull(false); setWorkspace(2); setNetworkPage(false);
       setTrayUsage(prev => ({project: '', revision: prev.revision + 1}));
     };
     window.addEventListener('workbench:usage', fromTray);
+    const fromSettings = () => { setFull(false); setWorkspace(2); setNetworkPage(true); };
+    window.addEventListener('workbench:gateway', fromSettings);
     fromTray();
-    return () => window.removeEventListener('workbench:usage', fromTray);
+    return () => {
+      window.removeEventListener('workbench:usage', fromTray);
+      window.removeEventListener('workbench:gateway', fromSettings);
+    };
   }, []);
-  const openUsage = (tab: number) => { navigate(2); setUsageTab(tab); };
+  const openUsage = (tab: number) => { navigate(tab === 0 ? 2 : 4); if (tab === 0) setNetworkPage(false); else setUsageTab(tab === 2 ? 1 : 0); };
   const switchProject = async (path: string) => {
-    if (await selectProject({ path })) navigate(0);
+    await selectProject({ path });
   };
   const [openedTasks, setOpenedTasks] = useState(false);
   useEffect(() => { if (workspace === 1) setOpenedTasks(true); }, [workspace]);
@@ -55,8 +62,8 @@ export default function App() {
       if (e.key === 'Escape') { setCommand(false); setHandoff(false); setFull(false); return; }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setCommand(v => !v); return; }
       if (typing) return;
-      if (e.altKey && ['1', '2', '3', '4'].includes(e.key)) { e.preventDefault(); navigate(Number(e.key) - 1); }
-      if (e.ctrlKey && e.code === 'Backquote') { e.preventDefault(); if (full) setFull(false); else setCollapsed(v => !v); }
+      if (e.altKey && ['1', '2', '3', '4', '5'].includes(e.key)) { e.preventDefault(); navigate(Number(e.key) - 1); }
+      if (workspace !== 2 && e.ctrlKey && e.code === 'Backquote') { e.preventDefault(); if (full) setFull(false); else setCollapsed(v => !v); }
       if (e.key === '/' && workspace === 1) { e.preventDefault(); document.querySelector<HTMLButtonElement>('.mission-switcher button[data-pane="queue"]')?.click(); requestAnimationFrame(() => document.querySelector<HTMLInputElement>('input[aria-label="筛选任务"]')?.focus()); }
     };
     window.addEventListener('keydown', handler); return () => window.removeEventListener('keydown', handler);
@@ -71,23 +78,29 @@ export default function App() {
         <button aria-pressed={taskChat} onClick={() => setTaskChat(true)}>Antigravity 对话</button>
         <button disabled={!data || switching} onClick={() => data && void act(() =>
           request('/gemini/open', { project: data.active_project.path }), '已启动当前项目的 Gemini CLI')}>打开 Gemini CLI</button>
-      </nav>}{workspace !== 0 && workspace !== 2 && <span className="muted truncate">{data?.active_project.name}</span>}</div>
+      </nav>}{switching && <span className="switch-progress" role="status">正在切换项目…</span>}{workspace !== 0 && workspace !== 2 && <span className="muted truncate">{data?.active_project.name}</span>}</div>
       {error && <div className="connection-banner"><AlertCircle size={14}/>{error}<button disabled={loading} onClick={() => void refresh()}><RefreshCw size={14}/>重新连接</button></div>}
       <div className="main-stack" inert={switching}><main className="workspace" style={{ display: full ? 'none' : undefined }}>
         <Suspense fallback={<div className="loading-state">正在读取工作区…</div>}>
           {workspace === 0 && <WorkspaceHub key={epoch} openMemory={() => navigate(3)} openUsage={() => openUsage(1)}/>}
           {(openedTasks || workspace === 1) && <div className="workspace-view" hidden={workspace !== 1 || taskChat}><MissionControl key={epoch} preferred={preferred}/></div>}
           {workspace === 1 && taskChat && data && <AntigravityChat key={epoch} project={data.active_project.path} openQuota={() => openUsage(0)}/>}
-          {workspace === 2 && <div className="usage-workspace scroll"><nav className="atlas-nav" aria-label="用量与模型视图">{([{id:0,label:'全部项目用量地图'}, {id:1,label:'当前项目采集'}, {id:2,label:'当前项目模型设置'}]).map(({id,label}) => <button key={label} aria-pressed={usageTab === id} onClick={() => setUsageTab(id)}>{label}</button>)}</nav>{usageTab === 0 && <AntigravityQuota/>}{usageTab === 0 ? <UsageAtlas key={trayUsage.revision} initialProject={trayUsage.project}/> : <><h2 className="atlas-project">{data?.active_project.name}</h2>{usageTab === 1 ? <NativeUsage key={epoch}/> : <PoolMetering key={epoch} useModel={entry => { setPreferred(entry); setTaskChat(false); setWorkspace(1); }}/>}</>}</div>}
+          {workspace === 2 && <div className="usage-workspace scroll"><nav className="atlas-nav" aria-label="全局模型用量与网关">
+            <button aria-pressed={!networkPage} onClick={()=>setNetworkPage(false)}>全局用量地图</button>
+            <button aria-pressed={networkPage} onClick={()=>setNetworkPage(true)}>网关与网络代理</button>
+          </nav><div hidden={networkPage}><AntigravityQuota/><UsageAtlas key={trayUsage.revision} initialProject={trayUsage.project}/></div>{networkPage && <GatewaySettings/>}</div>}
+          {workspace === 4 && <div className="usage-workspace scroll"><h2 className="atlas-project">{data?.active_project.name}</h2>
+            <nav className="atlas-nav" aria-label="当前项目设置"><button aria-pressed={!usageTab} onClick={()=>setUsageTab(0)}>项目采集</button><button aria-pressed={!!usageTab} onClick={()=>setUsageTab(1)}>项目模型设置</button></nav>
+            {usageTab === 0 ? <NativeUsage key={epoch}/> : <PoolMetering key={epoch} useModel={entry => { setPreferred(entry); setTaskChat(false); setWorkspace(1); }}/>}</div>}
           {workspace === 3 && <ContextStudio key={epoch}/>}
         </Suspense>
-      </main><BottomTerminal height={terminalHeight} setHeight={setTerminalHeight} collapsed={collapsed} setCollapsed={setCollapsed} full={full} setFull={setFull}/></div>
+      </main>{workspace !== 2 && <BottomTerminal height={terminalHeight} setHeight={setTerminalHeight} collapsed={collapsed} setCollapsed={setCollapsed} full={full} setFull={setFull}/>}</div>
     </div>
-    <footer className="status-bar"><span>{data?.active_project.name || '未选择工作区'}</span><span>记录保存在工作目录</span><span>本地脚本优先</span></footer>
+    <footer className="status-bar"><span>{workspace === 2 ? '全局' : data?.active_project.name || '未选择工作区'}</span><span>{workspace === 2 ? '当前 Windows 用户' : '记录保存在工作目录'}</span><span>本地脚本优先</span></footer>
     {command && <CommandPalette close={closeCommand} actions={[...workspaces.map((label, i) => ({ label, shortcut: `Alt+${i + 1}`, action: () => navigate(i) })),
       ...['用量地图','当前项目采集','模型设置'].map((label,i) => ({ label, action: () => openUsage(i) })),
       ...(data?.projects || []).map(p => ({label:'打开项目 · '+p.name, hint:p.path, action:() => { void switchProject(p.path); }})),
-      { label: '切换主题', action: toggleTheme }, { label: '展开 / 收起终端', action: () => setCollapsed(!collapsed) }, { label: '项目交接与反馈', action: () => setHandoff(true) }]}/>}
+      { label: '切换主题', action: toggleTheme }, ...(workspace === 2 ? [] : [{ label: '展开 / 收起终端', action: () => setCollapsed(!collapsed) }]), { label: '项目交接与反馈', action: () => setHandoff(true) }]}/>}
     {handoff && !switching && <HandoffDrawer key={epoch} close={() => setHandoff(false)}/>}
   </div>;
 }

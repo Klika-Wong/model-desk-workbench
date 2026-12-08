@@ -1,4 +1,4 @@
-param([switch]$PrepareOnly)
+param([switch]$PrepareOnly, [switch]$Gateway)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $config = Get-Content -LiteralPath '.agents/workbench.json' -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -50,6 +50,10 @@ try {
         Invoke-Checked $base @('-m','venv','.runtime/venv')
         Invoke-Checked $python @('-m','pip','install','-r','.runtime/requirements.lock')
         if (!(Test-Runtime)) { throw 'The Python environment is incomplete.' }
+    }
+    if ($Gateway) {
+        Invoke-Checked $python @('launch.py','--gateway')
+        exit 0
     }
     if (!(Test-Path -LiteralPath (Join-Path $frontend 'dist/index.html'))) {
         Write-Host 'Preparing desktop interface...'

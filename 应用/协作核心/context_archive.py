@@ -23,7 +23,7 @@ _MAX_EXPANSION = 100
 
 class ContextArchive:
     def __init__(self, project):
-        self.root = MemoryFlow(project).root
+        self.root = project.root if isinstance(project, MemoryFlow) else MemoryFlow(project).root
         self.path = self.root / "context_archive.sqlite3"
         _unlinked(self.path)
         if self.path.exists() and not self.path.is_file():

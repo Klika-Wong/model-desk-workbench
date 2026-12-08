@@ -203,6 +203,7 @@ export default function MissionControl({ preferred }: { preferred?: PoolEntry })
         </div>}
       </div>
       {!following && stage && <button className="follow-button" onClick={() => { pinned.current = true; setFollowing(true); scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: 'smooth' }); }}><ArrowDown size={12}/>回到最新输出</button>}
+      {compact && run && <button className="quick-review" onClick={() => showPane('review')}>查看当前任务的变更审查</button>}
       <Composer preferred={preferred} template={template} onCreated={r => { if (!mounted.current) return; upsertRun(r); setSelected(r.run_id); setStageId(''); }}/></section>
     {!compact && !fold && <ResizeHandle onDelta={d => setRight(w => Math.max(270, Math.min(520, w - d)))}/>}<aside data-pane="review" data-panel="review" tabIndex={-1} hidden={compact ? pane !== 'review' : fold} className="review-pane" style={{ width: right }}><ReviewPanel run={run} stage={stage} fold={compact ? openExecution : () => setFold(true)} stageAction={stageAction} busy={busy || !!executing}/></aside>
   </div>;

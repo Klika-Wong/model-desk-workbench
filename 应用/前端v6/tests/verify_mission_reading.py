@@ -117,11 +117,12 @@ def check():
         wait(100)
     click("details.hub-document > summary")
     for _ in range(25):
-        if js("document.querySelector('details.hub-document pre')?.textContent.includes('benefits/')"): break
+        if js("[...document.querySelectorAll('details.hub-document pre')].some(pre=>pre.textContent.includes('benefits/'))"): break
         wait(80)
-    assert js("document.querySelector('details.hub-document pre').textContent.includes('benefits/')")
+    assert js("[...document.querySelectorAll('details.hub-document pre')].some(pre=>pre.textContent.includes('benefits/'))")
     assert js("document.querySelectorAll('details.hub-document table').length >= 2")
     click("details.hub-document > summary")
+    click("nav[aria-label='工作区内容'] button:nth-child(3)")
     click("nav[aria-label='项目资源'] button:nth-child(1)")
     for _ in range(25):
         if js("document.body.innerText.includes('fixture-skill')"): break

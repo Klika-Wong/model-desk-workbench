@@ -94,7 +94,7 @@ class V6Store:
             self.models = ModelPoolStore(self.project)
             self.ledger = CallLedger(self.project)
             self.memory = MemoryFlow(self.project)
-            self.archive = ContextArchive(self.project)
+            self.archive = ContextArchive(self.memory)
 
     @contextmanager
     def pool_guard(self):

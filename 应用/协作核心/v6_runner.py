@@ -149,7 +149,7 @@ class StreamingExecutor:
             emit("stdout", output)
             return dict(ok=not cancel_event.is_set(), output=output, usage={
                 "input_tokens": data.get("prompt_eval_count"), "output_tokens": data.get("eval_count")})
-        env = None
+        env = stage_executors._opencode_proxy_env()
         if host == "codex":
             executable = shutil.which("codex.cmd") or shutil.which("codex")
             if not executable:
@@ -162,7 +162,6 @@ class StreamingExecutor:
             switch = stage_executors.mss.build_switch_spec("opencode", "worker", model, effort)
             command = [stage_executors.resolve_opencode_cli(), "run", "--format", "json",
                        *switch["cli_args"], prompt]
-            env = stage_executors._opencode_proxy_env()
             if read_only:
                 env["OPENCODE_PERMISSION"] = dumps({"*": "deny", "read": "allow", "glob": "allow", "grep": "allow"})
         elif host == "gemini":

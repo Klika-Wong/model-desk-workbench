@@ -73,7 +73,7 @@ test('initial production UI renders without a backend or bootstrap object', asyn
   const { default: App } = await import('../src/App.tsx');
   const { WorkbenchProvider } = await import('../src/store.tsx');
   const html = renderToString(React.createElement(WorkbenchProvider, null, React.createElement(App)));
-  for (const text of ['工作区', '模型与用量', '项目记忆', 'PowerShell', '收起终端', '项目文档', '本地脚本']) assert.ok(html.includes(text), text);
+  for (const text of ['工作区', '模型用量与网关', '项目记忆', 'PowerShell', '收起终端', '项目文档', '本地脚本']) assert.ok(html.includes(text), text);
   assert.ok(html.includes('aria-label="PowerShell 命令"'));
   assert.ok(html.indexOf('rail-projects') < html.indexOf('workspace-tabs'));
   assert.ok(!html.includes('本机原生用量'));

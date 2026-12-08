@@ -16,7 +16,8 @@ LOCATIONS = (("Claude", "CLAUDE.md"), ("Claude", ".claude/CLAUDE.md"),
              ("Codex", ".codex/memories/*.md"), ("Agent", "AGENTS.md"),
              ("Gemini", "GEMINI.md"), ("Gemini", ".gemini/memory/*.md"),
              ("OpenCode", ".opencode/memory/*.md"), ("WorkBuddy", ".workbuddy/memory/*.md"),
-             ("Cursor", ".cursor/rules/*.mdc"))
+             ("Cursor", ".cursor/rules/*.mdc"), ("GitHub Copilot", ".github/copilot-instructions.md"),
+             ("Windsurf", ".windsurf/rules/*.md"), ("Cline", ".clinerules/*.md"))
 LIMIT = 1024 * 1024
 
 
@@ -106,8 +107,13 @@ def sections(path, project):
         yield heading, first, "\n".join(lines).strip()
 
 
-def import_selected(store, selected):
+def import_selected(store, selected, *, owner_sources=False):
     allowed = {s["path"]: s for s in discover(store.project)}
+    external = {}
+    if owner_sources:
+        from first_use import user_files
+        external = user_files(store.project)
+        allowed.update({key: dict(client=name, path=key) for key, (name, _) in external.items()})
     if not isinstance(selected, list) or not selected or not all(isinstance(p, str) and p in allowed for p in selected):
         raise ValueError("请重新选择当前项目的记忆来源")
     result = dict(added=0, updated=0, duplicate=0, review=0, errors=[])
@@ -128,7 +134,7 @@ def import_selected(store, selected):
             headings.setdefault(src["heading"], set()).add(eid)
         for relative in dict.fromkeys(selected):
             try:
-                path = store.project / relative
+                path = external[relative][1] if relative in external else store.project / relative
                 if relative.startswith("@codex/"):
                     path = codex_summaries() / Path(relative).name
                 elif relative.startswith("@claude/"):

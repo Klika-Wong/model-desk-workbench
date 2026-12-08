@@ -72,6 +72,9 @@ async def relay(request):
     supplied = request.headers.get("x-api-key") or request.headers.get("authorization", "").removeprefix("Bearer ")
     if not hmac.compare_digest(supplied.encode(), relay_key().encode()):
         return failure(401, "authentication_error", "需要本机网关凭据")
+    from first_use import gateway_disabled
+    if not getattr(app.state, "standalone", False) and gateway_disabled():
+        return failure(503, "api_error", "本机模型网关已在设置中关闭")
     if request.url.path == "/workbuddy/desktop-models":
         return JSONResponse(await run_in_threadpool(desktop_models))
     try:
@@ -199,12 +202,17 @@ def ask_project(project, payload, task_id=""):
         ledger.finish(call_id, outcome, round((time.monotonic() - started) * 1000), observations, route=route)
 
 
+def serve(*, standalone=False):
+    import uvicorn
+    app.state.standalone = standalone
+    relay_key()
+    uvicorn.run(app, host="127.0.0.1", port=PORT, access_log=False, proxy_headers=False, log_config=None)
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["credential"]:
         print(relay_key())
     elif sys.argv[1:] == ["serve"]:
-        import uvicorn
-        relay_key()
-        uvicorn.run(app, host="127.0.0.1", port=PORT, access_log=False, proxy_headers=False, log_config=None)
+        serve()
     else:
         sys.exit("Usage: workbuddy_gateway.py serve | credential")

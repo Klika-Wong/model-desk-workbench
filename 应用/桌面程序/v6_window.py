@@ -106,6 +106,8 @@ class WorkbenchV6Window(QMainWindow):
 
     def _usage_loading(self):
         self._usage_page_ready = False
+        from first_use_settings import install_settings
+        install_settings(self)
 
     def _usage_loaded(self, ok):
         self._usage_page_ready = ok

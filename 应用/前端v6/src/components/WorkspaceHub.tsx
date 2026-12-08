@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { FileText, FolderPlus, RefreshCw, Link2 } from 'lucide-react';
-import { enc, request } from '../api/client';
+import { FileText, RefreshCw, Link2 } from 'lucide-react';
+import { enc, request, readLocal, saveLocal } from '../api/client';
 import { useWorkbench } from '../store';
 
 import ProjectResources from './ProjectResources';
@@ -36,6 +36,8 @@ export default function WorkspaceHub({openMemory, openUsage}: {openMemory: () =>
   const [files, setFiles] = useState<{ path: string; size: number; archive: boolean }[]>([]), [preview, setPreview] = useState(''), [busy, setBusy] = useState(false);
   const load = useCallback(async () => setInfo(await request<Overview>('/workspace')), []);
   useEffect(() => { void act(load); }, [act, load]);
+  const sectionKey = 'hub-section:' + (data?.active_project.path || '');
+  const [section, setSection] = useState(() => readLocal(sectionKey, '项目文档'));
   const [guide, setGuide] = useState('');
   const [guideOpen, setGuideOpen] = useState(false);
   async function mount(directory: string) {
@@ -46,10 +48,13 @@ export default function WorkspaceHub({openMemory, openUsage}: {openMemory: () =>
   return <div className="workspace-hub scroll">
     <div className="hub-heading"><div><h1>{data?.active_project.name || '工作区'}</h1><p className="hub-path">{info?.project || '选择一个本地工作目录'}</p></div>
       <button onClick={() => void act(load)}><RefreshCw size={14}/>刷新目录信息</button></div>
-    <div className="workspace-ownership"><FolderPlus size={18}/><div><strong>记录跟着项目走</strong><p>任务、记忆和项目文档写在当前目录。其他资料按原路径引用。</p></div></div>
+    <nav className="hub-sections atlas-nav" aria-label="工作区内容">{['项目文档','挂载资料','项目资源','记录来源'].map(name =>
+      <button key={name} aria-pressed={section === name} onClick={() => { setSection(name); saveLocal(sectionKey, name); }}>{name}</button>)}</nav>
+    <div hidden={section !== '项目资源'}>
     {data?.active_project.path && <ProjectResources key={data.active_project.path} project={data.active_project.path} openMemory={openMemory} openUsage={openUsage}/>}
     {data?.active_project.path && <CooperativeBenefits key={data.active_project.path} project={data.active_project.path}/>}
-    <details className="hub-document" onToggle={e => {
+    </div>
+    <details hidden={section !== '项目文档'} className="hub-document" onToggle={e => {
       const open = e.currentTarget.open;
       setGuideOpen(open);
       const project = data?.active_project.path;
@@ -58,13 +63,13 @@ export default function WorkspaceHub({openMemory, openUsage}: {openMemory: () =>
       <summary>工作台功能与目录</summary>
       {guideOpen && <ProjectDocument content={guide || '正在读取…'}/>}
     </details>
-    <div className="hub-columns">
-      <section className="hub-document"><div className="section-heading"><h2><FileText size={18}/>项目文档</h2>
+    <div className="hub-reading" hidden={section !== '项目文档' && section !== '挂载资料'}>
+      <section hidden={section !== '项目文档'} className="hub-document"><div className="section-heading"><h2><FileText size={18}/>项目文档</h2>
         <button disabled={busy} onClick={() => void act(async () => { await request('/workspace/document', {}); await load(); }, '脚本已更新项目文档')}>更新记录</button></div>
         <p className="small muted">{info?.document.path}</p>
         <ProjectDocument content={info?.document.content || '正在读取…'}/>
       </section>
-      <section className="hub-sources"><h2>挂载资料</h2><p className="muted">保留原文件与目录。挂载关系写入当前项目，不搬进工作台。</p>
+      <section hidden={section !== '挂载资料'} className="hub-sources"><h2>挂载资料</h2><p className="muted">保留原文件与目录。挂载关系写入当前项目，不搬进工作台。</p>
         <form className="row" onSubmit={e => { e.preventDefault(); if (path.trim()) void mount(path.trim()); }}>
           <input aria-label="资料源路径" placeholder="资料文件夹的绝对路径" value={path} onChange={e => setPath(e.target.value)}/><button disabled={busy || !path.trim()}>挂载</button>
         </form>
@@ -78,7 +83,7 @@ export default function WorkspaceHub({openMemory, openUsage}: {openMemory: () =>
           {preview && <pre className="source-preview scroll select-text">{preview}</pre>}</div>}
       </section>
     </div>
-    <section className="record-inventory"><div className="section-heading"><h2>记录来源核对</h2><span className="small muted">脚本只读计数，原库保持原位</span></div>
+    <section hidden={section !== '记录来源'} className="record-inventory"><div className="section-heading"><h2>记录来源核对</h2><span className="small muted">脚本只读计数，原库保持原位</span></div>
       {info?.inventory.map(item => <div key={item.path}><p>{item.path}</p><div className="row wrap">{Object.entries(item.counts).map(([label, count]) => <span key={label}>{label}：<strong>{count == null ? '未找到或未识别' : count}</strong></span>)}</div>{item.errors.map(e => <p key={e} className="small danger">{e}</p>)}</div>)}
       {info?.migrations?.map((r,i) => <details key={i}><summary>迁移收据 · {new Date(r.at).toLocaleDateString('zh-CN')}</summary>{Object.entries(r.counts).map(([key,value]) => <p key={key}>{({calls:'调用',feedback:'反馈',memory:'记忆事件'} as Record<string,string>)[key]} · 已导入 {value.imported ?? value.imported_events ?? '未知'} · 冲突 {value.conflicts ?? '未知'}</p>)}<p>归档任务 {r.archived_tasks ?? '未知'} 条</p></details>)}
     </section>

@@ -53,7 +53,7 @@ def deploy(source, home):
     runtime.mkdir(exist_ok=True)
     distribution = source.parent
     if (distribution / "start-workbench.ps1").is_file():
-        for name in ("启动工作台.cmd", "start-workbench.ps1", "launch.py", ".agents/workbench.json", ".runtime/requirements.lock"):
+        for name in ("启动工作台.cmd", "启动模型网关.cmd", "start-workbench.ps1", "launch.py", ".agents/workbench.json", ".runtime/requirements.lock"):
             target = home / name
             target.parent.mkdir(parents=True, exist_ok=True)
             if (distribution / name).resolve() != target.resolve():

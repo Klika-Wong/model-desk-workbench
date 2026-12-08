@@ -363,30 +363,8 @@ def resolve_opencode_cli(explicit: str | None = None) -> str:
 
 
 def _opencode_proxy_env() -> dict[str, str]:
-    """Pass the active Windows system proxy to a scripted OpenCode process."""
-    env = os.environ.copy()
-    if os.name != "nt" or env.get("HTTPS_PROXY") or env.get("https_proxy"):
-        return env
-    try:
-        import winreg
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
-                            r"Software\Microsoft\Windows\CurrentVersion\Internet Settings") as key:
-            enabled = winreg.QueryValueEx(key, "ProxyEnable")[0]
-            configured = str(winreg.QueryValueEx(key, "ProxyServer")[0]).strip()
-        if not enabled or not configured:
-            return env
-        if ";" in configured:
-            parts = dict(part.split("=", 1) for part in configured.split(";") if "=" in part)
-            configured = parts.get("https") or parts.get("http") or ""
-        if not configured or "@" in configured or "/" in configured.replace("http://", "", 1):
-            return env
-        proxy = configured if configured.startswith("http://") else "http://" + configured
-        env.setdefault("HTTP_PROXY", proxy)
-        env.setdefault("HTTPS_PROXY", proxy)
-        env.setdefault("NO_PROXY", "127.0.0.1,localhost,::1")
-    except (OSError, ValueError):
-        pass
-    return env
+    from first_use import proxy_env
+    return proxy_env()
 
 
 def run_gemini_stage(project_root, stage, handoff, *, executable=None, timeout=180,
@@ -408,7 +386,7 @@ def run_gemini_stage(project_root, stage, handoff, *, executable=None, timeout=1
     if stage.get("effort", "default") != "default":
         raise ValueError("Gemini CLI 阶段仅支持默认思考档次")
     catalog = subprocess.run(
-        [*command, "--list-models"], cwd=str(proj), capture_output=True,
+        [*command, "--list-models"], cwd=str(proj), env=_opencode_proxy_env(), capture_output=True,
         text=True, encoding="utf-8", errors="replace", timeout=15,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -432,7 +410,7 @@ def run_gemini_stage(project_root, stage, handoff, *, executable=None, timeout=1
         proc = subprocess.run(
             [*command, "--model", model, "--approval-mode", "default",
              "--output-format", "json", "--prompt", prompt],
-            cwd=str(proj), stdin=subprocess.DEVNULL, capture_output=True,
+            cwd=str(proj), env=_opencode_proxy_env(), stdin=subprocess.DEVNULL, capture_output=True,
             text=True, encoding="utf-8", errors="replace", timeout=timeout,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
@@ -1358,7 +1336,7 @@ def run_workbuddy_acp_stage(
 def _run_with_cancel(cmd: list[str], prompt: str, timeout: int, cancel_event):
     """Run a CLI process while allowing a caller to terminate it."""
     proc = subprocess.Popen(
-        cmd,
+        cmd, env=_opencode_proxy_env(),
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -1468,7 +1446,7 @@ def run_codex_stage(
     try:
         if cancel_event is None:
             proc = subprocess.run(
-                cmd,
+                cmd, env=_opencode_proxy_env(),
                 input=prompt,
                 capture_output=True,
                 text=True,

@@ -15,7 +15,7 @@ const glyphs = {
 } satisfies Record<string, ReactNode>;
 
 export type WorkbenchIconName = keyof typeof glyphs;
-export const workspaceIconNames = ['workspace', 'execution', 'models', 'memory'] as const;
+export const workspaceIconNames = ['workspace', 'execution', 'models', 'memory', 'files'] as const;
 
 export function WorkbenchIcon({ name, size = 16, label, className }: {
   name: WorkbenchIconName; size?: number; label?: string; className?: string;

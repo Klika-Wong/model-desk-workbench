@@ -142,6 +142,16 @@ class WorkbenchService:
         return dict(host=host, models=models, pool=store.pool())
 
     def dispatch(self, method, path, query, data):
+        if path == "network/settings" and method in ("GET", "POST"):
+            from first_use import network, save_network
+            if method == "POST":
+                with self.lock:
+                    save_network(data.get("mode"), data.get("port"), data.get("gateway"))
+                    if data["gateway"]:
+                        from first_use import APP
+                        subprocess.Popen([str(APP / ".runtime/venv/Scripts/pythonw.exe"), str(APP / "launch.py"),
+                                          "--start-services"], cwd=APP, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            return dict(settings=network(), gateway_url="http://127.0.0.1:18779")
         if path == "usage/companies/today" and method == "GET":
             return self.company_usage.today()
         if path == "usage/atlas/collect" and method == "POST":
