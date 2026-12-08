@@ -202,6 +202,8 @@ Claude Code 的网页设计预览使用 Vite 的 design 模式，在 127.0.0.1:5
   - `run_chunk`: `{ "run_id": "...", "stage_id": "...", "attempt": 1, "stream": "stdout" | "stderr" | "thinking" | "tool", "text": "...", "ts": "..." }`
   - `run_updated`: `{ "run": RunItem }`
   - `terminal_chunk`: `{ "session_id": "default", "stream": "stdout" | "stderr" | "system", "text": "...", "cwd": "..." }`
+  - `terminal_started`: 新命令开始时发送 `session_id` 与 `cwd`。
+  - `stream_reset`: 单个订阅者积压超过 512 条或重连游标超出保留范围时，服务端发送当前项目的 `runs` 列表及默认终端的 `terminal`（含 `session_id`、`cwd`、`running`）。客户端替换任务快照，提示跳过的实时输出，随后继续接收事件。事件 ID 标记快照边界；此边界及更早的实时片段均已跳过。读取期间若任务状态变化或终端命令开始、退出，服务端重新取快照。其他订阅者独立消费。
   - `terminal_exit`: `{ "session_id": "default", "exit_code": 0, "cwd": "..." }`
 
 ### 2.4 文件树与目录规则继承

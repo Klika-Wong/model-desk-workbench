@@ -1,6 +1,6 @@
 {
   "index.html": {
-    "file": "assets/index-OC1E9NhO.js",
+    "file": "assets/index-Di2Frmsd.js",
     "name": "index",
     "src": "index.html",
     "isEntry": true,
@@ -11,11 +11,11 @@
       "src/components/ContextStudio.tsx"
     ],
     "css": [
-      "assets/index-CpXYqKsT.css"
+      "assets/index-WNZo0ycX.css"
     ]
   },
   "src/components/AntigravityChat.tsx": {
-    "file": "assets/AntigravityChat-CBFPX3lG.js",
+    "file": "assets/AntigravityChat-CDfg2Ayt.js",
     "name": "AntigravityChat",
     "src": "src/components/AntigravityChat.tsx",
     "isDynamicEntry": true,
@@ -24,7 +24,7 @@
     ]
   },
   "src/components/ContextStudio.tsx": {
-    "file": "assets/ContextStudio-DqUiatDr.js",
+    "file": "assets/ContextStudio-CRIlLw8v.js",
     "name": "ContextStudio",
     "src": "src/components/ContextStudio.tsx",
     "isDynamicEntry": true,
@@ -33,7 +33,7 @@
     ]
   },
   "src/components/PoolMetering.tsx": {
-    "file": "assets/PoolMetering-CkEe23mS.js",
+    "file": "assets/PoolMetering-BWssAor8.js",
     "name": "PoolMetering",
     "src": "src/components/PoolMetering.tsx",
     "isDynamicEntry": true,

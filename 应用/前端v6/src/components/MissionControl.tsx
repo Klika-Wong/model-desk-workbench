@@ -173,13 +173,13 @@ export default function MissionControl({ preferred }: { preferred?: PoolEntry })
         <div className="stage-strip">{run.stages.map((s, i) => <button key={s.stage_id} className={stage.stage_id === s.stage_id ? 'selected' : ''} onClick={() => setStageId(s.stage_id)}><span className={`stage-number dot-${s.state}`}>{i + 1}</span>{s.title || s.stage_id}</button>)}</div>
         <div className="execution-meta">
           <div className="row spread">
-            <Badge state={stage.state}/><span className="mono muted">第 {stage.attempt || 1} 轮 · {stage.duration_ms == null ? '耗时未知' : `${(stage.duration_ms / 1000).toFixed(1)}s`}</span>
+            <Badge state={stage.state}/><span className="mono muted">第 {stage.attempt || 1} 轮{stage.duration_ms != null && ` · ${(stage.duration_ms / 1000).toFixed(1)}s`}</span>
             {stage.state === 'ready' && <button disabled={busy || executing || run.state === 'cancelled' || run.worktree_closed} onClick={() => void stageAction('start', { allow_failover: run.allow_failover })}><Play size={12}/>启动此阶段</button>}
             {['running', 'reviewing'].includes(stage.state) && <button className="danger" disabled={busy} onClick={() => void stageAction('cancel', { reason: '用户停止' })}><Square size={12}/>停止</button>}
           </div>
           <div className="config-line"><span>请求</span><code>{formatConfig(stage.requested_config)}</code></div>
           <div className="config-line"><span>实际</span><code>{stage.applied_config ? formatConfig(stage.applied_config) : '尚未应用'}</code></div>
-          <div className="row muted small wrap"><span>输入 {number(stage.usage?.input_tokens)}</span><span>输出 {number(stage.usage?.output_tokens)}</span><span>推理 {number(stage.usage?.reasoning_tokens)}</span><span>计量：{stage.usage?.quality || 'unknown'}</span></div>
+          <StageMetering usage={stage.usage}/>
           {!!stage.failover_attempts?.length && <details><summary>故障转移轨迹 · {stage.failover_attempts.length}</summary><pre>{JSON.stringify(stage.failover_attempts, null, 2)}</pre></details>}
         </div>
       </>}
@@ -209,17 +209,32 @@ export default function MissionControl({ preferred }: { preferred?: PoolEntry })
   </div>;
 }
 
-function formatConfig(c?: Config | null) { return c ? `${c.host} / ${c.model} / ${c.effort}` : '未知'; }
+function StageMetering({ usage }: { usage: Stage['usage'] }) {
+  const fields = [
+    { label: '输入', value: usage?.input_tokens }, { label: '输出', value: usage?.output_tokens },
+    { label: '推理', value: usage?.reasoning_tokens },
+  ];
+  const known = fields.filter(f => f.value != null);
+  if (!known.length) return <small className="muted">本阶段暂无 Token 计量</small>;
+  const missing = fields.filter(f => f.value == null);
+  return <div className="row muted small wrap" aria-label="阶段 Token 计量">
+    {known.map(f => <span key={f.label}>{f.label} {number(f.value)}</span>)}
+    {usage?.quality === 'estimated' && <span>估算值</span>}
+    {!!missing.length && <span>{missing.map(f => f.label).join('、')}未采集</span>}
+  </div>;
+}
+function formatConfig(c?: Config | null) { return c ? `${c.host} / ${c.model} / ${c.effort}` : '未记录配置'; }
 function ReviewPanel({ run, stage, fold, stageAction, busy }: { run?: Run; stage?: Stage; fold: () => void; stageAction: (action: string, body: object) => Promise<void>; busy: boolean }) {
   const { data, act } = useWorkbench();
   const [tab, setTab] = useState(0), [diff, setDiff] = useState<Diff | null>(null), [tree, setTree] = useState<FileTree | null>(null), [path, setPath] = useState(''), [content, setContent] = useState(''), [source, setSource] = useState(false);
+  const [diffError, setDiffError] = useState('');
   const [revision, setRevision] = useState(0);
   const [notes, setNotes] = useState(''), [merge, setMerge] = useState(false), [reviewOpen, setReviewOpen] = useState(false), [reviewer, setReviewer] = useState<Config>({ host: '', model: '', effort: 'default' });
   useEffect(() => { setPath(''); setNotes(''); setMerge(false); setDiff(null); }, [run?.run_id, stage?.stage_id, stage?.attempt]);
   useEffect(() => {
     const controller = new AbortController();
-    setDiff(null);
-    if (tab === 0 && run) void request<Diff>(`/runs/${enc(run.run_id)}/diff?path=${enc(path)}`, undefined, controller.signal).then(result => { if (!controller.signal.aborted) setDiff(result); }).catch(e => { if (!controller.signal.aborted) void act(() => Promise.reject(e)); });
+    setDiff(null); setDiffError('');
+    if (tab === 0 && run) void request<Diff>(`/runs/${enc(run.run_id)}/diff?path=${enc(path)}`, undefined, controller.signal).then(result => { if (!controller.signal.aborted) setDiff(result); }).catch(e => { if (!controller.signal.aborted) setDiffError((e as Error).message); });
     else if (tab === 1) void request<FileTree>('/files/tree?only_changed=false', undefined, controller.signal).then(setTree).catch(e => { if (!controller.signal.aborted) void act(() => Promise.reject(e)); });
     return () => controller.abort();
   }, [run?.run_id, run?.updated_at, stage?.stage_id, path, tab, act, revision]);
@@ -253,6 +268,7 @@ function ReviewPanel({ run, stage, fold, stageAction, busy }: { run?: Run; stage
           </div>}
           <textarea rows={2} aria-label="验收备注或退回原因" placeholder="验收备注 / 退回原因（退回时必填）" value={notes} onChange={e => setNotes(e.target.value)}/>
           {canMerge && <label className="small"><input type="checkbox" checked={merge} onChange={e => setMerge(e.target.checked)}/>合并并清理隔离 Worktree</label>}
+          {!diff?.snapshot && <small role="status" className="muted">{diffError ? '读取变更失败，刷新成功后可验收。' : diff ? '尚无可验收的变更快照，请刷新变更。' : '正在读取验收快照…'}</small>}
           <div className="row">
             <button disabled={busy} onClick={() => setRevision(n => n + 1)}>刷新变更</button>
             <button className="success-button" disabled={busy || !diff?.snapshot} onClick={() => void stageAction('verdict', { action: 'accept', expected_snapshot: diff?.snapshot, merge_worktree: canMerge && merge, notes })}><Check size={13}/>验收通过</button>
@@ -265,7 +281,10 @@ function ReviewPanel({ run, stage, fold, stageAction, busy }: { run?: Run; stage
       {run && !!diff?.files.length ? <>
         <div className="code-toolbar"><span className="truncate mono">{path || '全部变更'}</span><button onClick={() => setSource(!source)}>{source ? '查看 Diff' : '完整源码'}</button></div>
         <div className="code-view scroll select-text">{source ? <pre>{diff?.content || '选择文件以查看源码。'}</pre> : (diff?.diff || '').split('\n').map((line, i) => <div className={line.startsWith('+') ? 'diff-add' : line.startsWith('-') ? 'diff-remove' : line.startsWith('@@') ? 'diff-hunk' : ''} key={i}><span className="line-number">{i + 1}</span><code>{line || ' '}</code></div>)}</div>
-      </> : <Empty icon={<GitBranch size={28}/>} title={run ? '暂无文件变更' : '变更与证据，一处审查'}>选择任务后查看 Diff。<br/>执行提交后，在这里进行独立验收。</Empty>}
+      </> : <Empty icon={<GitBranch size={28}/>} title={!run ? '变更与证据，一处审查' : diffError ? '未能读取变更' : !diff ? '正在读取变更…' : '暂无文件变更'}>
+        {!run ? '选择任务后查看 Diff。' : diffError ? <>{diffError} {!reviewable && <button onClick={() => setRevision(n => n + 1)}>重新读取</button>}</> :
+          diff ? '当前任务暂无可展示的文件差异。' : '正在核对当前任务的变更记录。'}
+      </Empty>}
     </> : <>
       <div className="file-tree scroll">{tree?.entries.map(f => <button key={f.path} className={`file-row ${path === f.path ? 'selected' : ''}`} style={{ paddingLeft: 12 + f.depth * 14 }} disabled={f.kind === 'directory'} onClick={() => { setPath(f.path); void act(async () => setContent((await request<{ content: string }>(`/files/read?path=${enc(f.path)}`)).content)); }}>{f.kind === 'directory' ? <Folder size={13}/> : <FileCode2 size={13}/>}<span className="truncate">{f.name}</span><span className="success">{f.status}</span></button>)}{!tree?.entries.length && <Empty title="暂无项目文件">挂载本地项目目录后浏览。</Empty>}</div>
       {path && <div className="code-view scroll select-text"><div className="code-toolbar mono">{path}</div><pre>{content}</pre></div>}

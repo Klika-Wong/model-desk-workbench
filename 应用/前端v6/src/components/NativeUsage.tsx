@@ -44,13 +44,13 @@ export default function NativeUsage() {
   return <section className="native-usage">
     <div className="section-heading"><div><h2>本机原生用量</h2><p className="muted small">本地脚本同步，每 60 秒刷新；不调用模型。</p></div>
       <button disabled={busy} onClick={() => void sync()}><RefreshCw size={14} className={busy ? 'spin' : ''}/>{busy ? '同步中…' : '同步记录'}</button></div>
-    {report && <table className="native-table"><thead><tr><th>客户端</th><th>项目输入 Token</th><th>项目输出 Token</th><th>本次读取</th></tr></thead><tbody>{report.sources.map(row => <tr key={row.name}><td>{row.name}</td><td>{number(row.name === 'OpenCode' ? totals?.input : row.input_tokens)}</td><td>{number(row.name === 'OpenCode' ? totals?.output : row.output_tokens)}</td><td>{row.imported != null && `新增 ${row.imported} 条 · `}{row.note}</td></tr>)}</tbody></table>}
-    <h3>OpenCode 会话与额度</h3><div className="native-counters">
+    {report && <table className="native-table"><thead><tr><th>客户端</th><th>项目输入 Token</th><th>项目输出 Token</th><th>本次读取</th></tr></thead><tbody>{report.sources.map(row => <tr key={row.name}><td>{row.name}</td>{(row.name === 'OpenCode' ? totals == null : row.input_tokens == null && row.output_tokens == null) ? <td colSpan={2}>暂无计量</td> : <><td>{number(row.name === 'OpenCode' ? totals?.input : row.input_tokens)}</td><td>{number(row.name === 'OpenCode' ? totals?.output : row.output_tokens)}</td></>}<td>{row.imported != null && `新增 ${row.imported} 条 · `}{row.note}</td></tr>)}</tbody></table>}
+    <h3>OpenCode 会话与额度</h3>{!totals && snapshot?.usage_status !== 'available' ? <p className="muted">尚无 OpenCode 会话计量。</p> : <div className="native-counters">
       <div><span>输入 Token</span><strong>{number(totals?.input)}</strong></div>
       <div><span>输出 Token</span><strong>{number(totals?.output)}</strong></div>
       <div><span>缓存读取</span><strong>{number(totals?.cache.read)}</strong></div>
       <div><span>会话数</span><strong>{snapshot?.usage_status === 'available' ? number(snapshot.stats?.sessions ?? snapshot.sessions.length) : '未知'}</strong></div>
-    </div>
+    </div>}
     <p className="small muted">{snapshot?.scope === 'git_project' ? '口径：当前 Git 项目的原生汇总，包含同项目的其他目录。' : '口径：当前工作目录的原生会话累计。'}
       {' '}与工作台调用台账可能重叠，不相加。{snapshot?.truncated && '会话列表已达上限。'}</p>
     {snapshot?.stats?.models?.length ? <details><summary>按型号查看原生记录</summary><table className="native-table"><thead><tr><th>型号 / 强度</th><th>步骤</th><th>输入</th><th>输出</th><th>推理</th></tr></thead><tbody>{snapshot.stats.models.map((m, i) => <tr key={i}><td>{m.model.providerID}/{m.model.id} {m.model.variant}</td><td>{number(m.steps)}</td><td>{number(m.tokens.input)}</td><td>{number(m.tokens.output)}</td><td>{number(m.tokens.reasoning)}</td></tr>)}</tbody></table></details> : null}

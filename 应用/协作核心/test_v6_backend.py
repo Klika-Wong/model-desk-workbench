@@ -242,6 +242,47 @@ class V6BackendTests(unittest.TestCase):
             manager.start(run["run_id"], "s2")
         self.assertEqual(len(self.store.ledger.export()["calls"]), 1)
 
+    def test_bounded_subscribers_replay_and_independent_snapshot(self):
+        bus = EventBus(history_size=8)
+        fast, stalled = bus.subscribe(), bus.subscribe()
+        for number in range(3000):
+            message = bus.publish("run_chunk", dict(text=str(number)))
+            self.assertEqual(fast.get_nowait(), message)
+        self.assertLessEqual(stalled.qsize(), 8)
+        self.assertEqual(stalled.get_nowait()["event"], "stream_reset")
+        recent = bus.subscribe("2998")
+        self.assertEqual([recent.get_nowait()["id"] for _ in range(2)], ["2999", "3000"])
+        terminal = TerminalManager(self.root, bus)
+        snapshot = dict(runs=self.store.list_runs(), terminal=terminal.status("default"))
+
+        class Request:
+            headers = {"last-event-id": "1"}
+
+            async def is_disconnected(self):
+                return False
+
+        async def recover():
+            snapshots = []
+            def snapshot_during_publication():
+                snapshots.append(True)
+                if len(snapshots) == 1:
+                    bus.publish("run_updated", {"run": {"state": "submitted"}})
+                bus.publish("run_chunk", {"text": "before the cut"})
+                return snapshot
+            stream = bus.events(Request(), snapshot_during_publication)
+            self.assertEqual((await anext(stream))["event"], "ping")
+            item = await anext(stream)
+            self.assertEqual((item["event"], item["id"]), ("stream_reset", "3003"))
+            self.assertEqual(len(snapshots), 2)
+            self.assertEqual(json.loads(item["data"]), snapshot)
+            bus.publish("terminal_exit", dict(session_id="default", exit_code=0))
+            self.assertEqual((await anext(stream))["event"], "terminal_exit")
+            await stream.aclose()
+
+        asyncio.run(recover())
+        self.assertEqual(bus.clients, {fast, stalled, recent})
+        self.assertFalse(snapshot["terminal"]["running"])
+
     def test_project_events_and_terminal_sessions_are_isolated(self):
         other = Path(self.temp.name) / "other"
         other.mkdir()
@@ -834,6 +875,7 @@ class V6BackendTests(unittest.TestCase):
         self.assertTrue(any(e["event"] == "terminal_chunk" and "真实输出" in e["data"]["text"] for e in events))
         self.assertTrue(any(e["event"] == "terminal_chunk" and e["data"]["stream"] == "stderr" for e in events))
         self.assertFalse(any("#< CLIXML" in e["data"].get("text", "") for e in events))
+        self.assertEqual(events[0]["event"], "terminal_started")
         self.assertEqual(events[-1]["event"], "terminal_exit")
         self.assertEqual(events[-1]["data"]["exit_code"], 0)
         terminal.execute("default", "Write-Output (Get-Location).Path; Start-Sleep -Seconds 30")

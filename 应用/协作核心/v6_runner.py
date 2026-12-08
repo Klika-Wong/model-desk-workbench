@@ -33,8 +33,9 @@ class EventBus:
     def __init__(self, history_size=512):
         self.lock = threading.RLock()
         self.clients = set()
-        self.history = deque(maxlen=history_size)
+        self.history = deque(maxlen=max(1, history_size))
         self.serial = 0
+        self.state_serial = 0
         self.closed = threading.Event()
 
     def close(self):
@@ -43,16 +44,48 @@ class EventBus:
     def publish(self, event, data):
         with self.lock:
             self.serial += 1
+            if event in ("run_updated", "terminal_started", "terminal_exit"):
+                self.state_serial = self.serial
             message = {"event": event, "data": data, "id": str(self.serial)}
             self.history.append(message)
             for target in tuple(self.clients):
-                target.put_nowait(message)
+                try:
+                    target.put_nowait(message)
+                except queue.Full:
+                    self._reset(target)
             return message
 
-    def subscribe(self, last_id=None):
-        target = queue.Queue()
+    @staticmethod
+    def _drain(target):
+        while True:
+            try:
+                target.get_nowait()
+            except queue.Empty:
+                break
+
+    def _reset(self, target):
+        self._drain(target)
+        target.put_nowait({"event": "stream_reset", "data": {}, "id": str(self.serial)})
+
+    def _recover(self, target, snapshot):
         with self.lock:
-            if last_id is not None:
+            version = self.state_serial
+        data = snapshot()
+        with self.lock:
+            if version != self.state_serial:
+                # A durable update crossed the read. Retry without blocking publishers.
+                self._reset(target)
+                return None
+            self._drain(target)
+            return {"event": "stream_reset", "data": data, "id": str(self.serial)}
+
+    def subscribe(self, last_id=None):
+        target = queue.Queue(maxsize=self.history.maxlen)
+        with self.lock:
+            oldest = int(self.history[0]["id"]) if self.history else self.serial + 1
+            if last_id and not oldest - 1 <= int(last_id) <= self.serial:
+                self._reset(target)
+            elif last_id:
                 for event in self.history:
                     if int(event["id"]) > int(last_id):
                         target.put_nowait(event)
@@ -63,7 +96,7 @@ class EventBus:
         with self.lock:
             self.clients.discard(target)
 
-    async def events(self, request):
+    async def events(self, request, snapshot):
         target = self.subscribe(request.headers.get("last-event-id"))
         last_ping = time.monotonic()
         try:
@@ -71,6 +104,10 @@ class EventBus:
             while not self.closed.is_set() and not await request.is_disconnected():
                 try:
                     item = target.get_nowait()
+                    if item["event"] == "stream_reset":
+                        item = await asyncio.to_thread(self._recover, target, snapshot)
+                        if item is None:
+                            continue
                     yield dict(item, data=dumps(item["data"]))
                 except queue.Empty:
                     if time.monotonic() - last_ping >= 15:
@@ -1020,8 +1057,16 @@ class TerminalManager:
                 self.bus.publish("terminal_exit", dict(session_id=session_id, exit_code=code, cwd=state["cwd"]))
             worker = threading.Thread(target=collect, daemon=True)
             state["thread"] = worker
+            self.bus.publish("terminal_started", dict(session_id=session_id, cwd=starting_cwd))
             worker.start()
             return dict(started=True, cwd=starting_cwd)
+
+    def status(self, session_id):
+        with self.lock:
+            state = self.sessions.get(session_id, {})
+            proc = state.get("proc")
+            return dict(session_id=session_id, cwd=state.get("cwd", str(self.project)),
+                        running=proc is not None and proc.poll() is None)
 
     def _chunk(self, sid, state, stream, text):
         self.bus.publish("terminal_chunk", dict(session_id=sid, stream=stream, text=text, cwd=state["cwd"]))

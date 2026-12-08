@@ -19,6 +19,7 @@ export default function AntigravityChat({ active, project, openQuota, selectedTa
 }) {
   const [state, setState] = useState<Chat>();
   const [error, setError] = useState('');
+  const [connectionError, setConnectionError] = useState('');
   const [tasks, setTasks] = useState<{id: string; title: string}[]>([]);
   const [taskError, setTaskError] = useState('');
   const boundTask = tasks.find(t => t.id === state?.topic)?.id || '';
@@ -48,9 +49,12 @@ export default function AntigravityChat({ active, project, openQuota, selectedTa
       if (!acting.current) {
         try {
           const next = await request<Chat>('/agy/state?project=' + encodeURIComponent(project), undefined, controller.signal);
-          if (!controller.signal.aborted && ticket === sequence.current) setState(next);
+          if (!controller.signal.aborted && ticket === sequence.current) {
+            setState(next);
+            setConnectionError('');
+          }
         } catch (e) {
-          if (!controller.signal.aborted && ticket === sequence.current) setError((e as Error).message);
+          if (!controller.signal.aborted && ticket === sequence.current) setConnectionError((e as Error).message);
         }
       }
       if (!controller.signal.aborted) timer = window.setTimeout(poll, 800);
@@ -69,6 +73,7 @@ export default function AntigravityChat({ active, project, openQuota, selectedTa
     try {
       const next = await request<Chat>('/agy/' + op, { project, session: state?.session, ...body });
       setState(next);
+      setConnectionError('');
       if (op === 'connect' || op === 'close') selectTask(undefined);
       if (op === 'prompt') { setInput(''); follow.current = true; }
     } catch (e) { setError((e as Error).message); }
@@ -94,6 +99,7 @@ export default function AntigravityChat({ active, project, openQuota, selectedTa
       <button onClick={openQuota}>查看账号额度</button>
       {state?.usage?.size ? <small>上下文 {state.usage.used ?? '—'} / {state.usage.size}</small> : null}
     </header>
+    {connectionError && <p role="alert" className="error-inline">{connectionError}</p>}
     {(error || state?.error) && <p role="alert" className="error-inline">{error || state?.error}</p>}
     <div className="agy-transcript scroll" ref={output} onScroll={e => {
       const el = e.currentTarget; follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;

@@ -19,7 +19,17 @@ export default function App() {
   const { data, error, loading, refresh, epoch, switching, selectProject, act } = useWorkbench();
   const [workspace, setWorkspace] = useState(0), [theme, setTheme] = useState(() => readLocal('workspace-theme', 'dark'));
   const [command, setCommand] = useState(false), [handoff, setHandoff] = useState(false), [full, setFull] = useState(false);
-  const [collapsed, setCollapsed] = useState(() => typeof window !== 'undefined' && window.innerHeight <= 800), [terminalHeight, setTerminalHeight] = useState(220), [preferred, setPreferred] = useState<PoolEntry>();
+  const [shortWindow, setShortWindow] = useState(() => typeof window !== 'undefined' && window.innerHeight <= 800);
+  const [terminalPreference, setCollapsed] = useState<boolean | null>(null);
+  const collapsed = terminalPreference ?? shortWindow;
+  useEffect(() => {
+    const media = window.matchMedia('(max-height: 800px)');
+    const onChange = () => setShortWindow(media.matches);
+    media.addEventListener('change', onChange);
+    onChange();
+    return () => media.removeEventListener('change', onChange);
+  }, []);
+  const [terminalHeight, setTerminalHeight] = useState(220), [preferred, setPreferred] = useState<PoolEntry>();
   const [chatProject, setChatProject] = useState('');
   const project = data?.active_project.path || '';
   const openChat = () => { if (project && !switching) { navigate(0); setChatProject(project); requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('#project-chat textarea')?.focus()); } };
@@ -67,11 +77,11 @@ export default function App() {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setCommand(v => !v); return; }
       if (typing) return;
       if (e.altKey && ['1', '2', '3', '4', '5'].includes(e.key)) { e.preventDefault(); navigate(Number(e.key) - 1); }
-      if (workspace !== 2 && e.ctrlKey && e.code === 'Backquote') { e.preventDefault(); if (full) setFull(false); else setCollapsed(v => !v); }
+      if (workspace !== 2 && e.ctrlKey && e.code === 'Backquote') { e.preventDefault(); if (full) setFull(false); else setCollapsed(!collapsed); }
       if (e.key === '/' && workspace === 1) { e.preventDefault(); document.querySelector<HTMLButtonElement>('.mission-switcher button[data-pane="queue"]')?.click(); requestAnimationFrame(() => document.querySelector<HTMLInputElement>('input[aria-label="筛选任务"]')?.focus()); }
     };
     window.addEventListener('keydown', handler); return () => window.removeEventListener('keydown', handler);
-  }, [full, workspace, navigate]);
+  }, [full, workspace, navigate, collapsed]);
   const closeCommand = useCallback(() => setCommand(false), []);
   const toggleTheme = () => setTheme(t => t === 'dark' ? 'light' : 'dark');
   return <div className="app-shell workspace-shell">

@@ -86,13 +86,20 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     const receive = (type: string) => (event: MessageEvent) => {
       if (!active || version !== streamEpoch.current || needsSnapshot.current) return;
       try {
-        const payload = JSON.parse(event.data); const item: StreamEvent = { ...payload, type, id: ++serial.current };
+        const payload = JSON.parse(event.data);
+        if (type === 'stream_reset') {
+          setRuns(payload.runs);
+          setEvents([{ ...payload.terminal, type, id: ++serial.current }]);
+          notify('部分实时输出已省略，已同步当前项目的任务和终端状态。');
+          return;
+        }
+        const item: StreamEvent = { ...payload, type, id: ++serial.current };
         if (type === 'run_updated' && payload.run) upsertRun(payload.run);
         if (type === 'run_chunk') setRuns(all => all.map(run => run.run_id !== payload.run_id ? run : { ...run, stages: run.stages.map(stage => stage.stage_id !== payload.stage_id || (stage.attempt || 1) !== (payload.attempt || 1) ? stage : { ...stage, ...(payload.stream === 'stdout' ? { output: (stage.output || '') + payload.text } : payload.stream === 'stderr' ? { stderr: (stage.stderr || '') + payload.text } : {}) }) }));
         setEvents(all => [...all.slice(-1499), item]);
       } catch { notify('收到无法解析的实时事件，请刷新连接。', true); }
     };
-    ['run_chunk', 'run_updated', 'terminal_chunk', 'terminal_exit'].forEach(type => source.addEventListener(type, receive(type)));
+    ['run_chunk', 'run_updated', 'terminal_started', 'terminal_chunk', 'terminal_exit', 'stream_reset'].forEach(type => source.addEventListener(type, receive(type)));
     return () => { active = false; source.close(); setConnected(false); };
   }, [epoch, act, notify, refreshRuns, upsertRun]);
   return <Context.Provider value={{ data, runs, events, connected, loading, error, epoch, refresh, refreshRuns, selectProject, switching, upsertRun, notify, act }}>{children}<div className="toast-stack" aria-live="polite">{toasts.map(t => <button className={`toast ${t.error ? 'error' : ''}`} key={t.id} onClick={() => setToasts(all => all.filter(x => x.id !== t.id))}>{t.error ? '!' : '✓'} {t.message}<span>×</span></button>)}</div></Context.Provider>;

@@ -56,6 +56,8 @@ Each client uses its own installation, sign-in, and quota. Under **记忆来源*
 
 Under **全局 → 模型用量与网关 → 网关与网络代理**, choose the system proxy, a direct connection, or a local HTTP proxy for newly dispatched CLI tasks. System mode combines environment and Windows proxy exceptions. List individual hosts in `NO_PROXY` when a wildcard exception needs a direct route.
 
+Only the local HTTP proxy mode requires a port between 1 and 65535. Saving system or direct mode preserves the previously saved local port.
+
 To run the Anthropic Messages-compatible local gateway separately, stop the desktop gateway, wait for its port to be released, and double-click **启动模型网关.cmd**. It uses the configured WorkBuddy or Magpie upstream. Press Ctrl+C to stop it. Check port connectivity, model discovery, and an actual inference call separately.
 
 </details>

@@ -548,7 +548,12 @@ def create_app(project, *, auth_nonce=None, runner_override=None, hosts_override
         last_id = request.headers.get("last-event-id", "")
         if last_id and not last_id.isdecimal():
             return JSONResponse(dict(ok=False, error="事件游标格式错误"), status_code=400)
-        return EventSourceResponse(service.bus.events(request), ping=15)
+        ctx = service.context()
+
+        def snapshot():
+            return dict(runs=ctx["store"].list_runs(), terminal=ctx["terminal"].status("default"))
+
+        return EventSourceResponse(ctx["bus"].events(request, snapshot), ping=15)
 
     async def index(request):
         target = dist / "index.html"
