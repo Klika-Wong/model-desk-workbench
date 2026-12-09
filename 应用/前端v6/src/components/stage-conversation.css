@@ -12,7 +12,7 @@
   align-items: center;
   gap: 6px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 0.6875rem;
 }
 .stage-instruction p, .stage-detail-body p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .stage-instruction p { margin: 5px 0 0; }
@@ -43,10 +43,10 @@
 }
 .stage-dialog header > div { min-width: 0; }
 .stage-dialog header small { display: block; color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.stage-dialog header h2 { font-size: 17px; margin: 3px 0 0; }
+.stage-dialog header h2 { font-size: 1.0625rem; margin: 3px 0 0; }
 .stage-dialog header button { flex-shrink: 0; }
 .stage-detail-body { overflow: auto; padding: 0 18px 16px; overflow-wrap: anywhere; }
-.stage-detail-body h3 { margin: 15px 0 8px; font-size: 13px; }
+.stage-detail-body h3 { margin: 15px 0 8px; font-size: 0.8125rem; }
 .stage-detail-body ul { padding-left: 16px; list-style: disc; }
 .stage-detail-body li small { display: block; color: var(--muted); }
 .stage-detail-body .stage-diff { white-space: pre-wrap; background: var(--bg); padding: 10px; }

@@ -7,7 +7,7 @@ export async function pauseProjectWrites() {
 }
 export function resumeProjectWrites() { switching = false; }
 export async function request<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-  if (body === undefined || path === '/projects/select') return fetchJson<T>(path, body, signal);
+  if (body === undefined || path === '/projects/select' || path === '/projects/remove') return fetchJson<T>(path, body, signal);
   if (switching) throw new Error('正在切换工作目录，请稍后再试。');
   const write = fetchJson<T>(path, body, signal);
   activeWrites.add(write);

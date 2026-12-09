@@ -385,8 +385,12 @@ def run_gemini_stage(project_root, stage, handoff, *, executable=None, timeout=1
     model = str(stage["model"])
     if stage.get("effort", "default") != "default":
         raise ValueError("Gemini CLI 阶段仅支持默认思考档次")
+    from harness_keys import BoundOutput, launch_env
+    base = _opencode_proxy_env()
+    env = launch_env("gemini", base)
+    bound_output = BoundOutput("gemini", base, env)
     catalog = subprocess.run(
-        [*command, "--list-models"], cwd=str(proj), env=_opencode_proxy_env(), capture_output=True,
+        [*command, "--list-models"], cwd=str(proj), env=env, capture_output=True,
         text=True, encoding="utf-8", errors="replace", timeout=15,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -410,12 +414,14 @@ def run_gemini_stage(project_root, stage, handoff, *, executable=None, timeout=1
         proc = subprocess.run(
             [*command, "--model", model, "--approval-mode", "default",
              "--output-format", "json", "--prompt", prompt],
-            cwd=str(proj), env=_opencode_proxy_env(), stdin=subprocess.DEVNULL, capture_output=True,
+            cwd=str(proj), env=env, stdin=subprocess.DEVNULL, capture_output=True,
             text=True, encoding="utf-8", errors="replace", timeout=timeout,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         data = json.loads(proc.stdout) if proc.stdout.strip() else {}
         output = data.get("response") if isinstance(data, dict) else None
+        if isinstance(output, str):
+            output = bound_output.clean(output)
         ok = proc.returncode == 0 and isinstance(output, str) and bool(output.strip()) and not data.get("error")
         auth_required = isinstance(data, dict) and (data.get("error") or {}).get("code") == 41
         error = "" if ok else ("请先在终端运行 gemini 完成 Google 登录" if auth_required

@@ -88,6 +88,58 @@ class V6BackendTests(unittest.TestCase):
         self.git("add", ".gitignore", "base.txt")
         self.git("commit", "-m", "baseline")
 
+    def test_registered_directory_hierarchy_and_removal(self):
+        from worktree_runner import add_workspace_root
+        parent = self.root.parent / "58"
+        child = parent / "apps" / "website-review-platform"
+        neighbor = self.root.parent / "580"
+        child.mkdir(parents=True)
+        neighbor.mkdir()
+        client, app = self.client()
+        for folder in (child, neighbor, parent):
+            add_workspace_root(self.root, folder)
+        marker = child / "keep.txt"
+        marker.write_text("keep", encoding="utf-8")
+        (parent / ".workbench").mkdir()
+        (parent / ".workbench/rules.md").write_text("---\nretention_days: 70\nversion_control: none\n---", encoding="utf-8")
+        (child / ".workbench").mkdir()
+        (child / ".workbench/rules.md").write_text("---\nretention_days: 90\n---", encoding="utf-8")
+        python = parent / ".venv/Scripts/python.exe"
+        python.parent.mkdir(parents=True)
+        python.touch()
+        with client:
+            def rows():
+                return {r["path"]: r for r in client.get("/api/v6/bootstrap").json()["projects"]}
+            def post(op, path):
+                return client.post("/api/v6/projects/" + op, json=dict(path=str(path)))
+            initial = rows()
+            self.assertEqual(initial[str(child)]["parent_path"], str(parent))
+            self.assertEqual(initial[str(child)]["relative_label"], str(child.relative_to(parent)))
+            self.assertIsNone(initial[str(neighbor)]["parent_path"])
+            self.assertTrue(initial[str(self.root)]["primary"])
+            self.assertFalse(post("remove", self.root).json()["ok"])
+            with patch("v6_server.os.startfile", create=True) as open_folder:
+                self.assertTrue(post("open", child).json()["ok"])
+                self.assertFalse(post("open", child.parent).json()["ok"])
+                open_folder.assert_called_once_with(str(child), "explore")
+            post("select", child).raise_for_status()
+            view = client.get("/api/v6/files/tree").json()
+            self.assertEqual(view["rules"]["values"]["retention_days"], 90)
+            self.assertEqual(view["rules"]["values"]["version_control"], "none")
+            self.assertIn(str(parent), view["rules"]["sources"]["version_control"])
+            self.assertEqual(view["env"]["python_executable"], str(python))
+            self.assertEqual(post("remove", child).json()["active_project"]["path"], str(parent))
+            self.assertNotIn(str(child), rows())
+            post("select", child).raise_for_status()
+            self.assertEqual(post("remove", parent).json()["active_project"]["path"], str(child))
+            self.assertIsNone(rows()[str(child)]["parent_path"])
+            self.assertEqual(marker.read_text(encoding="utf-8"), "keep")
+            neighbor.rmdir()
+            self.assertFalse(rows()[str(neighbor)]["available"])
+            self.assertFalse(post("open", neighbor).json()["ok"])
+            self.assertTrue(post("remove", neighbor).json()["ok"])
+            self.assertEqual(post("remove", child).json()["active_project"]["path"], str(self.root))
+
     def test_stale_task_writes_never_reach_active_project(self):
         client, app = self.client()
         other = Path(self.temp.name) / "other"

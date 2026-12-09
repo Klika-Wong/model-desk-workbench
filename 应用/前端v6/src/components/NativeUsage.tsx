@@ -1,3 +1,4 @@
+import { uiText, uiLocale } from '../i18n';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { number, request } from '../api/client';
@@ -42,21 +43,22 @@ export default function NativeUsage() {
     cache: { read: sum.cache.read + s.tokens.cache.read, write: sum.cache.write + s.tokens.cache.write }
   }), { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }) : null);
   return <section className="native-usage">
-    <div className="section-heading"><div><h2>本机原生用量</h2><p className="muted small">本地脚本同步，每 60 秒刷新；不调用模型。</p></div>
-      <button disabled={busy} onClick={() => void sync()}><RefreshCw size={14} className={busy ? 'spin' : ''}/>{busy ? '同步中…' : '同步记录'}</button></div>
-    {report && <table className="native-table"><thead><tr><th>客户端</th><th>项目输入 Token</th><th>项目输出 Token</th><th>本次读取</th></tr></thead><tbody>{report.sources.map(row => <tr key={row.name}><td>{row.name}</td>{(row.name === 'OpenCode' ? totals == null : row.input_tokens == null && row.output_tokens == null) ? <td colSpan={2}>暂无计量</td> : <><td>{number(row.name === 'OpenCode' ? totals?.input : row.input_tokens)}</td><td>{number(row.name === 'OpenCode' ? totals?.output : row.output_tokens)}</td></>}<td>{row.imported != null && `新增 ${row.imported} 条 · `}{row.note}</td></tr>)}</tbody></table>}
-    <h3>OpenCode 会话与额度</h3>{!totals && snapshot?.usage_status !== 'available' ? <p className="muted">尚无 OpenCode 会话计量。</p> : <div className="native-counters">
-      <div><span>输入 Token</span><strong>{number(totals?.input)}</strong></div>
-      <div><span>输出 Token</span><strong>{number(totals?.output)}</strong></div>
-      <div><span>缓存读取</span><strong>{number(totals?.cache.read)}</strong></div>
-      <div><span>会话数</span><strong>{snapshot?.usage_status === 'available' ? number(snapshot.stats?.sessions ?? snapshot.sessions.length) : '未知'}</strong></div>
+    <div className="section-heading"><div><h2>{uiText("原生用量采集")}</h2><p className="muted small">{uiText("项目 ·")}{data?.active_project.name}{uiText(" · 打开本页时每 60 秒刷新")}</p></div>
+      <button disabled={busy} onClick={() => void sync()}><RefreshCw size={14} className={busy ? 'spin' : ''}/>{busy ? uiText('同步中…') : uiText('同步记录')}</button></div>
+    {report && <table className="native-table"><thead><tr><th>{uiText("客户端")}</th><th>{uiText("项目输入 Token")}</th><th>{uiText("项目输出 Token")}</th><th>{uiText("本次读取")}</th></tr></thead><tbody>{report.sources.map(row => <tr key={row.name}><td>{row.name}</td>{(row.name === 'OpenCode' ? totals == null : row.input_tokens == null && row.output_tokens == null) ? <td colSpan={2}>{uiText("暂无计量")}</td> : <><td>{number(row.name === 'OpenCode' ? totals?.input : row.input_tokens)}</td><td>{number(row.name === 'OpenCode' ? totals?.output : row.output_tokens)}</td></>}<td>{row.imported != null && (uiText("新增 ") + (row.imported) + uiText(" 条 · "))}{row.note}</td></tr>)}</tbody></table>}
+    <section className="native-breakdown"><h3>{uiText("OpenCode 项目会话")}</h3>{!totals && snapshot?.usage_status !== 'available' ? <p className="muted">{uiText("尚无 OpenCode 会话计量。")}</p> : <div className="native-counters">
+      <div><span>{uiText("输入 Token")}</span><strong>{number(totals?.input)}</strong></div>
+      <div><span>{uiText("输出 Token")}</span><strong>{number(totals?.output)}</strong></div>
+      <div><span>{uiText("缓存读取")}</span><strong>{number(totals?.cache.read)}</strong></div>
+      <div><span>{uiText("会话数")}</span><strong>{snapshot?.usage_status === 'available' ? number(snapshot.stats?.sessions ?? snapshot.sessions.length) : uiText('未知')}</strong></div>
     </div>}
-    <p className="small muted">{snapshot?.scope === 'git_project' ? '口径：当前 Git 项目的原生汇总，包含同项目的其他目录。' : '口径：当前工作目录的原生会话累计。'}
-      {' '}与工作台调用台账可能重叠，不相加。{snapshot?.truncated && '会话列表已达上限。'}</p>
-    {snapshot?.stats?.models?.length ? <details><summary>按型号查看原生记录</summary><table className="native-table"><thead><tr><th>型号 / 强度</th><th>步骤</th><th>输入</th><th>输出</th><th>推理</th></tr></thead><tbody>{snapshot.stats.models.map((m, i) => <tr key={i}><td>{m.model.providerID}/{m.model.id} {m.model.variant}</td><td>{number(m.steps)}</td><td>{number(m.tokens.input)}</td><td>{number(m.tokens.output)}</td><td>{number(m.tokens.reasoning)}</td></tr>)}</tbody></table></details> : null}
-    <div className="quota-line"><strong>订阅额度</strong>{!snapshot?.limits ? <span className="muted">{snapshot?.limits_status === 'not_reported' ? '原生接口未返回额度；Go / Console 未登录或此账户不适用。' : '暂无可用额度快照。'}第三方订阅余额不能从 Token 推算。</span> :
-      <div>{Object.entries(snapshot.limits.go || {}).map(([name, meter]) => <p key={name}>{name}：已用 {meter.percent}% · 重置 {new Date(meter.resetsAt).toLocaleString('zh-CN')}</p>)}{snapshot.limits.budgets.map(b => <p key={b.id}>预算 ${b.spent} / ${b.limit} · 重置 {new Date(b.resetsAt).toLocaleString('zh-CN')}</p>)}</div>}</div>
+    <p className="small muted">{snapshot?.scope === 'git_project' ? uiText('口径：当前 Git 项目的原生汇总，包含同项目的其他目录。') : uiText('口径：当前工作目录的原生会话累计。')}
+      {' '}{uiText("与工作台调用台账可能重叠，不相加。")}{snapshot?.truncated && uiText('会话列表已达上限。')}</p>
+    {snapshot?.stats?.models?.length ? <details><summary>{uiText("按型号查看原生记录")}</summary><table className="native-table"><thead><tr><th>{uiText("型号 / 强度")}</th><th>{uiText("步骤")}</th><th>{uiText("输入")}</th><th>{uiText("输出")}</th><th>{uiText("推理")}</th></tr></thead><tbody>{snapshot.stats.models.map((m, i) => <tr key={i}><td>{m.model.providerID}/{m.model.id} {m.model.variant}</td><td>{number(m.steps)}</td><td>{number(m.tokens.input)}</td><td>{number(m.tokens.output)}</td><td>{number(m.tokens.reasoning)}</td></tr>)}</tbody></table></details> : null}
+    <div className="quota-line"><strong>{uiText("OpenCode 账号订阅额度")}</strong>{!snapshot?.limits ? <span className="muted">{snapshot?.limits_status === 'not_reported' ? uiText('原生接口未返回额度；Go / Console 未登录或此账户不适用。') : uiText('暂无可用额度快照。')}{uiText("第三方订阅余额不能从 Token 推算。")}</span> :
+      <div>{Object.entries(snapshot.limits.go || {}).map(([name, meter]) => <p key={name}>{name}{uiText("：已用")}{meter.percent}{uiText("% · 重置")}{new Date(meter.resetsAt).toLocaleString(uiLocale())}</p>)}{snapshot.limits.budgets.map(b => <p key={b.id}>{uiText("预算 $")}{b.spent} / ${b.limit}{uiText(" · 重置")}{new Date(b.resetsAt).toLocaleString(uiLocale())}</p>)}</div>}</div>
     {snapshot?.errors.map(e => <p key={e} className="danger small">{e}</p>)}
-    <small className="muted">最近观测：{snapshot ? new Date(snapshot.observed_at).toLocaleString('zh-CN') : '尚未同步'}</small>
+    <small className="muted">{uiText("最近观测：")}{snapshot ? new Date(snapshot.observed_at).toLocaleString(uiLocale()) : uiText('尚未同步')}</small>
+    </section>
   </section>;
 }

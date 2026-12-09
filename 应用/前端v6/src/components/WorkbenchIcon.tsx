@@ -1,3 +1,4 @@
+import { uiText } from '../i18n';
 import type { ReactNode } from 'react';
 
 const glyphs = {
@@ -22,7 +23,7 @@ export function WorkbenchIcon({ name, size = 16, label, className }: {
 }) {
   return <svg className={className} width={size} height={size} viewBox="0 0 20 20"
     fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"
-    focusable="false" aria-hidden={label ? undefined : true} role={label ? 'img' : undefined} aria-label={label}>
+    focusable="false" aria-hidden={label ? undefined : true} role={label ? 'img' : undefined} aria-label={uiText(label)}>
     {glyphs[name]}
   </svg>;
 }

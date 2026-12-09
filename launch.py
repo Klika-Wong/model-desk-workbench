@@ -14,17 +14,8 @@ def start_local(port, command):
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def start_magpie():
-    settings = Path(os.environ["LOCALAPPDATA"]) / "PersonalWorkbench"
-    magpie = settings / "magpie.exe"
-    if magpie.is_file() and (settings / "magpie-key.dpapi").is_file():
-        start_local(3425, [str(home / ".runtime/venv/Scripts/pythonw.exe"),
-                           str(home / "应用/协作核心/magpie_offline.py")])
-
-
 def start_services():
     from first_use import network
-    start_magpie()
     if not network()["gateway"]:
         return
     start_local(18779, [str(home / ".runtime/venv/Scripts/pythonw.exe"),
@@ -44,9 +35,26 @@ if __name__ == "__main__":
             probe.settimeout(.4)
             if probe.connect_ex(("127.0.0.1", workbuddy_gateway.PORT)) == 0:
                 sys.exit("本机网关端口已被占用。请检查已开的网关或占用端口的程序。")
-        start_magpie()
         print("独立模型网关：" + workbuddy_gateway.BASE + "。按 Ctrl+C 停止。", flush=True)
         workbuddy_gateway.serve(standalone=True)
         sys.exit(0)
+    sys.path.insert(0, str(home / "应用/协作核心"))
+    from first_use import proxy_env
+    configured_env = proxy_env()
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+        os.environ.pop(key,None)
+    for key, value in configured_env.items():
+        if key.upper() in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+            os.environ[key] = value
     main = runpy.run_path(str(home / "应用" / "桌面程序" / "main.py"))["main"]
-    raise SystemExit(main(start_services))
+    def desktop_services():
+        import threading
+        from machine_status import start_harness
+        def launch_optional():
+            try:
+                start_harness()
+            except (OSError, subprocess.SubprocessError):
+                pass
+        threading.Thread(target=launch_optional, daemon=True).start()
+        start_services()
+    raise SystemExit(main(desktop_services))

@@ -1,5 +1,6 @@
+import { uiText } from '../i18n';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowDown, Check, Copy, FileCode2, Folder, GitBranch, ListFilter, PanelRightClose, PanelRightOpen, Play, Plus, RefreshCw, Search, ShieldCheck, Square, TerminalSquare } from 'lucide-react';
+import { ArrowDown, Check, Copy, FileCode2, Folder, GitBranch, ListFilter, PanelRightClose, PanelRightOpen, Play, Plus, RefreshCw, Search, ShieldCheck, Square } from 'lucide-react';
 import { useWorkbench } from '../store';
 import { enc, number, readLocal, request, saveLocal, time } from '../api/client';
 import type { Config, FileTree, PoolEntry, Run, Stage } from '../types/v6';
@@ -19,7 +20,7 @@ const compactQuery = '(max-width: 1000px)';
 export default function MissionControl({ preferred }: { preferred?: PoolEntry }) {
   const { runs, events, data, refreshRuns, upsertRun, act } = useWorkbench();
   const [selected, setSelected] = useState(''), [stageId, setStageId] = useState(''), [filter, setFilter] = useState('全部'), [q, setQ] = useState('');
-  const [left, setLeft] = useState(readLocal('left-width', 290)), [right, setRight] = useState(readLocal('right-width', 380)), [fold, setFold] = useState(true);
+  const [left, setLeft] = useState(readLocal('left-width', 200)), [right, setRight] = useState(readLocal('right-width', 280)), [fold, setFold] = useState(true);
   const [template, setTemplate] = useState<{ text: string; id: number } | null>(null), [busy, setBusy] = useState(false);
   const mission = useRef<HTMLDivElement>(null);
   const queue = useRef<HTMLDivElement>(null);
@@ -139,71 +140,71 @@ export default function MissionControl({ preferred }: { preferred?: PoolEntry })
     }
   }
   return <div className={compact ? 'mission compact-mission' : 'mission'} ref={mission}>
-    {compact && <nav className="mission-switcher" aria-label="任务面板">{(Object.keys(paneLabels) as Pane[]).map(id =>
-      <button key={id} data-pane={id} aria-pressed={pane === id} onClick={() => showPane(id)}>{paneLabels[id]}</button>
-    )}</nav>}
+    {compact && <nav className="mission-switcher" aria-label={uiText("任务面板")}>{(Object.keys(paneLabels) as Pane[]).map(id =>
+      <button key={id} data-pane={id} aria-pressed={pane === id} onClick={() => showPane(id)}>{uiText(paneLabels[id])}</button>
+    )}<button onClick={() => { setSelected(''); openExecution(); }}><Plus size={14}/>{uiText("新建任务")}</button></nav>}
     <aside data-pane="queue" data-panel="queue" tabIndex={-1} hidden={compact && pane !== 'queue'} className="task-pane" style={{ width: left }}>
-      <div className="pane-heading"><strong><WorkbenchIcon name="queue" size={14}/>任务队列 <span className="count">{runs.length}</span></strong><div className="row">
-        <button className="icon-button" title="刷新任务" onClick={() => void act(refreshRuns)}><RefreshCw size={13}/></button>
-        <button className="icon-button" title="新建指令" onClick={() => { setSelected(''); openExecution(); }}><Plus size={16}/></button>
+      <div className="pane-heading"><strong><WorkbenchIcon name="queue" size={14}/>{uiText("任务队列")}<span className="count">{runs.length}</span></strong><div className="row">
+        <button className="icon-button" title={uiText("刷新任务")} onClick={() => void act(refreshRuns)}><RefreshCw size={13}/></button>
+        <button className="icon-button" title={uiText("新建指令")} onClick={() => { setSelected(''); openExecution(); }}><Plus size={16}/></button>
       </div></div>
       <div className="task-filters">
-        <div className="segmented">{['全部', '运行中', '待处理', '待复审', '已完成'].map(s => <button key={s} aria-pressed={filter === s} className={filter === s ? 'active' : ''} onClick={() => setFilter(s)}>{s}</button>)}</div>
-        <div className="search-field"><Search size={13}/><input aria-label="筛选任务" placeholder="筛选任务…" value={q} onChange={e => setQ(e.target.value)}/><kbd>/</kbd></div>
+        <div className="segmented">{['全部', '运行中', '待处理', '待复审', '已完成'].map(s => <button key={s} aria-pressed={filter === s} className={filter === s ? 'active' : ''} onClick={() => setFilter(s)}>{uiText(s)}</button>)}</div>
+        <div className="search-field"><Search size={13}/><input data-task-filter aria-label={uiText("筛选任务")} placeholder={uiText("筛选任务…")} value={q} onChange={e => setQ(e.target.value)}/><kbd>/</kbd></div>
       </div>
       <div ref={queue} className="scroll task-list">{filtered.map(r => <button className={`task-item ${selected === r.run_id ? 'selected' : ''}`} key={r.run_id} onClick={() => { setSelected(r.run_id); setStageId(''); openExecution(); }}>
         <div className="row spread"><Badge state={r.state}/><span className="small muted">{time(r.updated_at)}</span></div>
         <strong title={r.title}>{r.title}</strong>
-        <div className="task-meta"><span className="tag">{r.kind === 'single' ? '单次' : `${r.stages.length} 阶段`}</span><span className="mono truncate"><GitBranch size={11}/>{r.worktree_branch || '项目工作区'}</span></div>
+        <div className="task-meta"><span className="tag">{r.kind === 'single' ? uiText('单次') : ((r.stages.length) + uiText(" 阶段"))}</span><span className="mono truncate"><GitBranch size={11}/>{r.worktree_branch || uiText('项目工作区')}</span></div>
         <div className="stage-dots">{r.stages.map(s => <i key={s.stage_id} className={`dot-${s.state}`} title={`${s.title} · ${s.state}`}/>)}</div>
       </button>)}
-        {!filtered.length && <Empty icon={<ListFilter size={25}/>} title={q || filter !== '全部' ? '没有匹配的任务' : '工作从一条指令开始'}>{q || filter !== '全部' ? '调整筛选条件查看任务。' : '在执行时间线描述目标，选择模型，然后派发执行。'}</Empty>}
+        {!filtered.length && <Empty icon={<ListFilter size={25}/>} title={q || filter !== '全部' ? uiText('没有匹配的任务') : uiText('工作从一条指令开始')}>{q || filter !== '全部' ? uiText('调整筛选条件查看任务。') : uiText('在执行时间线描述目标，选择模型，然后派发执行。')}</Empty>}
         {data?.active_project.path && <ProjectArchive key={data.active_project.path} kind="tasks" project={data.active_project.path}/>}
       </div>
-      <div className="pane-foot"><span className="project-dot"/>{data?.active_project.name || '等待项目连接'}<span className="muted">项目任务</span></div>
+      <div className="pane-foot"><span className="project-dot"/>{data?.active_project.name || uiText('等待项目连接')}<span className="muted">{uiText("项目任务")}</span></div>
     </aside>
-    <ResizeHandle onDelta={d => setLeft(w => Math.max(220, Math.min(420, w + d)))}/>
+    <ResizeHandle onDelta={d => setLeft(w => Math.max(180, Math.min(420, w + d)))}/>
     <section data-pane="execution" data-panel="execution" tabIndex={-1} hidden={compact && pane !== 'execution'} className="execution-pane">
-      <div className="pane-heading"><strong><WorkbenchIcon name="execution" size={14}/><span className="truncate" title={run?.title}>{run ? run.title : '执行时间线'}</span></strong><div className="row">
-        {stage && <button className="icon-button" title="复制当前阶段输出" onClick={() => void act(() => navigator.clipboard.writeText(`${stage.output || ''}${stage.stderr ? '\n' + stage.stderr : ''}`), '输出已复制')}><Copy size={14}/></button>}
-        {!compact && fold && run && <button title="展开变更审查" onClick={() => setFold(false)}><PanelRightOpen size={15}/>变更审查</button>}
+      <div className="pane-heading"><strong><WorkbenchIcon name="execution" size={14}/><span className="truncate" title={run?.title}>{run ? run.title : uiText('执行时间线')}</span></strong><div className="row">
+        {stage && <button className="icon-button" title={uiText("复制当前阶段输出")} onClick={() => void act(() => navigator.clipboard.writeText(`${stage.output || ''}${stage.stderr ? '\n' + stage.stderr : ''}`), '输出已复制')}><Copy size={14}/></button>}
+        {!compact && fold && run && <button title={uiText("展开变更审查")} onClick={() => setFold(false)}><PanelRightOpen size={15}/>{uiText("变更审查")}</button>}
       </div></div>
       {run && stage && <>
         {data?.active_project.path && <TaskBenefit key={data.active_project.path + run.run_id} project={data.active_project.path} runId={run.run_id} updated={run.updated_at}/>}
         <div className="stage-strip">{run.stages.map((s, i) => <button key={s.stage_id} className={stage.stage_id === s.stage_id ? 'selected' : ''} onClick={() => setStageId(s.stage_id)}><span className={`stage-number dot-${s.state}`}>{i + 1}</span>{s.title || s.stage_id}</button>)}</div>
         <div className="execution-meta">
           <div className="row spread">
-            <Badge state={stage.state}/><span className="mono muted">第 {stage.attempt || 1} 轮{stage.duration_ms != null && ` · ${(stage.duration_ms / 1000).toFixed(1)}s`}</span>
-            {stage.state === 'ready' && <button disabled={busy || executing || run.state === 'cancelled' || run.worktree_closed} onClick={() => void stageAction('start', { allow_failover: run.allow_failover })}><Play size={12}/>启动此阶段</button>}
-            {['running', 'reviewing'].includes(stage.state) && <button className="danger" disabled={busy} onClick={() => void stageAction('cancel', { reason: '用户停止' })}><Square size={12}/>停止</button>}
+            <Badge state={stage.state}/><span className="mono muted">{uiText("第")}{stage.attempt || 1}{uiText(" 轮")}{stage.duration_ms != null && ` · ${(stage.duration_ms / 1000).toFixed(1)}s`}</span>
+            {stage.state === 'ready' && <button disabled={busy || executing || run.state === 'cancelled' || run.worktree_closed} onClick={() => void stageAction('start', { allow_failover: run.allow_failover })}><Play size={12}/>{uiText("启动此阶段")}</button>}
+            {['running', 'reviewing'].includes(stage.state) && <button className="danger" disabled={busy} onClick={() => void stageAction('cancel', { reason: '用户停止' })}><Square size={12}/>{uiText("停止")}</button>}
           </div>
-          <div className="config-line"><span>请求</span><code>{formatConfig(stage.requested_config)}</code></div>
-          <div className="config-line"><span>实际</span><code>{stage.applied_config ? formatConfig(stage.applied_config) : '尚未应用'}</code></div>
+          <div className="config-line"><span>{uiText("请求")}</span><code>{formatConfig(stage.requested_config)}</code></div>
+          <div className="config-line"><span>{uiText("实际")}</span><code>{stage.applied_config ? formatConfig(stage.applied_config) : uiText('尚未应用')}</code></div>
           <StageMetering usage={stage.usage}/>
-          {!!stage.failover_attempts?.length && <details><summary>故障转移轨迹 · {stage.failover_attempts.length}</summary><pre>{JSON.stringify(stage.failover_attempts, null, 2)}</pre></details>}
+          {!!stage.failover_attempts?.length && <details><summary>{uiText("故障转移轨迹 ·")}{stage.failover_attempts.length}</summary><pre>{JSON.stringify(stage.failover_attempts, null, 2)}</pre></details>}
         </div>
       </>}
       <div className="execution-output scroll select-text" ref={scroller} onScroll={e => { const el = e.currentTarget; pinned.current = el.scrollHeight - el.clientHeight - el.scrollTop < 36; setFollowing(pinned.current); }}>
         {run && stage ? <>
-          {stage.prompt && <div className="stage-instruction"><strong><WorkbenchIcon name="task" size={14}/>阶段指令</strong><p>{stage.prompt}</p></div>}
-          <div className="output-label"><WorkbenchIcon name="execution" size={15}/>执行端输出 <strong>{stage.applied_config?.host || stage.host}</strong></div>
-          {!stage.output && !stage.stderr && <p className="muted">{stage.state === 'running' ? '等待执行端输出…' : '此阶段尚无输出。'}</p>}
+          {stage.prompt && <div className="stage-instruction"><strong><WorkbenchIcon name="task" size={14}/>{uiText("阶段指令")}</strong><p>{stage.prompt}</p></div>}
+          <div className="output-label" role="heading" aria-level={2}><WorkbenchIcon name="execution" size={15}/>{uiText("执行端输出")}<strong>{stage.applied_config?.host || stage.host}</strong></div>
+          {!stage.output && !stage.stderr && <p className="muted">{stage.state === 'running' ? uiText('等待执行端输出…') : uiText('此阶段尚无输出。')}</p>}
           <pre>{stage.output}</pre>
-          {events.filter(e => e.run_id === run.run_id && e.stage_id === stage.stage_id && (e.attempt || 1) === (stage.attempt || 1) && ['thinking', 'tool'].includes(e.stream || '')).map(e => e.stream === 'thinking' ? <details className="thinking" key={e.id}><summary>思考过程</summary><pre>{e.text}</pre></details> : <pre className="tool-output" key={e.id}>⌘ {e.text}</pre>)}
+          {events.filter(e => e.run_id === run.run_id && e.stage_id === stage.stage_id && (e.attempt || 1) === (stage.attempt || 1) && ['thinking', 'tool'].includes(e.stream || '')).map(e => e.stream === 'thinking' ? <details className="thinking" key={e.id}><summary>{uiText("思考过程")}</summary><pre>{e.text}</pre></details> : <pre className="tool-output" key={e.id}>⌘ {e.text}</pre>)}
           {stage.stderr && (stage.state === 'accepted'
-            ? <details className="thinking"><summary>执行端诊断日志</summary><pre className="stderr">{stage.stderr}</pre></details>
+            ? <details className="thinking"><summary>{uiText("执行端诊断日志")}</summary><pre className="stderr">{stage.stderr}</pre></details>
             : <pre className="stderr">{stage.stderr}</pre>)}
           {stage.error && <div className="error-inline">{stage.error}</div>}
           <StageDetails key={JSON.stringify([run.run_id, stage.stage_id, stage.attempt])} run={run} stage={stage}/>
         </> : <div className="mission-welcome">
-          <div className="welcome-symbol"><TerminalSquare size={30}/><span className="crosshair x1"/><span className="crosshair x2"/></div>
-          <h1>新建任务</h1>
-          <p>填写任务说明，选择执行模型，或从下面的指令开始。</p>
-          <div className="quick-start">{['检查项目结构，梳理关键模块与启动方式，输出简洁的架构说明。', '定位并修复一个明确的问题，运行相关验证，提交变更说明与证据。'].map((text, i) => <button key={text} onClick={() => setTemplate({ text, id: Date.now() })}>{i === 0 ? <Search size={15}/> : <GitBranch size={15}/>}<span>{i === 0 ? '了解项目结构' : '开始一次修复'}</span><span className="muted">↗</span></button>)}</div>
+
+          <h1>{uiText("新建任务")}</h1>
+          <p>{uiText("填写任务说明并选择模型。选择队列中的任务可查看阶段输出和验收证据。")}</p>
+          <div className="quick-start">{['检查项目结构，梳理关键模块与启动方式，输出简洁的架构说明。', '定位并修复一个明确的问题，运行相关验证，提交变更说明与证据。'].map((text, i) => <button key={text} onClick={() => setTemplate({ text, id: Date.now() })}>{i === 0 ? <Search size={15}/> : <GitBranch size={15}/>}<span>{i === 0 ? uiText('了解项目结构') : uiText('开始一次修复')}</span><span className="muted">↗</span></button>)}</div>
         </div>}
       </div>
-      {!following && stage && <button className="follow-button" onClick={() => { pinned.current = true; setFollowing(true); scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: 'smooth' }); }}><ArrowDown size={12}/>回到最新输出</button>}
-      {compact && run && <button className="quick-review" onClick={() => showPane('review')}>查看当前任务的变更审查</button>}
+      {!following && stage && <button className="follow-button" onClick={() => { pinned.current = true; setFollowing(true); scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: 'smooth' }); }}><ArrowDown size={12}/>{uiText("回到最新输出")}</button>}
+      {compact && run && <button className="quick-review" onClick={() => showPane('review')}>{uiText("查看当前任务的变更审查")}</button>}
       <Composer preferred={preferred} template={template} onCreated={r => { if (!mounted.current) return; upsertRun(r); setSelected(r.run_id); setStageId(''); }}/></section>
     {!compact && run && !fold && <ResizeHandle onDelta={d => setRight(w => Math.max(270, Math.min(520, w - d)))}/>}<aside data-pane="review" data-panel="review" tabIndex={-1} hidden={compact ? pane !== 'review' : fold || !run} className="review-pane" style={{ width: right }}><ReviewPanel run={run} stage={stage} fold={compact ? openExecution : () => setFold(true)} stageAction={stageAction} busy={busy || !!executing}/></aside>
   </div>;
@@ -215,12 +216,12 @@ function StageMetering({ usage }: { usage: Stage['usage'] }) {
     { label: '推理', value: usage?.reasoning_tokens },
   ];
   const known = fields.filter(f => f.value != null);
-  if (!known.length) return <small className="muted">本阶段暂无 Token 计量</small>;
+  if (!known.length) return <small className="muted">{uiText("本阶段暂无 Token 计量")}</small>;
   const missing = fields.filter(f => f.value == null);
-  return <div className="row muted small wrap" aria-label="阶段 Token 计量">
-    {known.map(f => <span key={f.label}>{f.label} {number(f.value)}</span>)}
-    {usage?.quality === 'estimated' && <span>估算值</span>}
-    {!!missing.length && <span>{missing.map(f => f.label).join('、')}未采集</span>}
+  return <div className="row muted small wrap" aria-label={uiText("阶段 Token 计量")}>
+    {known.map(f => <span key={f.label}>{uiText(f.label)} {number(f.value)}</span>)}
+    {usage?.quality === 'estimated' && <span>{uiText("估算值")}</span>}
+    {!!missing.length && <span>{missing.map(f => f.label).join('、')}{uiText("未采集")}</span>}
   </div>;
 }
 function formatConfig(c?: Config | null) { return c ? `${c.host} / ${c.model} / ${c.effort}` : '未记录配置'; }
@@ -248,45 +249,45 @@ function ReviewPanel({ run, stage, fold, stageAction, busy }: { run?: Run; stage
   const canMerge = !!run?.worktree_path && run.stages.every(s => s.stage_id === stage?.stage_id || s.state === 'accepted');
   return <>
     <div className="pane-heading"><div className="tabbar">
-      <button className={tab === 0 ? 'active' : ''} onClick={() => { setTab(0); setPath(''); }}><WorkbenchIcon name="changes" size={14}/>变更审查</button>
-      <button className={tab === 1 ? 'active' : ''} onClick={() => { setTab(1); setPath(''); }}><WorkbenchIcon name="files" size={14}/>项目文件树</button>
-    </div><button className="icon-button" onClick={fold} title="折叠审查面板"><PanelRightClose size={15}/></button></div>
+      <button className={tab === 0 ? 'active' : ''} onClick={() => { setTab(0); setPath(''); }}><WorkbenchIcon name="changes" size={14}/>{uiText("变更审查")}</button>
+      <button className={tab === 1 ? 'active' : ''} onClick={() => { setTab(1); setPath(''); }}><WorkbenchIcon name="files" size={14}/>{uiText("项目文件树")}</button>
+    </div><button className="icon-button" onClick={fold} title={uiText("折叠审查面板")}><PanelRightClose size={15}/></button></div>
     {tab === 0 ? <>
       <div className="review-top scroll">
         {run && stage && <StageRecovery key={`${run.run_id}:${stage.stage_id}:${stage.state}:${stage.attempt || 1}`} run={run} stage={stage} busy={busy} action={stageAction}/>}
-        {run?.cleanup_pending && <div className="acceptance"><strong>已合并 · 工作树待清理</strong>
+        {run?.cleanup_pending && <div className="acceptance"><strong>{uiText("已合并 · 工作树待清理")}</strong>
           <p>{run.cleanup_error || run.worktree_path}</p>
-          <button disabled={busy} onClick={() => void stageAction('cleanup', {})}>重试清理</button>
+          <button disabled={busy} onClick={() => void stageAction('cleanup', {})}>{uiText("重试清理")}</button>
         </div>}
         {reviewable && <div className="acceptance">
-          <div className="row"><ShieldCheck size={16}/><strong>独立验收</strong><Badge state={stage.state}/></div>
-          <button className="full" onClick={() => setReviewOpen(!reviewOpen)}>派发独立 Agent 复审 <span>⌄</span></button>
+          <div className="row"><ShieldCheck size={16}/><strong>{uiText("独立验收")}</strong><Badge state={stage.state}/></div>
+          <button className="full" onClick={() => setReviewOpen(!reviewOpen)}>{uiText("派发独立 Agent 复审")}<span>⌄</span></button>
           {reviewOpen && <div className="stack">
             <ConfigSelect value={reviewer} excludeHost={(stage.applied_config || stage).host} onChange={setReviewer}/>
-            <button disabled={busy || !reviewer.model} onClick={() => void stageAction('auto-review', { reviewer_host: reviewer.host, reviewer_model: reviewer.model, reviewer_effort: reviewer.effort })}>启动独立复审</button>
-            {!reviewer.model && <small className="muted">请在模型池启用其他宿主的型号。</small>}
+            <button disabled={busy || !reviewer.model} onClick={() => void stageAction('auto-review', { reviewer_host: reviewer.host, reviewer_model: reviewer.model, reviewer_effort: reviewer.effort })}>{uiText("启动独立复审")}</button>
+            {!reviewer.model && <small className="muted">{uiText("请在模型池启用其他宿主的型号。")}</small>}
           </div>}
-          <textarea rows={2} aria-label="验收备注或退回原因" placeholder="验收备注 / 退回原因（退回时必填）" value={notes} onChange={e => setNotes(e.target.value)}/>
-          {canMerge && <label className="small"><input type="checkbox" checked={merge} onChange={e => setMerge(e.target.checked)}/>合并并清理隔离 Worktree</label>}
-          {!diff?.snapshot && <small role="status" className="muted">{diffError ? '读取变更失败，刷新成功后可验收。' : diff ? '尚无可验收的变更快照，请刷新变更。' : '正在读取验收快照…'}</small>}
+          <textarea rows={2} aria-label={uiText("验收备注或退回原因")} placeholder={uiText("验收备注 / 退回原因（退回时必填）")} value={notes} onChange={e => setNotes(e.target.value)}/>
+          {canMerge && <label className="small"><input type="checkbox" checked={merge} onChange={e => setMerge(e.target.checked)}/>{uiText("合并并清理隔离 Worktree")}</label>}
+          {!diff?.snapshot && <small role="status" className="muted">{diffError ? uiText('读取变更失败，刷新成功后可验收。') : diff ? uiText('尚无可验收的变更快照，请刷新变更。') : uiText('正在读取验收快照…')}</small>}
           <div className="row">
-            <button disabled={busy} onClick={() => setRevision(n => n + 1)}>刷新变更</button>
-            <button className="success-button" disabled={busy || !diff?.snapshot} onClick={() => void stageAction('verdict', { action: 'accept', expected_snapshot: diff?.snapshot, merge_worktree: canMerge && merge, notes })}><Check size={13}/>验收通过</button>
-            <button className="danger" disabled={busy || !notes.trim()} onClick={() => void stageAction('verdict', { action: 'reject', notes })}>退回重做</button>
+            <button disabled={busy} onClick={() => setRevision(n => n + 1)}>{uiText("刷新变更")}</button>
+            <button className="success-button" disabled={busy || !diff?.snapshot} onClick={() => void stageAction('verdict', { action: 'accept', expected_snapshot: diff?.snapshot, merge_worktree: canMerge && merge, notes })}><Check size={13}/>{uiText("验收通过")}</button>
+            <button className="danger" disabled={busy || !notes.trim()} onClick={() => void stageAction('verdict', { action: 'reject', notes })}>{uiText("退回重做")}</button>
           </div>
         </div>}
-        {stage?.review && <div className="review-result"><strong>复审结论 · {staleReview ? '已过期' : stage.review.verdict}</strong><p>{stage.review.summary}</p><small className="mono">{stage.review.reviewer_host} / {stage.review.reviewer_model}</small><div className="hash">evidence_sha256<br/>{stage.review.evidence_sha256}</div></div>}
+        {stage?.review && <div className="review-result"><strong>{uiText("复审结论 ·")}{staleReview ? uiText('已过期') : stage.review.verdict}</strong><p>{stage.review.summary}</p><small className="mono">{stage.review.reviewer_host} / {stage.review.reviewer_model}</small><div className="hash">evidence_sha256<br/>{stage.review.evidence_sha256}</div></div>}
         {diff?.files.map(f => <button key={f.path} className={`file-row ${path === f.path ? 'selected' : ''}`} onClick={() => setPath(f.path)}><span className={`file-status status-${f.status}`}>{f.status}</span><span className="truncate mono">{f.path}</span><span className="success">+{f.additions}</span><span className="danger">−{f.deletions}</span></button>)}
       </div>
       {run && !!diff?.files.length ? <>
-        <div className="code-toolbar"><span className="truncate mono">{path || '全部变更'}</span><button onClick={() => setSource(!source)}>{source ? '查看 Diff' : '完整源码'}</button></div>
-        <div className="code-view scroll select-text">{source ? <pre>{diff?.content || '选择文件以查看源码。'}</pre> : (diff?.diff || '').split('\n').map((line, i) => <div className={line.startsWith('+') ? 'diff-add' : line.startsWith('-') ? 'diff-remove' : line.startsWith('@@') ? 'diff-hunk' : ''} key={i}><span className="line-number">{i + 1}</span><code>{line || ' '}</code></div>)}</div>
-      </> : <Empty icon={<GitBranch size={28}/>} title={!run ? '变更与证据，一处审查' : diffError ? '未能读取变更' : !diff ? '正在读取变更…' : '暂无文件变更'}>
-        {!run ? '选择任务后查看 Diff。' : diffError ? <>{diffError} {!reviewable && <button onClick={() => setRevision(n => n + 1)}>重新读取</button>}</> :
-          diff ? '当前任务暂无可展示的文件差异。' : '正在核对当前任务的变更记录。'}
+        <div className="code-toolbar"><span className="truncate mono">{path || uiText('全部变更')}</span><button onClick={() => setSource(!source)}>{source ? uiText('查看 Diff') : uiText('完整源码')}</button></div>
+        <div className="code-view scroll select-text">{source ? <pre>{diff?.content || uiText('选择文件以查看源码。')}</pre> : (diff?.diff || '').split('\n').map((line, i) => <div className={line.startsWith('+') ? 'diff-add' : line.startsWith('-') ? 'diff-remove' : line.startsWith('@@') ? 'diff-hunk' : ''} key={i}><span className="line-number">{i + 1}</span><code>{line || ' '}</code></div>)}</div>
+      </> : <Empty icon={<GitBranch size={28}/>} title={!run ? uiText('变更与证据，一处审查') : diffError ? uiText('未能读取变更') : !diff ? uiText('正在读取变更…') : uiText('暂无文件变更')}>
+        {!run ? uiText('选择任务后查看 Diff。') : diffError ? <>{diffError} {!reviewable && <button onClick={() => setRevision(n => n + 1)}>{uiText("重新读取")}</button>}</> :
+          diff ? uiText('当前任务暂无可展示的文件差异。') : uiText('正在核对当前任务的变更记录。')}
       </Empty>}
     </> : <>
-      <div className="file-tree scroll">{tree?.entries.map(f => <button key={f.path} className={`file-row ${path === f.path ? 'selected' : ''}`} style={{ paddingLeft: 12 + f.depth * 14 }} disabled={f.kind === 'directory'} onClick={() => { setPath(f.path); void act(async () => setContent((await request<{ content: string }>(`/files/read?path=${enc(f.path)}`)).content)); }}>{f.kind === 'directory' ? <Folder size={13}/> : <FileCode2 size={13}/>}<span className="truncate">{f.name}</span><span className="success">{f.status}</span></button>)}{!tree?.entries.length && <Empty title="暂无项目文件">挂载本地项目目录后浏览。</Empty>}</div>
+      <div className="file-tree scroll">{tree?.entries.map(f => <button key={f.path} className={`file-row ${path === f.path ? 'selected' : ''}`} style={{ paddingLeft: 12 + f.depth * 14 }} disabled={f.kind === 'directory'} onClick={() => { setPath(f.path); void act(async () => setContent((await request<{ content: string }>(`/files/read?path=${enc(f.path)}`)).content)); }}>{f.kind === 'directory' ? <Folder size={13}/> : <FileCode2 size={13}/>}<span className="truncate">{f.name}</span><span className="success">{f.status}</span></button>)}{!tree?.entries.length && <Empty title={uiText("暂无项目文件")}>{uiText("挂载本地项目目录后浏览。")}</Empty>}</div>
       {path && <div className="code-view scroll select-text"><div className="code-toolbar mono">{path}</div><pre>{content}</pre></div>}
     </>}
   </>;

@@ -65,12 +65,33 @@ def require_listener():
 
 
 def environment():
-    env = dict(os.environ)
-    for key in ("ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY"):
-        env[key] = "http://127.0.0.1:0"
+    from first_use import network, proxy_env
+    if network()["mode"] != "local":
+        raise ValueError("使用 Magpie 兼容服务前，请先设置本地网络代理")
+    env = proxy_env()
     env.update(NO_PROXY="127.0.0.1,localhost,::1", MAGPIE_ADDR="127.0.0.1:3425")
     return env
 
+
+def start_compatible_service():
+    import time
+    require_offline()
+    try:
+        require_listener()
+        return
+    except ValueError:
+        pass
+    process = subprocess.Popen([str(EXE), "serve"], env=environment(), creationflags=subprocess.CREATE_NO_WINDOW,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(16):
+        try:
+            require_listener()
+            return
+        except ValueError:
+            if process.poll() is not None:
+                break
+            time.sleep(.15)
+    raise ValueError("兼容服务未就绪，请检查本机代理和 3425 端口")
 
 if __name__ == "__main__":
     require_offline()

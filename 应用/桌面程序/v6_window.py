@@ -8,16 +8,18 @@ import subprocess
 from pathlib import Path
 import sys
 import threading
+from time import monotonic
 
 from PySide6.QtCore import QEvent, QObject, QTimer, QUrl, Signal, Slot, Qt
 from PySide6.QtGui import QColor, QDesktopServices, QIcon
-from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow, QMenu, QMessageBox
+from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow, QMenu, QMessageBox, QPushButton
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 
 CORE = Path(__file__).resolve().parents[1] / "协作核心"
 if str(CORE) not in sys.path:
     sys.path.insert(0, str(CORE))
+from interface_language import english, translate_widgets
 from v6_server import ServerHandle
 from desktop_chat_bridge import publish as publish_chat_bridge
 from claude_connection import desktop_gateway, register_projects
@@ -31,20 +33,34 @@ class _DialogBridge(QObject):
 def make_workbench_context_menu(page, parent) -> QMenu:
     """Build an application menu without browser navigation or source actions."""
     menu = QMenu(parent)
+    reader = getattr(parent.window(), "reading_size", None) if parent else None
+    phrases = english() if getattr(reader, "language", "") == "en" else {}
     for action, label in ((QWebEnginePage.WebAction.Copy, "复制"),
                           (QWebEnginePage.WebAction.SelectAll, "全选")):
         page_action = page.action(action)
         if page_action is not None:
-            page_action.setText(label)
+            page_action.setText(phrases.get(label, label))
             menu.addAction(page_action)
     if not menu.isEmpty():
         menu.addSeparator()
-    menu.addAction("刷新工作台")
+    menu.addAction(phrases.get("刷新工作台", "刷新工作台")).setData("reload")
     return menu
 
 
 class _Page(QWebEnginePage):
+    settings_requested = Signal()
+    diagnostics_requested = Signal()
+
     def acceptNavigationRequest(self, url, kind, main_frame):
+        if (main_frame and kind == QWebEnginePage.NavigationType.NavigationTypeLinkClicked
+                and url.scheme() == "http" and url.host() == "127.0.0.1"
+                and url.port() == self.url().port() and self.url().host() == url.host()):
+            if url.path() == "/desktop/settings":
+                self.settings_requested.emit()
+                return False
+            if url.path() == "/desktop/diagnostics":
+                self.diagnostics_requested.emit()
+                return False
         if url.scheme() in ("http", "https") and url.host() == "127.0.0.1":
             return True
         if url.scheme() in ("http", "https") and kind == QWebEnginePage.NavigationType.NavigationTypeLinkClicked:
@@ -72,9 +88,9 @@ class WorkbenchV6Window(QMainWindow):
         self.server = ServerHandle(self.project, pick_directory=self.pick_directory)
         self.server.start()
         publish_chat_bridge(self.server.port, self.server.app.state.chat_key)
-        self.dialog_bridge.connection_checked.connect(self.statusBar().showMessage)
         from connection_settings import ConnectionSettings
         self.connection_settings = ConnectionSettings(self)
+        self.dialog_bridge.connection_checked.connect(self.connection_settings.project_connections.setText)
         service = self.server.app.state.service
         from usage_tray import UsageTray
         self.usage_tray = UsageTray(self, service)
@@ -87,6 +103,13 @@ class WorkbenchV6Window(QMainWindow):
         self.page = _Page(self.profile, self.view)
         self.page.setBackgroundColor(QColor("#11151c"))
         self.view.setPage(self.page)
+        self._last_renderer_restart = float("-inf")
+        self._recovery_button = None
+        self.page.renderProcessTerminated.connect(self._renderer_stopped)
+        from display_preferences import ReadingSize
+        self.reading_size = ReadingSize(self.view)
+        self.reading_size.appearance_changed.connect(self._apply_labels)
+        self._apply_labels()
         self.view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.view.customContextMenuRequested.connect(self._show_context_menu)
         self.view.settings().setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, False)
@@ -100,18 +123,72 @@ class WorkbenchV6Window(QMainWindow):
         self._theme_timer.timeout.connect(self._sync_theme)
         self._theme_timer.start(1500)
         self.view.loadFinished.connect(lambda ok: self._sync_theme())
-        from first_use_settings import install_settings
-        install_settings(self)
+        from first_use_settings import open_settings
+        self.page.settings_requested.connect(lambda: self._open_themed(lambda: open_settings(self)))
+        self.page.diagnostics_requested.connect(lambda: self._open_themed(self.connection_settings.show_errors))
+        self.connection_settings.errors_changed.connect(self._publish_errors)
         self.view.loadStarted.connect(self._usage_loading)
         self.view.loadFinished.connect(self._usage_loaded)
+
+    def _renderer_stopped(self, status, code):
+        if self._closing:
+            return
+        self._usage_page_ready = False
+        lang = self.reading_size.language
+        lookup = english() if lang == "en" else {}
+        message = "界面渲染进程已退出"
+        self.connection_settings.record_error(message, f"{status.name} ({code})")
+        if self._recovery_button is None:
+            self._recovery_button = QPushButton(self)
+            self._recovery_button.clicked.connect(self._reload_view)
+            self.statusBar().addPermanentWidget(self._recovery_button)
+        self.statusBar().showMessage(lookup.get(message, message))
+        self._recovery_button.setText(lookup.get("重新载入界面", "重新载入界面"))
+        self.statusBar().show()
+        now = monotonic()
+        if now - self._last_renderer_restart >= 60:
+            self._last_renderer_restart = now
+            QTimer.singleShot(100, self._reload_view)
+
+    def _reload_view(self):
+        if not self._closing:
+            self.view.load(self._url)
 
     def _usage_loading(self):
         self._usage_page_ready = False
 
     def _usage_loaded(self, ok):
-        self._usage_page_ready = ok
-        if ok and self._usage_pending:
+        if not ok:
+            # Qt reports a rejected native link as a failed load even though the app stays mounted.
+            self.page.runJavaScript("!!document.querySelector('.workspace-shell')", self._page_available)
+            return
+        if self._recovery_button is not None:
+            self.statusBar().hide()
+        self._page_available(True)
+
+    def _page_available(self, available):
+        if self._closing or not available:
+            return
+        self._usage_page_ready = True
+        self._publish_errors(self.connection_settings.error_count)
+        if self._usage_pending:
             self._open_usage_details()
+
+    @Slot(int)
+    def _publish_errors(self, count):
+        if self._usage_page_ready and not self._closing:
+            self.page.runJavaScript(
+                f"document.documentElement.dataset.desktopErrors='{count}';"
+                "window.dispatchEvent(new Event('workbench:diagnostics'))")
+
+    def _apply_labels(self):
+        language = self.reading_size.language
+        self.setWindowTitle("Personal Workbench · V6" if language == "en" else "个人中台 · V6")
+        translate_widgets(self.connection_settings.dialog, language)
+        translate_widgets(self.usage_tray, language)
+        menu = self.usage_tray.icon.contextMenu()
+        if menu is not None:
+            translate_widgets(menu, language)
 
     def _open_usage_details(self):
         self._usage_pending = not self._usage_page_ready
@@ -149,7 +226,7 @@ class WorkbenchV6Window(QMainWindow):
         """Replace browser chrome actions with workbench-only actions."""
         menu = make_workbench_context_menu(self.page, self.view)
         for action in menu.actions():
-            if action.text() == "刷新工作台":
+            if action.data() == "reload":
                 action.triggered.connect(self.view.reload)
         menu.exec(self.view.mapToGlobal(position))
         menu.deleteLater()
@@ -190,6 +267,13 @@ class WorkbenchV6Window(QMainWindow):
         if not self._closing and not item["event"].is_set():
             item["path"] = QFileDialog.getExistingDirectory(self, "选择项目目录", str(self.project))
         item["event"].set()
+
+    def _open_themed(self, show):
+        def open_current(theme):
+            if not self._closing:
+                self._title_theme(theme)
+                show()
+        self.page.runJavaScript("document.documentElement.dataset.theme", open_current)
 
     def _sync_theme(self):
         if self._closing:

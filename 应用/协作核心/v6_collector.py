@@ -292,6 +292,8 @@ class NativeCollector:
             return 0
         added = 0
         profile = dict(agent=agent)
+        owner_session = None
+        workbench_owned = False
         with path.open(encoding="utf-8-sig") as stream, self.store.ledger.exchange.connect() as db:
             turns = set()
             turn = None
@@ -311,6 +313,9 @@ class NativeCollector:
                 if agent == "gemini":
                     if row.get("sessionId"):
                         session_id = row["sessionId"]
+                    if session_id and session_id != owner_session:
+                        owner_session = session_id
+                        workbench_owned = bool(self.store.get_value("native_owner:" + session_id))
                     records = (row.get("$set") or {}).get("messages", [row])
                 else:
                     records = [row]
@@ -366,10 +371,15 @@ class NativeCollector:
                     if datetime.fromisoformat(ts.replace("Z", "+00:00")).tzinfo is None:
                         continue
                     event_id = agent + "-native-" + digest([session_id, ident])[:48]
+                    if workbench_owned:
+                        profile["exclude"] = True
+                        continue
                     inserted = self._record(event_id, msg.get("model"), ts, values, session_id, agent, db)
                     added += inserted
                     if turn and not inserted and not missing:
                         row = db.execute("SELECT result FROM call_records WHERE id=?", (event_id,)).fetchone()
+                        if row is None:  # expired native observation
+                            continue
                         previous = json.loads(row[0])
                         changed = False
                         for observation in previous["observations"]:
@@ -379,7 +389,7 @@ class NativeCollector:
                                 changed = True
                         if changed:
                             db.execute("UPDATE call_records SET result=? WHERE id=?", (dumps(previous), event_id))
-                    if turn:
+                    if turn and db.execute("SELECT 1 FROM call_records WHERE id=?",(event_id,)).fetchone():
                         db.execute("INSERT OR IGNORE INTO agy_turn_calls VALUES(?,?)", (event_id, turn))
         if session_id and not owned_only:
             self.store.set_value(PREFIX + agent + ":" + session_id, dict(profile, sid=session_id))

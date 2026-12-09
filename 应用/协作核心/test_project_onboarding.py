@@ -36,7 +36,21 @@ class Onboarding(unittest.TestCase):
                 self.assertEqual(tomllib.loads(before.decode())["mcp_servers"][NAME]["args"][-1], "codex")
                 self.assertEqual(json.loads((project/"opencode.json").read_bytes())["mcp"][NAME]["command"][-1], "opencode")
                 self.assertEqual(json.loads((project/".gemini/settings.json").read_bytes())["mcpServers"][NAME]["args"][-1], "gemini")
-                select()
+                from project_setup import configure
+                calls = []
+                def intermittent(target, relative, *args, **kwargs):
+                    calls.append(relative)
+                    if relative == ".codex/config.toml" and calls.count(relative) == 1:
+                        raise PermissionError("busy")
+                    if relative == "opencode.json":
+                        raise ValueError("invalid")
+                    return configure(target, relative, *args, **kwargs)
+                with patch("project_setup.configure", side_effect=intermittent):
+                    clients = select()
+                self.assertEqual(clients["opencode"], "configuration_requires_review")
+                self.assertEqual(clients["codex"], clients["gemini"])
+                self.assertEqual(clients["gemini"], "configured")
+                self.assertEqual(calls.count(".codex/config.toml"), 2)
                 self.assertEqual(before, path.read_bytes())
                 path.write_bytes(before.replace(b'"codex"', b'"another"'))
                 self.assertEqual(select()["codex"], "name_conflict")
@@ -45,10 +59,47 @@ class Onboarding(unittest.TestCase):
                 def chat(project_path, action):
                     return client.post("/api/v6/agy/agent", headers=chat_headers,
                                        json=dict(project=str(project_path), action=action))
-                self.assertEqual(chat(root, "state").status_code, 409)
+                self.assertEqual(chat(root / "unregistered", "state").status_code, 409)
+                self.assertEqual(chat(root, "state").status_code, 200)
                 self.assertEqual(chat(project, "state").json()["topic"], "project")
                 self.assertEqual(chat(project, "permission").status_code, 400)
                 self.assertEqual(client.get("/api/v6/bootstrap", headers=chat_headers).status_code, 403)
+
+    def test_ask_recovers_handshake_without_replaying_prompt(self):
+        from desktop_chat_bridge import ask
+        ready = dict(phase="ready", model="chosen", models=[dict(id="chosen")], session="old", topic="task")
+        failed = dict(phase="error", error_kind="transport", error="interrupted")
+        args = dict(topic="task", model="chosen", text="once")
+        with patch("desktop_chat_bridge.request", side_effect=[failed, ready, ready]) as request:
+            ask("project", args)
+            self.assertEqual([call.args[1] for call in request.call_args_list], ["connect", "connect", "prompt"])
+        for state in [dict(failed, retry_after_seconds=30), dict(failed, error_kind="disconnected")]:
+            with patch("desktop_chat_bridge.request", return_value=state) as request:
+                with self.assertRaisesRegex(ValueError, "interrupted"):
+                    ask("project", args)
+                self.assertEqual(request.call_count, 1)
+        with patch("desktop_chat_bridge.request", side_effect=[ready, OSError("broken")]) as request:
+            with self.assertRaises(OSError):
+                ask("project", args)
+            self.assertEqual(request.call_count, 2)
+
+    def test_transport_cooldown_is_local_and_expires(self):
+        from io import StringIO
+        with tempfile.TemporaryDirectory() as folder:
+            chat = AntigravityChat(folder)
+            other = AntigravityChat(folder)
+            with patch("antigravity_acp.time.monotonic", return_value=10):
+                for _ in range(2):
+                    chat.proc = Mock(stdout=StringIO(""))
+                    chat.handshaking = True
+                    chat.state["phase"] = "connecting"
+                    chat.read(chat.proc)
+                self.assertEqual(chat.snapshot()["retry_after_seconds"], 30)
+                self.assertEqual(other.snapshot()["retry_after_seconds"], 0)
+                with self.assertRaisesRegex(ValueError, "冷却"):
+                    chat.connect({})
+            with patch("antigravity_acp.time.monotonic", return_value=41):
+                self.assertEqual(chat.snapshot()["retry_after_seconds"], 0)
 
     def test_project_discovery_and_bound_task(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -113,7 +164,7 @@ class Onboarding(unittest.TestCase):
                     args = dict(model="gemini-test", session=sid)
                     await call("model", **args)
                     await wait_for(lambda s: s["phase"] == "ready" and s["model"] == "gemini-test")
-                    await call("prompt", prompt=client, **args)
+                    await call("ask", prompt=client, **args)
                     pending = await wait_for(lambda s: s["permissions"])
                     service.dispatch("POST", "agy/permission", {}, dict(project=str(project), session=sid,
                                      id=pending["permissions"][0]["id"], choice="yes"))

@@ -180,7 +180,7 @@ def _normalize_rel_dir(root: Path, target_dir: Path) -> list[Path]:
     return chain
 
 
-def resolve_effective_rules(root, rel_dir: str = "") -> dict:
+def resolve_effective_rules(root, rel_dir: str = "", *, inherited_roots=()) -> dict:
     """Compute effective rules and per-field inheritance provenance for *rel_dir*."""
     root_path = _validate_root(root)
     clean_rel = (rel_dir or "").strip().replace("\\", "/").strip("/")
@@ -199,8 +199,9 @@ def resolve_effective_rules(root, rel_dir: str = "") -> dict:
     sources = {k: "default" for k in DEFAULT_RULES}
     notes = []
 
-    for folder in chain:
-        rel_label = "." if folder == root_path else folder.relative_to(root_path).as_posix()
+    ancestors = [_validate_root(p) for p in inherited_roots if Path(p) != root_path]
+    for folder in [*ancestors, *chain]:
+        rel_label = str(folder) if ancestors else ("." if folder == root_path else folder.relative_to(root_path).as_posix())
         if (folder / "PROJECT_CONTEXT.md").is_file() and not _is_link(folder / "PROJECT_CONTEXT.md"):
             if sources["is_project"] == "default":
                 values["is_project"] = True

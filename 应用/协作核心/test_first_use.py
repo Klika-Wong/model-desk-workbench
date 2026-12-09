@@ -63,6 +63,7 @@ class FirstUseTests(unittest.TestCase):
         self.assertEqual(first_use.network_state(), (dict(mode="direct", port=1234, gateway=False), ""))
 
     def test_windows_exceptions_merge_with_environment(self):
+        first_use.save_network("system", 7897, False)
         rules = dict(ProxyEnable=1, ProxyOverride="intranet.example;*.corp.example;<local>;10.*")
         with patch("winreg.OpenKey"), patch("winreg.QueryValueEx", side_effect=lambda key, name: (rules[name], 1)), \
                 patch("urllib.request.getproxies", return_value={"http":"http://proxy.example", "no":"env.example"}):
@@ -111,6 +112,8 @@ class FirstUseTests(unittest.TestCase):
     def test_process_proxy_and_gateway_preferences(self):
         self.assertFalse(first_use.network()["gateway"])
         self.assertFalse(first_use.gateway_disabled())
+        self.assertEqual(first_use.proxy_env()["HTTPS_PROXY"],"http://127.0.0.1:7897")
+        first_use.save_network("system", 7897, False)
         with patch("urllib.request.getproxies", return_value={"https":"http://proxy.test:1234"}):
             self.assertEqual(first_use.proxy_env()["HTTPS_PROXY"], "http://proxy.test:1234")
         first_use.save_network("local", 18888, True)

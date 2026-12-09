@@ -72,6 +72,17 @@ class Exchange:
                 task_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, author TEXT NOT NULL,
                 summary TEXT NOT NULL)""")
 
+            db.execute("CREATE TABLE IF NOT EXISTS history_task_clock(id TEXT PRIMARY KEY,at TEXT NOT NULL)")
+            db.execute("CREATE TRIGGER IF NOT EXISTS history_clock_insert AFTER INSERT ON tasks BEGIN "
+                       "INSERT OR REPLACE INTO history_task_clock VALUES(new.id,strftime('%Y-%m-%dT%H:%M:%fZ','now')); END")
+            db.execute("CREATE TRIGGER IF NOT EXISTS history_clock_update AFTER UPDATE ON tasks BEGIN "
+                       "INSERT OR REPLACE INTO history_task_clock VALUES(new.id,strftime('%Y-%m-%dT%H:%M:%fZ','now')); END")
+            db.execute("CREATE TRIGGER IF NOT EXISTS history_clock_handoff AFTER INSERT ON task_handoffs BEGIN "
+                       "INSERT OR REPLACE INTO history_task_clock VALUES(new.task_id,strftime('%Y-%m-%dT%H:%M:%fZ','now')); END")
+            # Older exchanges had no reliable completion time. Start their retention clock on migration.
+            if db.execute("SELECT 1 FROM tasks LIMIT 1").fetchone() and not db.execute("SELECT 1 FROM history_task_clock LIMIT 1").fetchone():
+                db.execute("INSERT OR IGNORE INTO history_task_clock SELECT id,strftime('%Y-%m-%dT%H:%M:%fZ','now') FROM tasks")
+
     def task_handoff(self, task_id, summary=None, revision=0, author=""):
         self.get(task_id)
         with self.connect() as db:
@@ -366,7 +377,9 @@ def serve(exchange, client=None):
     from mcp.server.fastmcp import FastMCP
     from project_brief import read_brief
     from model_guide import topics
-    server = FastMCP("personal-workbench", instructions=(
+    from project_memory_priority import GUIDE, enabled
+    priority = enabled(exchange.project)
+    server = FastMCP("personal-workbench", instructions=((GUIDE + "\n" if priority else "") +
         "Start with workbench_connection for the bound project and WorkBuddy gateway status. Read the returned collaboration guide before handing off tasks. Read context only on demand. Claim one assigned task, follow its scope, then submit. "
         "Submission requires independent controller review. Never edit exchange storage. "
         "For relevant context, plan first, then read one routed source with pinned hashes; do not scan the project. "
@@ -378,7 +391,7 @@ def serve(exchange, client=None):
         from claude_connection import desktop_gateway
         return dict(project=str(exchange.project), collaboration_guide=topics()["协作交接"], handbook="workbench_handbook",
                     next_tool="workbench_context_plan",
-                    when_no_task="workbench_project_brief", workbuddy_gateway=desktop_gateway(),
+                    when_no_task="workbench_project_brief", project_memory_priority=priority, workbuddy_gateway=desktop_gateway(),
                     workbuddy_discovery="workbench_workbuddy_models",
                     skill_catalog="workbench_skill_catalog", invocations="workbench_invocations",
                     magpie_skills="workbench_magpie_skills", magpie_image="workbench_magpie_image_status")
@@ -419,22 +432,25 @@ def serve(exchange, client=None):
         def workbench_antigravity(action: str, topic: str = "project", session: str = "",
                                   model: str = "", prompt: str = "", fresh: bool = False,
                                   resume_id: str = "", task_id: str = "") -> dict:
-            """Control the selected desktop project chat. Connect with a stable task topic, or
+            """Use ask with exact model, prompt and stable topic for one submission. Poll state for output. Connect with a stable task topic, or
             resume_id for an existing native chat. Poll state, select the exact model with
             action=model, then action=prompt once. Poll state for output. Desktop handles permissions."""
-            from desktop_chat_bridge import request
-            if action not in ("state", "connect", "model", "prompt"):
+            from desktop_chat_bridge import ask, request
+            if action not in ("state", "connect", "model", "prompt", "ask"):
                 raise ValueError("未知会话操作")
             if task_id:
                 if topic not in ("project", task_id):
                     raise ConnectorError("任务 ID 与会话主题不一致。")
                 topic = task_id
                 handoff = exchange.task_handoff(task_id)
-                if action == "prompt" and prompt.strip():
+                if action in ("prompt", "ask") and prompt.strip():
                     prompt = (f"项目任务 {task_id} · 交接版本 {handoff['revision']}\n"
                               f"{handoff['summary'] or '尚无交接摘要'}\n\n本轮请求\n{prompt}")
-            return request(exchange.project, action, dict(topic=topic, session=session, model=model,
-                           text=prompt, fresh=fresh, resume_id=resume_id, task_id=task_id))
+            args = dict(topic=topic, session=session, model=model, text=prompt, fresh=fresh,
+                        resume_id=resume_id, task_id=task_id)
+            if action == "ask":
+                return ask(exchange.project, args)
+            return request(exchange.project, action, args)
 
     @server.tool()
     def workbench_workbuddy_models(desktop: bool = False) -> dict:

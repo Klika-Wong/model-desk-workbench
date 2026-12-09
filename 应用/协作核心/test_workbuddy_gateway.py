@@ -11,6 +11,7 @@ import workbuddy_gateway as gateway
 
 class GatewayTest(unittest.TestCase):
     def test_tools_and_stream(self):
+        self.enterContext(patch("first_use.gateway_disabled",return_value=False))
         captured = []
 
         class Upstream(BaseHTTPRequestHandler):
@@ -43,7 +44,7 @@ class GatewayTest(unittest.TestCase):
             with patch.dict(os.environ, WORKBENCH_WORKBUDDY_BASE_URL="https://example.invalid"):
                 self.assertEqual(client.get("/v1/models", headers=headers).headers["x-workbench-state"], "offline_policy")
             with (patch.object(gateway, "upstream", return_value=f"http://127.0.0.1:{upstream.server_port}"),
-                  patch.object(gateway, "magpie_key", return_value=key), patch.object(gateway, "authorize")):
+                  patch("compatible_endpoint.local_key", return_value=key), patch.object(gateway, "authorize")):
                 for path in ["/v1/messages", "/v1/messages/count_tokens"]:
                     response = client.post(path, json=payload, headers=headers)
                     self.assertEqual(response.status_code, 200)

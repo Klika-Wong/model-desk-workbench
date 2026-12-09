@@ -1,3 +1,4 @@
+import { uiText } from '../i18n';
 import { useEffect, useRef, useState } from 'react';
 import { request } from '../api/client';
 
@@ -6,6 +7,7 @@ type Message = { role: 'user' | 'agent' | 'tool'; text: string; detail?: string;
 type Permission = { id: string | number; title: string; detail: string; options: Option[] };
 type Chat = {
   phase: string; session: string; topic?: string; models: Option[]; model: string; messages: Message[];
+  last_turn?: { first_ms: number | null; usage: { input_tokens?: number; output_tokens?: number } };
   permissions: Permission[]; error: string; usage: { used?: number; size?: number } | null;
 };
 const phases: Record<string, string> = {
@@ -79,26 +81,28 @@ export default function AntigravityChat({ active, project, openQuota, selectedTa
     } catch (e) { setError((e as Error).message); }
     finally { acting.current = false; setBusy(false); }
   }
-  return <section aria-label="Antigravity 项目对话" className="agy-chat">
+  return <section aria-label={uiText("Antigravity 项目对话")} className="agy-chat">
     <header className="row wrap">
-      <label>归属任务 <select aria-label="归属协作任务" value={task} disabled={busy || phase === 'running' || phase === 'cancelling'}
+      <label>{uiText("归属任务")}<select aria-label={uiText("归属协作任务")} value={task} disabled={busy || phase === 'running' || phase === 'cancelling'}
         onChange={e => selectTask(e.target.value)}>
-        <option value="">普通项目对话</option>
+        <option value="">{uiText("普通项目对话")}</option>
         {tasks.map(task => <option key={task.id} value={task.id}>{task.title}</option>)}
       </select></label>
-      {task && tasks.some(t => t.id === task) && <button onClick={() => showTask(task)}>查看任务收益</button>}
-      {taskError && <small role="alert">任务目录读取失败 · {taskError}</small>}
-      <label>型号 <select aria-label="Antigravity 型号" value={state?.model || ''} disabled={busy || phase !== 'ready'}
+      {task && tasks.some(t => t.id === task) && <button onClick={() => showTask(task)}>{uiText("查看任务收益")}</button>}
+      {taskError && <small role="alert">{uiText("任务目录读取失败 ·")}{taskError}</small>}
+      <label>{uiText("型号")}<select aria-label={uiText("Antigravity 型号")} value={state?.model || ''} disabled={busy || phase !== 'ready'}
         onChange={e => void act('model', { model: e.target.value })}>
-        <option value="" disabled>选择 Antigravity 型号</option>
+        <option value="" disabled>{uiText("选择 Antigravity 型号")}</option>
         {state?.models.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
       </select></label>
       <span className="muted" role="status">{phases[phase]}</span>
-      {phase === 'offline' || phase === 'error' || (changeSession && phase === 'ready') ? <button disabled={busy || !state} onClick={() => void act('connect', {topic:task || 'project'})}>{changeSession && phase === 'ready' ? '切换对话' : '连接个人账号'}</button>
-        : <button disabled={busy} onClick={() => void act('close')}>结束会话</button>}
-      <button onClick={openQuota}>查看账号额度</button>
-      {state?.usage?.size ? <small>上下文 {state.usage.used ?? '—'} / {state.usage.size}</small> : null}
+      {phase === 'offline' || phase === 'error' || (changeSession && phase === 'ready') ? <button disabled={busy || !state} onClick={() => void act('connect', {topic:task || 'project'})}>{changeSession && phase === 'ready' ? uiText('切换对话') : uiText('连接个人账号')}</button>
+        : <button disabled={busy} onClick={() => void act('close')}>{uiText("结束会话")}</button>}
+      <button onClick={()=>window.dispatchEvent(new CustomEvent('workbench:gateway',{detail:'antigravity'}))}>{uiText("线路设置")}</button>
+      <button onClick={openQuota}>{uiText("查看账号额度")}</button>
+      {state?.usage?.size ? <small>{uiText("上下文")}{state.usage.used ?? '—'} / {state.usage.size}</small> : null}
     </header>
+    {state?.last_turn && <small className="muted">{uiText('首字')} {state.last_turn.first_ms == null ? '—' : (state.last_turn.first_ms / 1000).toFixed(2) + ' s'} · {uiText('输入')} {state.last_turn.usage.input_tokens ?? '—'} · {uiText('输出')} {state.last_turn.usage.output_tokens ?? '—'}</small>}
     {connectionError && <p role="alert" className="error-inline">{connectionError}</p>}
     {(error || state?.error) && <p role="alert" className="error-inline">{error || state?.error}</p>}
     <div className="agy-transcript scroll" ref={output} onScroll={e => {
@@ -106,17 +110,17 @@ export default function AntigravityChat({ active, project, openQuota, selectedTa
     }}>
       {state?.messages.map((m,i) => m.role === 'tool'
         ? <details key={i}><summary>{m.text} {m.status}</summary><pre>{m.detail}</pre></details>
-        : <article key={i}><strong>{m.role === 'user' ? '你' : 'Antigravity'}</strong><pre>{m.text}</pre></article>)}
+        : <article key={i}><strong>{m.role === 'user' ? uiText('你') : 'Antigravity'}</strong><pre>{m.text}</pre></article>)}
     </div>
-    {state?.permissions.map(p => <section className="agy-permission" key={p.id} aria-label="工具授权">
-      <strong>请求授权 · {p.title}</strong>{p.detail && <pre>{p.detail}</pre>}
+    {state?.permissions.map(p => <section className="agy-permission" key={p.id} aria-label={uiText("工具授权")}>
+      <strong>{uiText("请求授权 ·")}{p.title}</strong>{p.detail && <pre>{p.detail}</pre>}
       <div className="row wrap">{p.options.map(o => <button key={o.id} disabled={busy} onClick={() => void act('permission', {id:p.id, choice:o.id})}>{o.name}</button>)}
-      <button disabled={busy} onClick={() => void act('permission', {id:p.id, choice:null})}>取消此次操作</button></div>
+      <button disabled={busy} onClick={() => void act('permission', {id:p.id, choice:null})}>{uiText("取消此次操作")}</button></div>
     </section>)}
     <form className="row" onSubmit={e => { e.preventDefault(); if (!changeSession && input.trim()) void act('prompt', { model:state?.model, text:input, task_id: task }); }}>
-      <textarea ref={inputRef} aria-label="项目消息" placeholder="向当前模型描述当前项目的任务" value={input} onChange={e => setInput(e.target.value)}/>
-      {phase === 'running' ? <button type="button" disabled={busy} onClick={() => void act('cancel')}>停止生成</button>
-      : <button className="primary" disabled={busy || changeSession || phase !== 'ready' || !state?.model || !input.trim()}>发送</button>}
+      <textarea ref={inputRef} aria-label={uiText("项目消息")} placeholder={uiText("向当前模型描述当前项目的任务")} value={input} onChange={e => setInput(e.target.value)}/>
+      {phase === 'running' ? <button type="button" disabled={busy} onClick={() => void act('cancel')}>{uiText("停止生成")}</button>
+      : <button className="primary" disabled={busy || changeSession || phase !== 'ready' || !state?.model || !input.trim()}>{uiText("发送")}</button>}
     </form>
   </section>;
 }

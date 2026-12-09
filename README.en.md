@@ -4,7 +4,7 @@
 
 # Model Desk Workbench [![Tweet this](https://img.shields.io/badge/Tweet_this-111111?logo=x&logoColor=white)](https://twitter.com/intent/tweet?text=Pick%20a%20coding%20agent%2C%20review%20its%20diff%2C%20and%20track%20its%20usage%20in%20one%20Windows%20workspace%20with%20Model%20Desk%20Workbench.&url=https%3A%2F%2Fgithub.com%2FKlika-Wong%2Fmodel-desk-workbench)
 
-**Use Codex, OpenCode, and other coding agents in one Windows workspace. Pick a model for a task, inspect the files it changed, then accept the result or send it back.**
+**Bring several coding agents into one Windows project. Review each stage before the next agent starts, share confirmed decisions across clients, and trace a task’s token usage back to native calls.**
 
 [![Frontend build](https://github.com/Klika-Wong/model-desk-workbench/actions/workflows/frontend-build.yml/badge.svg?branch=main)](https://github.com/Klika-Wong/model-desk-workbench/actions/workflows/frontend-build.yml)
 [![UI version](https://img.shields.io/github/package-json/v/Klika-Wong/model-desk-workbench?filename=%E5%BA%94%E7%94%A8%2F%E5%89%8D%E7%AB%AFv6%2Fpackage.json&label=UI)](应用/前端v6/package.json)
@@ -16,6 +16,24 @@
 ![Open a project brief, inspect the submitted task, and review its README diff in the desktop UI.](docs/readme/walkthrough.gif)
 
 *Ten seconds in the desktop UI, with sample project data. The Chinese labels below match the controls in the app.*
+
+## Review a delivery before releasing the next stage
+
+When an agent finishes a stage, its delivery becomes `submitted`. Open **任务执行 → 变更审查** (Tasks → Review changes), inspect the diff or reproduce the result, then accept the stage to mark it `accepted`. If files change after review, the workbench asks you to refresh the diff. A dependent stage unlocks once all prerequisites have been accepted. With `auto_start` enabled, the workbench starts ready stages.
+
+For a file task dispatched through the project connector, you can list the files the agent may submit. The workbench records each file’s relative path, size and SHA-256 digest and checks them again at acceptance, so it can detect content changes even when the filename stays the same. [Stage review](应用/协作核心/v6_runner.py) · [File evidence checks](应用/协作核心/evidence.py)
+
+## Hand a project to another agent
+
+**项目记忆** (Project memory, or ContextStudio) shares confirmed project decisions across clients and gives each client its own working notes. Imported Markdown and MDC entries go to **待确认** (Pending review). To reuse a confirmed entry across projects, share it and select it for import from the destination project.
+
+An agent taking over can read the project brief with `workbench_project_brief`, ask `workbench_context_plan` which sources its task needs, then fetch the specified versions. Project memory lives locally in `.workbench-memory/`. [Memory and context handbook (Chinese)](应用/协作核心/模型手册.md)
+
+## Trace usage and estimate the benefit of collaboration
+
+**模型用量与网关 → 用量与明细 → 用量地图** (Usage Atlas) groups native CLI and desktop records by project, date and model. Drill down to a call to inspect the input, output, cache and timing data its host reported. The collector recognizes repeated events. WorkBuddy ACP conversations and attributable Antigravity calls can be traced back to their workbench tasks. [Native history collector](应用/协作核心/v6_collector.py) · [Usage Atlas](应用/协作核心/usage_atlas.py)
+
+The **任务收益估算** (Task benefit estimate) view compares a task’s call ledger with earlier sessions that used the same model on similar work. For a finished task with complete usage and at least three comparable token measurements, it estimates savings against the historical median. With fewer samples you can still inspect the calls and recorded usage. [Estimation method](应用/协作核心/benefits/estimate.py)
 
 ## Quick start
 
@@ -35,13 +53,7 @@ cd model-desk-workbench
 
 If the files change after review, refresh the diff and check the new version before accepting. If Git merges successfully but cannot remove the worktree, release the lock or close the program using it, then choose **重试清理** (Retry cleanup).
 
-## What you can do
-
-| When you want to… | Open |
-| --- | --- |
-| See which model ran a task and what it changed | **任务执行** (Tasks) shows the context, output, and file diff for each stage. You can send the result to another agent for independent review. |
-| Hand a project to another agent without re-explaining its conventions | **项目记忆** (Project memory) shares confirmed decisions with MCP clients. Each client also has a private notes area. |
-| Find a spike in token usage and see the calls behind it | **全局 → 模型用量与网关 → 全局用量地图** (Global usage map) drills down from date to hour and individual calls, including input, output, reasoning, cache reads, and duration. |
+**Manage local credentials and history.** In **Usage & gateways → Gateways & proxies → Client API keys**, select Gemini CLI or Claude Code and bind an existing source or enter a key. Windows encrypts manually entered keys for the current user. Under **Workbench settings → History and cache**, inspect per-task cache reads and writes, preview expired records, and choose manual, quarterly or custom cleanup for the project.
 
 ## Documentation
 

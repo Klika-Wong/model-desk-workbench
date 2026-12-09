@@ -66,6 +66,10 @@ def upstream():
     base = os.environ.get("WORKBENCH_WORKBUDDY_BASE_URL", "").strip().rstrip("/")
     if base and base != MAGPIE:
         raise ValueError("工作台仅允许固定的本机 Magpie 地址")
+    from compatible_endpoint import state
+    endpoint = state()
+    if endpoint["kind"] == "local":
+        return "http://127.0.0.1:" + str(endpoint["port"])
     require_listener()
     return MAGPIE
 
@@ -101,20 +105,29 @@ async def relay(request):
     headers.setdefault("anthropic-version", "2023-06-01")
     headers["accept-encoding"] = "identity"
     try:
-        headers["x-api-key"] = magpie_key()
-    except OSError:
-        return failure(503, "api_error", "缺少本机 Magpie 凭据")
+        from compatible_endpoint import local_key
+        from urllib.parse import urlsplit
+        key = magpie_key() if base == MAGPIE else local_key(urlsplit(base).port)
+        if key:
+            headers["x-api-key"] = key
+    except (ValueError,OSError,pywintypes.error):
+        return failure(503, "api_error", "本机上游凭据不可用")
     client = httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(180, connect=8))
     try:
         req = client.build_request(request.method, base + request.url.path, params=request.query_params.multi_items(),
                                    headers=headers, content=request.stream() if request.method == "POST" else None)
         result = await client.send(req, stream=True)
-    except httpx.RequestError:
+    except httpx.RequestError as exc:
+        from network_monitor import issue
+        issue("relay",type(exc).__name__)
         await client.aclose()
         return failure(502, "api_error", "WorkBuddy 上游连接失败")
     except BaseException:
         await client.aclose()
         raise
+    if result.status_code >= 400:
+        from network_monitor import issue
+        issue("relay","upstream_response",result.status_code)
     async def body():
         async for block in result.aiter_bytes():
             yield block

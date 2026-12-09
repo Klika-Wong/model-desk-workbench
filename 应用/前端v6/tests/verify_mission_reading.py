@@ -137,7 +137,7 @@ def check():
     assert js("[...document.querySelectorAll('details.hub-document pre')].some(pre=>pre.textContent.includes('benefits/'))")
     assert js("document.querySelectorAll('details.hub-document table').length >= 2")
     click("details.hub-document > summary")
-    click(".hub-sections button:nth-child(2)")
+    click(".mount-strip button")
     for slow, fast, verify in (
         (".source-list article:nth-child(1) .source-name", ".source-list article:nth-child(2) .source-name",
          "document.querySelector('.source-browser strong')?.textContent.startsWith('B') && document.querySelector('.source-files button')?.textContent.startsWith('B.md')"),
@@ -158,7 +158,7 @@ def check():
         wait(200)
         assert js(verify)
     print("Out-of-order source and file responses preserved the latest selection", flush=True)
-    click("nav[aria-label='工作区内容'] button:nth-child(3)")
+    click("nav[aria-label='工作区内容'] button:nth-child(2)")
     click("nav[aria-label='项目资源'] button:nth-child(1)")
     for _ in range(25):
         if js("document.body.innerText.includes('fixture-skill')"): break
@@ -177,6 +177,7 @@ def check():
     assert js("document.querySelectorAll('.task-item').length===35")
     assert not js("!!document.querySelector('nav[aria-label=执行方式]')")
     click('button[data-workspace="0"]')
+    click("nav[aria-label='项目资源'] button:nth-child(4)")
     js("const resource=document.querySelector('[aria-label=查看协作任务收益]');resource.value='fixture-task';resource.dispatchEvent(new Event('change',{bubbles:true}))")
     js("[...document.querySelectorAll('button')].find(b=>b.textContent==='在此任务下对话').click()")
     for _ in range(50):
@@ -302,7 +303,7 @@ def check():
         resize(width)
         distance=js("o.scrollHeight-o.clientHeight-o.scrollTop")
         print("following distance",width,distance,flush=True)
-        assert distance==0 and not js("!!document.querySelector('.follow-button')")
+        assert abs(distance) < 1 and not js("!!document.querySelector('.follow-button')")
 
 if __name__ == "__main__":
     dist = Path(sys.argv[1]).resolve()

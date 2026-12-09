@@ -26,7 +26,7 @@ class GitHubBackupTests(unittest.TestCase):
             (proj / ".workbench-connector").mkdir(parents=True)
 
             (proj / ".gitignore").write_text("/.runtime/\n", encoding="utf-8")
-            (proj / "PROJECT_CONTEXT.md").write_text("路径 C:\\Users\\LENOVO\\Documents 测试\n", encoding="utf-8")
+            (proj / "PROJECT_CONTEXT.md").write_text("路径 C:\\Users\\ExampleUser\\Documents 测试\n", encoding="utf-8")
             (proj / "协作核心" / "app.py").write_text("x = 1\n", encoding="utf-8")
             (proj / "工作台新界面" / "index.html").write_text("<html></html>", encoding="utf-8")
             (proj / "工作台新界面" / "calendar.json").write_text("{}", encoding="utf-8")
@@ -61,7 +61,7 @@ class GitHubBackupTests(unittest.TestCase):
             self.assertFalse(any("归档" in p or ".runtime" in p or "sqlite" in p for p in paths))
             redacted = (stage / "PROJECT_CONTEXT.md").read_text(encoding="utf-8")
             self.assertIn("<USER_HOME>", redacted)
-            self.assertNotIn("LENOVO", redacted)
+            self.assertNotIn("ExampleUser", redacted)
 
             self.assertEqual(paths, {p.relative_to(stage).as_posix()
                                      for p in stage.rglob("*") if p.is_file()})

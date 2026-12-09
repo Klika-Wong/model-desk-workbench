@@ -9,13 +9,19 @@ from pathlib import Path
 import shutil
 import subprocess
 import threading
+import time
 
 
 def executable():
-    installed = Path(os.environ.get("LOCALAPPDATA", "")) / "Claude-3p/claude-code/agy/agy.exe"
-    path = str(installed) if installed.is_file() else shutil.which("agy")
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        for relative in ("agy/bin/agy.exe", "Claude-3p/claude-code/agy/agy.exe"):
+            candidate = Path(local) / relative
+            if candidate.is_file():
+                return str(candidate)
+    path = shutil.which("agy")
     if not path:
-        raise ValueError("未找到 agy，请安装 Antigravity CLI 并加入 PATH。")
+        raise ValueError("未找到 agy。请安装 Google Antigravity CLI，再重新连接此管线。")
     return path
 
 
@@ -55,8 +61,11 @@ class AntigravityChat:
         self.proc = None
         self.serial = 0
         self.pending = {}
+        self.transport_failures = 0
+        self.retry_at = 0.0
         self.session = ""
         self.state = self.initial()
+        self.dialogue_turn = None
 
     @staticmethod
     def initial():
@@ -68,7 +77,8 @@ class AntigravityChat:
 
     def snapshot(self):
         with self.lock:
-            return dict(copy.deepcopy(self.state), session=self.session, topic=self.topic)
+            return dict(copy.deepcopy(self.state), session=self.session, topic=self.topic,
+                        retry_after_seconds=max(0, int(self.retry_at - time.monotonic() + 0.999)))
 
     def send(self, **fields):
         if self.proc is None or self.proc.poll() is not None:
@@ -83,6 +93,7 @@ class AntigravityChat:
 
     def stop(self):
         with self.lock:
+            self._end_dialogue("unknown")
             proc, self.proc = self.proc, None
             self.pending.clear()
             self.session = ""
@@ -98,6 +109,15 @@ class AntigravityChat:
                     proc.kill()
                     proc.wait()
 
+    def _end_dialogue(self, status, result=None):
+        turn = self.dialogue_turn
+        if turn:
+            usage = (result or {}).get("usage") or {}
+            counts = {name:usage[key] for name,key in (("input_tokens","inputTokens"),("output_tokens","outputTokens"),("cache_read_tokens","cachedReadTokens"),("reasoning_tokens","thoughtTokens")) if type(usage.get(key)) is int}
+            turn.finish(status,counts)
+            self.state["last_turn"] = dict(first_ms=turn.first_ms, usage=counts)
+            self.dialogue_turn = None
+
     def connect(self, data):
         topic = data.get("topic", self.topic)
         if not isinstance(topic, str) or not topic.strip() or len(topic) > 160:
@@ -111,6 +131,8 @@ class AntigravityChat:
                 return
             if self.state["phase"] != "ready":
                 raise ValueError("当前会话已有操作进行中。")
+        if self.retry_at > time.monotonic():
+            raise ValueError("此项目的 Antigravity 管线正在冷却，请稍后重连。")
         self.topic = topic
         self.binding = "agy_session:" + self.project.casefold() + ":" + topic
         self.target = previous or (self.store.get_value(self.binding, "") if self.store and not fresh else "")
@@ -119,7 +141,8 @@ class AntigravityChat:
         self.choices = []
         self.stop()
         check_personal_route()
-        env = os.environ.copy()
+        from first_use import proxy_env
+        env = proxy_env()
         for key in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "AGY_ADC_AUTH"):
             env.pop(key, None)
         proc = subprocess.Popen([executable(), "--settings", '{"modelProvider":"","useG1Credits":false}', "acp"], cwd=self.project, env=env,
@@ -127,6 +150,7 @@ class AntigravityChat:
                                 text=True, encoding="utf-8", errors="replace",
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         self.proc = proc
+        self.handshaking = True
         self.state = self.initial()
         self.state["phase"] = "connecting"
         threading.Thread(target=self.read, args=(proc,), daemon=True).start()
@@ -144,6 +168,7 @@ class AntigravityChat:
 
     def authenticated(self, _result):
         from project_setup import connector
+        self.handshaking = False
         spec = connector(self.project, "antigravity")
         self.params = dict(cwd=self.project, mcpServers=[dict(name=self.memory_server, env=[], **spec)])
         if self.discover and self.can_list and self.can_load:
@@ -189,6 +214,8 @@ class AntigravityChat:
                     and any(family in label for family in ("gemini", "claude", "orchestrator")))
 
     def opened(self, result):
+        if self.target and result.get("sessionId") and result["sessionId"] != self.target:
+            raise ValueError("Antigravity 返回了不同的原生会话。")
         self.session = result.get("sessionId") or self.target
         if not self.session:
             raise ValueError("宿主没有返回会话标识。")
@@ -197,7 +224,21 @@ class AntigravityChat:
         models = result.get("models", {}).get("availableModels", [])
         options = [dict(id=m["modelId"], name=m.get("name") or m["modelId"]) for m in models
                    if self.supported_model(m)]
+        self.transport_failures = 0
+        self.retry_at = 0.0
         self.state.update(phase="ready", models=options, error="" if options else "宿主未返回 可用型号。")
+
+        if self.target and self.store and self.topic != "project":
+            from task_dialogue import rows
+            history = rows(self.store, self.topic, "antigravity")
+            if history and history[-1]["native"] == self.session:
+                last = history[-1]
+                self.state["last_turn"] = dict(first_ms=last["first_ms"], usage=last["usage"])
+                chosen = last["model"]
+                if chosen in {option["id"] for option in options}:
+                    self.state.update(phase="selecting", model="")
+                    self.call("session/set_model", dict(sessionId=self.session, modelId=chosen),
+                              lambda _: self.state.update(phase="ready", model=chosen))
 
     def read(self, proc):
         try:
@@ -215,16 +256,27 @@ class AntigravityChat:
                             hint = "请运行 agy 登录个人 Google 账号，再重新连接。" if code == -32000 else "请检查 Antigravity 登录状态或额度，再重新连接。"
                             if done == self.opened and self.target:
                                 hint = "原会话恢复失败，可指定同项目的其他会话，或明确选择新建。"
+                            self._end_dialogue("unknown")
                             self.state.update(phase="error", permissions=[], error=f"ACP 请求失败（{code}）。{hint}")
                         elif done:
                             done(msg.get("result") or {})
-        except (OSError, ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError):
+            with self.lock:
+                if proc is self.proc:
+                    self._end_dialogue("unknown")
+                    self.state.update(phase="error", permissions=[], error="ACP 协议或账号配置不兼容，请核对宿主。")
+        except OSError:
             pass
         finally:
             proc.stdout.close()
             with self.lock:
                 if proc is self.proc and self.state["phase"] != "error":
-                    self.state.update(phase="error", permissions=[], error="ACP 连接中断，请重新连接。")
+                    self.transport_failures += 1
+                    if self.transport_failures >= 2:
+                        self.retry_at = time.monotonic() + 30
+                    self._end_dialogue("unknown")
+                    self.state.update(phase="error", permissions=[], error_kind="transport" if self.handshaking else "disconnected",
+                                      error="ACP 连接中断，请重新连接。")
 
     def incoming(self, msg):
         p = msg.get("params") or {}
@@ -253,6 +305,8 @@ class AntigravityChat:
             role = "agent" if kind == "agent_message_chunk" else "user"
             text = u.get("content", {}).get("text", "")
             if text:
+                if role == "agent" and self.dialogue_turn:
+                    self.dialogue_turn.visible(text)
                 if not rows or rows[-1]["role"] != role:
                     rows.append(dict(role=role, text=""))
                 rows[-1]["text"] += text
@@ -299,15 +353,21 @@ class AntigravityChat:
                             task = self.topic
                 turn = None
                 if task:
-                    if not self.store:
-                        raise ValueError("此会话尚未绑定项目台账")
+                    if not self.store or task != self.topic:
+                        raise ValueError("此会话尚未绑定对应的任务")
                     turn = self.store.ledger.reserve_agy_turn(task, self.session, self.state["model"])
+                binding = f"当前项目 {self.project} 的中台 MCP 服务名为 {self.memory_server}。项目记忆和中台工具一律通过此服务调用。"
+                prepared = binding+"\n\n"+text
+                if turn:
+                    from task_dialogue import Turn,task_context
+                    blocks = task_context(self.store,task)
+                    blocks["mcp-route"] = binding
+                    self.dialogue_turn = Turn(self.store,task,"antigravity",self.state["model"],text,blocks,
+                                              native=self.session,scope="oauth-personal",ident=turn)
+                    prepared = f"[workbench-turn={turn}]\n"+self.dialogue_turn.prompt
                 self.turn_start = len(self.state["messages"])
                 self.state["messages"].append(dict(role="user", text=text))
                 self.state["phase"] = "running"
-                binding = f"当前项目 {self.project} 的中台 MCP 服务名为 {self.memory_server}。项目记忆和中台工具一律通过此服务调用。"
-                if turn:
-                    binding = f"[workbench-turn={turn}]\n" + binding
                 sid = self.session
                 def done(result):
                     self.finished(result)
@@ -316,8 +376,9 @@ class AntigravityChat:
                         threading.Thread(target=NativeCollector(self.store).sync_agy_turn,
                                          args=(sid,), daemon=True).start()
                 try:
-                    self.call("session/prompt", dict(sessionId=sid, prompt=[dict(type="text", text=binding+"\n\n"+text)]), done)
+                    self.call("session/prompt", dict(sessionId=sid, prompt=[dict(type="text", text=prepared)]), done)
                 except (ValueError, OSError):
+                    self._end_dialogue("unknown")
                     self.state.update(phase="error", error="发送中断，需重新连接。")
                     raise
             elif op == "permission":
@@ -348,5 +409,6 @@ class AntigravityChat:
         if reason == "end_turn" and not any(r["role"] == "agent" and r["text"].strip()
                                             for r in self.state["messages"][self.turn_start:]):
             error = "Antigravity 已结束本轮，但没有返回回复。请检查账号和额度。"
+        self._end_dialogue("completed" if reason=="end_turn" and not error else "unknown",result)
         self.state.update(phase="ready", permissions=[], error=error)
 

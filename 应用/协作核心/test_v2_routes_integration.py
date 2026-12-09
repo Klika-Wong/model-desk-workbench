@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-import shutil
+import re
 import sys
 import tempfile
 import threading
@@ -43,12 +43,11 @@ class V2RoutesEndToEndTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             proj = Path(tmp) / "c_workbench"
             proj.mkdir()
-            shutil.copy2(PROJECT_ROOT / "PROJECT_CONTEXT.md", proj / "PROJECT_CONTEXT.md")
-            shutil.copytree(PROJECT_ROOT / "工作台新界面", proj / "工作台新界面")
-            # Remove calendar.json if copied so we only test real ledger calendar
-            cal_json = proj / "工作台新界面" / "calendar.json"
-            if cal_json.exists():
-                cal_json.unlink()
+            (proj / "PROJECT_CONTEXT.md").write_text("# Test project\n\nFixture context.",encoding="utf8")
+            legacy = proj / "工作台新界面"
+            legacy.mkdir()
+            # This marker is the legacy health command's documented page contract.
+            (legacy/"index.html").write_text('<main id="taskDetailPanel"></main>',encoding="utf8")
 
             ex = Exchange(proj)
             task = ex.enqueue("t-v2", "goal", ["PROJECT_CONTEXT.md"], ["cond"])
@@ -65,9 +64,19 @@ class V2RoutesEndToEndTests(unittest.TestCase):
                 chk = check_workbench.check(proj, port)
                 self.assertTrue(chk["ok"])
 
-                # 2. New static modules served cleanly
-                for asset in ("/modules/workbench_v2.css", "/modules/strength_and_board.js", "/modules/memory_and_pool.js"):
-                    self.assertGreater(len(_http_raw(base + asset)), 100)
+                # Exercise the built frontend now shipped from the authenticated V6 asset route.
+                from starlette.testclient import TestClient
+                from v6_server import create_app
+                with TestClient(create_app(proj, auth_nonce="fixture"),base_url="http://127.0.0.1") as desktop:
+                    page = desktop.get("/",headers={"x-wb-nonce":"fixture"})
+                    self.assertEqual(page.status_code,200)
+                    urls = re.findall(r'(?:src|href)="([^"]*assets/[^"]+)"',page.text)
+                    self.assertTrue(any(url.endswith(".js") for url in urls), "build the V6 frontend first")
+                    self.assertTrue(any(url.endswith(".css") for url in urls))
+                    for url in urls:
+                        response = desktop.get(url)
+                        self.assertEqual(response.status_code,200)
+                        self.assertGreater(len(response.content),100)
 
                 # 3. Overview endpoint
                 st, ov = _http(f"{base}/api/workbench/v2/overview")

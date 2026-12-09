@@ -115,7 +115,8 @@ def read_quota():
     from antigravity_acp import check_personal_route, executable
     try:
         check_personal_route()
-        result = subprocess.run([executable(), "usage", "--json"], capture_output=True,
+        from first_use import proxy_env
+        result = subprocess.run([executable(), "usage", "--json"], capture_output=True, env=proxy_env(),
                                 check=True, timeout=30,
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         data = json.loads(result.stdout)["command"]["data"]

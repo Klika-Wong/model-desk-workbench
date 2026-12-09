@@ -51,6 +51,11 @@ class CallLedger:
             db.execute("""CREATE TABLE IF NOT EXISTS call_records (
                 id TEXT PRIMARY KEY, metadata TEXT NOT NULL, recorded_at TEXT NOT NULL,
                 result TEXT, review TEXT)""")
+            db.execute("CREATE TABLE IF NOT EXISTS history_pruned_calls(id TEXT PRIMARY KEY)")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS history_skip_expired_native BEFORE INSERT ON call_records
+                WHEN json_extract(new.metadata,'$.record_origin') GLOB '*-native-jsonl'
+                AND EXISTS (SELECT 1 FROM history_pruned_calls WHERE id=new.id)
+                BEGIN SELECT raise(IGNORE); END""")
             db.execute("""CREATE INDEX IF NOT EXISTS call_records_task
                           ON call_records(json_extract(metadata,'$.task_id'))""")
             db.execute("CREATE INDEX IF NOT EXISTS call_records_recorded_at ON call_records(recorded_at)")
@@ -63,6 +68,89 @@ class CallLedger:
             db.execute("""CREATE TABLE IF NOT EXISTS agy_turn_calls (
                 call_id TEXT PRIMARY KEY, turn_id TEXT NOT NULL)""")
             db.execute("CREATE INDEX IF NOT EXISTS agy_turn_calls_turn ON agy_turn_calls(turn_id)")
+
+            db.execute("""CREATE TABLE IF NOT EXISTS codex_resume_baselines (
+                call_id TEXT PRIMARY KEY REFERENCES call_records(id), counters TEXT NOT NULL)""")
+            db.execute("""CREATE VIEW IF NOT EXISTS measured_calls AS
+                SELECT c.*, b.counters AS resume_baseline FROM call_records c
+                LEFT JOIN codex_resume_baselines b ON b.call_id=c.id""")
+
+            db.execute("""CREATE TABLE IF NOT EXISTS native_usage_supplements (
+                call_id TEXT PRIMARY KEY REFERENCES call_records(id), usage TEXT NOT NULL)""")
+            db.execute("""CREATE VIEW IF NOT EXISTS dialogue_measured_calls AS
+                SELECT m.*, n.usage AS additional_native_usage FROM measured_calls m
+                LEFT JOIN native_usage_supplements n ON n.call_id=m.id""")
+
+    def record_workbuddy_usage(self, call_id, counters):
+        """Fill previously unknown native counts while retaining the original call record."""
+        fields = {"input_tokens","output_tokens","cache_read_tokens","cache_write_tokens","reasoning_tokens"}
+        if not counters or not set(counters) <= fields or any(type(n) is not int or n < 0 for n in counters.values()):
+            raise ValueError("Invalid native token counts")
+        with self.exchange.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT metadata,result FROM call_records WHERE id=?", (call_id,)).fetchone()
+            meta = json.loads(row["metadata"]) if row else {}
+            if not call_id.startswith("dialog-") or meta.get("agent")!="workbuddy":
+                raise ValueError("Expected a WorkBuddy dialogue receipt")
+            result = json.loads(row["result"] or "{}")
+            unknown = {obs["metric"] for obs in result.get("observations",[])
+                       if obs["source"]=="workbuddy-native" and obs["quality"]=="unknown"}
+            if result.get("outcome") != "completed" or not set(counters) <= unknown:
+                raise ValueError("Existing measurements differ")
+            data=encoded(counters)
+            db.execute("INSERT OR IGNORE INTO native_usage_supplements VALUES(?,?)",(call_id,data))
+            if db.execute("SELECT usage FROM native_usage_supplements WHERE call_id=?",(call_id,)).fetchone()[0]!=data:
+                raise ValueError("Conflicting native receipt")
+
+    def record_dialogue_cache_write(self, call_id, host, value):
+        """Supplement a retained receipt without changing its recorded native result."""
+        if host not in {"claude", "opencode"} or not call_id.startswith("dialog-") or type(value) is not int or value < 0:
+            raise ValueError("Invalid native cache write count")
+        with self.exchange.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT metadata,result FROM call_records WHERE id=?", (call_id,)).fetchone()
+            if not row:
+                return False
+            meta, result = json.loads(row["metadata"]), json.loads(row["result"] or "{}")
+            if meta.get("agent") != host or meta.get("usage_profile") != "v6-native-stream" or result.get("outcome") != "completed":
+                raise ValueError("Expected a completed native dialogue receipt")
+            for obs in result.get("observations", []):
+                if obs.get("metric") == "cache_write_tokens" and obs.get("quality") == "actual":
+                    if obs.get("value") != value:
+                        raise ValueError("Conflicting original cache write count")
+                    return False
+            previous = db.execute("SELECT usage FROM native_usage_supplements WHERE call_id=?", (call_id,)).fetchone()
+            supplement = json.loads(previous[0]) if previous else {}
+            if "cache_write_tokens" in supplement:
+                if supplement["cache_write_tokens"] != value:
+                    raise ValueError("Conflicting supplemented cache write count")
+                return False
+            supplement["cache_write_tokens"] = value
+            db.execute("INSERT OR REPLACE INTO native_usage_supplements(call_id,usage) VALUES(?,?)",
+                       (call_id, encoded(supplement)))
+            return True
+
+    def record_codex_resume_baseline(self, call_id, total, baseline):
+        """Attach audited native counters to a legacy cumulative receipt without modifying its result."""
+        fields = {"input_tokens", "output_tokens", "reasoning_tokens", "cache_read_tokens"}
+        if set(total) != fields or set(baseline) != fields or any(
+                type(baseline[k]) is not int or type(total[k]) is not int or not 0 <= baseline[k] <= total[k] for k in fields):
+            raise ValueError("Invalid native usage baseline")
+        with self.exchange.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT metadata,result FROM call_records WHERE id=?", (call_id,)).fetchone()
+            meta = json.loads(row["metadata"]) if row else {}
+            if not call_id.startswith("dialog-") or meta.get("agent") != "codex" or meta.get("usage_profile") != "v6-native-stream":
+                raise ValueError("Expected a native Codex dialogue")
+            result = json.loads(row["result"] or "{}")
+            actual = {o["metric"]: o["value"] for o in result.get("observations", [])
+                      if o["source"] == "codex-native" and o["quality"] == "actual"}
+            if result.get("outcome") != "completed" or actual != total:
+                raise ValueError("Raw invocation counters differ from native evidence")
+            payload = encoded(baseline)
+            db.execute("INSERT OR IGNORE INTO codex_resume_baselines VALUES(?,?)", (call_id,payload))
+            if db.execute("SELECT counters FROM codex_resume_baselines WHERE call_id=?", (call_id,)).fetchone()[0] != payload:
+                raise ValueError("Conflicting native usage baseline")
 
     def reserve_agy_turn(self, task_id, session, model):
         turn = uuid.uuid4().hex
@@ -166,7 +254,7 @@ class CallLedger:
 
     def get(self, call_id):
         with self.exchange.connect() as db:
-            row = db.execute("SELECT * FROM call_records WHERE id=?", (call_id,)).fetchone()
+            row = db.execute("SELECT * FROM dialogue_measured_calls WHERE id=?", (call_id,)).fetchone()
         if row is None:
             raise ValueError("unknown call")
         return self._decode_row(row)
@@ -176,6 +264,18 @@ class CallLedger:
         item = dict(row)
         for field in ("metadata", "result", "review"):
             item[field] = json.loads(item[field]) if item[field] else None
+        extra = item.pop("additional_native_usage", None)
+        if extra:
+            counters = json.loads(extra)
+            for obs in item["result"]["observations"]:
+                if obs["source"]=="workbuddy-native" and obs["metric"] in counters:
+                    obs.update(value=counters[obs["metric"]],quality="actual")
+        baseline = item.pop("resume_baseline", None)
+        if baseline:
+            counters = json.loads(baseline)
+            for obs in item["result"]["observations"]:
+                if obs["source"] == "codex-native" and obs["metric"] in counters:
+                    obs["value"] -= counters[obs["metric"]]
         return item
 
     def calls_between(self, start, end):
@@ -184,14 +284,14 @@ class CallLedger:
         lower = start.astimezone(timezone.utc).date() - timedelta(days=1)
         upper = end.astimezone(timezone.utc).date() + timedelta(days=2)
         with self.exchange.connect() as db:
-            rows = db.execute("SELECT * FROM call_records WHERE recorded_at >= ? AND recorded_at < ?",
+            rows = db.execute("SELECT * FROM dialogue_measured_calls WHERE recorded_at >= ? AND recorded_at < ?",
                               (lower.isoformat(), upper.isoformat()))
             return [self._decode_row(row) for row in rows
                     if start <= datetime.fromisoformat(row["recorded_at"]).astimezone(timezone.utc) < end]
 
     def export(self):
         with self.exchange.connect() as db:
-            calls = [self._decode_row(row) for row in db.execute("SELECT * FROM call_records ORDER BY id")]
+            calls = [self._decode_row(row) for row in db.execute("SELECT * FROM dialogue_measured_calls ORDER BY id")]
         return dict(schema=1, project=str(self.exchange.project), granularity="client_invocation",
                     coverage="instrumented entries only; no full-host coverage claim",
                     calls=calls)
@@ -203,16 +303,11 @@ class CallLedger:
         with self.exchange.connect() as db:
             db.execute("BEGIN")
             total = db.execute("SELECT COUNT(*) FROM call_records").fetchone()[0]
-            rows = db.execute("""SELECT c.*, t.task_id AS linked_task FROM call_records c
+            rows = db.execute("""SELECT c.*, t.task_id AS linked_task FROM dialogue_measured_calls c
                 LEFT JOIN agy_turn_calls l ON l.call_id=c.id LEFT JOIN agy_turns t ON t.id=l.turn_id
                 ORDER BY c.recorded_at DESC,c.id DESC LIMIT ? OFFSET ?""",
                               (limit, offset)).fetchall()
-        calls = []
-        for row in rows:
-            item = dict(row)
-            for field in ("metadata", "result", "review"):
-                item[field] = json.loads(item[field]) if item[field] else None
-            calls.append(item)
+        calls = [self._decode_row(row) for row in rows]
         return dict(schema=1, project=str(self.exchange.project), granularity="client_invocation",
                     coverage="instrumented entries only", total=total, limit=limit, offset=offset, calls=calls)
 

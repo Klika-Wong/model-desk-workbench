@@ -231,6 +231,9 @@ def process_environment(config_home, *, isolated=False, installation_info=None):
     env = {k: v for k, v in os.environ.items() if not any(part in k.upper()
            for part in ('TOKEN', 'SECRET', 'API_KEY', 'CODEBUDDY', 'WORKBUDDY',
                         'MODEL_DESK', 'CODEX', 'ELECTRON', 'NODE_', 'ACC_PRODUCT', 'PROXY', 'CLIENT_INFO_'))}
+    if not isolated:
+        from first_use import proxy_env
+        env.update({k:v for k,v in proxy_env().items() if k in ("HTTP_PROXY","HTTPS_PROXY","ALL_PROXY","NO_PROXY")})
     env.update({'CODEBUDDY_CONFIG_DIR': str(root), 'WORKBUDDY_CONFIG_DIR': str(root),
                 'ELECTRON_RUN_AS_NODE': '1', 'CODEBUDDY_FORCE_LITE_WB_BUNDLE': '1',
                 'CODEBUDDY_DISABLE_COMPILE_CACHE': '1', 'CODEBUDDY_DISABLE_CUSTOM_MODELS_FILE': '1',
@@ -266,12 +269,12 @@ def process_environment(config_home, *, isolated=False, installation_info=None):
     return env
 
 
-def command(info, model_id=None, *, native_job=None):
+def command(info, model_id=None, *, native_job=None, persistent=False):
     # The bundled lite-wb build exits silently with --acp alone in 5.8.2.
     # --serve selects the server strategy; --acp retains NDJSON stdio transport.
     # Keep the native HTTP authentication default; never use --auth none.
     args = [info['executable'], info['cli'], '--serve', '--acp',
-            '--no-session-persistence', '--tools', '', '--strict-mcp-config',
+            *([] if persistent else ['--no-session-persistence']), '--tools', '', '--strict-mcp-config',
             '--mcp-config', '{"mcpServers":{}}', '--setting-sources', '']
     if native_job is not None:
         import workbuddy_native_tools
@@ -366,7 +369,7 @@ class NativeChatClient:
     """One task-owned native process, no inferred cwd, no model fallback."""
 
     def __init__(self, info, project, config_home, *, isolated=False, model_id=None, popen=subprocess.Popen,
-                 tool_job=None, native_job=None):
+                 tool_job=None, native_job=None, persistent=False):
         project = Path(project)
         if not project.is_absolute() or not project.is_dir():
             raise ValueError('WorkBuddy 必须绑定明确存在的项目绝对目录')
@@ -396,7 +399,7 @@ class NativeChatClient:
         self.inbox = queue.Queue()
         self.tainted = False
         self.cancel_check = lambda: False
-        self.process = popen(command(info, model_id, native_job=self.native_job), cwd=self.project,
+        self.process = popen(command(info, model_id, native_job=self.native_job, persistent=persistent), cwd=self.project,
                              env=process_environment(config_home, isolated=isolated, installation_info=info),
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, encoding='utf-8', errors='replace',
@@ -444,7 +447,7 @@ class NativeChatClient:
             raise Cancelled('WorkBuddy 任务已请求取消')
         if self.tainted:
             raise OutcomeUnknown('本连接已有未知结果；不能继续或自动重发')
-        if method not in {'initialize', 'session/new', 'session/set_config_option', 'session/prompt'}:
+        if method not in {'initialize', 'session/new', 'session/load', 'session/set_config_option', 'session/prompt'}:
             raise ValueError('未支持的 WorkBuddy 请求')
         self.counter += 1
         request_id = self.counter

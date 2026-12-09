@@ -37,11 +37,16 @@ class UsagePipelineReview(unittest.TestCase):
             source = root / 'fixture-events.jsonl'
             source.write_text(json.dumps(self.event())+'\n', encoding='utf-8')
             core = Path(__file__).resolve().parent
-            result = subprocess.run(['pwsh','-NoProfile','-File',str(core/'run_heatmap.ps1'),
-                                     '-InputEvents',str(source),'-Project',tmp,'-Model','fixture-model',
-                                     '-OutputDirectory',str(root/'report'),'-Python',sys.executable],
-                                    capture_output=True,text=True,timeout=30)
-            self.assertEqual(result.returncode, 0, result.stderr)
+            report_dir = root / 'report'
+            report_dir.mkdir()
+            events = report_dir / 'normalized.jsonl'
+            for script, args in (
+                ('usage_import.py', ['--input',source,'--project',root,'--model','fixture-model','--output',events]),
+                ('heatmap.py', ['--input',events,'--project',root,'--output',report_dir/'heatmap-report.json',
+                                '--html',report_dir/'heatmap.html']),
+            ):
+                result = subprocess.run([sys.executable,core/script,*args],capture_output=True,text=True,timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue((root/'report/heatmap.html').exists())
             report = json.loads((root/'report/heatmap-report.json').read_text(encoding='utf-8'))
             self.assertEqual(len(report['cells']), 4)

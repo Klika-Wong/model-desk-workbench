@@ -2,7 +2,7 @@
 
 Provides:
 1. Persistent multi-root registry (`<workbench_root>/.workbench/roots.json`) so users
-   can mount multiple top-level directories (e.g. `E:\\58`, research folders, C-drive repos)
+   can mount multiple top-level directories (e.g. `D:\\Projects`, research folders, C-drive repos)
    and switch active projects inside the native desktop app.
 2. Git worktree isolation for parallel agent tasks (`create_task_worktree`,
    `diff_worktree`, `merge_worktree`, `discard_worktree`) so multiple agents can edit
@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+from uuid import uuid4
 
 __all__ = [
     "WorktreeError",
@@ -74,7 +75,7 @@ def _roots_file(workbench_root) -> Path:
     return d / "roots.json"
 
 
-def load_workspace_roots(workbench_root) -> list[dict]:
+def load_workspace_roots(workbench_root, *, include_unavailable=False) -> list[dict]:
     """Return registered top-level workspace directories (always includes workbench_root)."""
     wb = _validate_dir(workbench_root)
     rf = _roots_file(wb)
@@ -87,8 +88,8 @@ def load_workspace_roots(workbench_root) -> list[dict]:
                 for item in raw:
                     if isinstance(item, dict) and isinstance(item.get("path"), str):
                         p = Path(item["path"])
-                        if p.is_dir() and not _is_link(p):
-                            resolved = p.resolve()
+                        if p.is_absolute() and (include_unavailable or (p.is_dir() and not any(_is_link(x) for x in (p, *p.parents)))):
+                            resolved = Path(os.path.normpath(p))
                             if resolved in seen:
                                 continue
                             seen.add(resolved)
@@ -104,28 +105,54 @@ def load_workspace_roots(workbench_root) -> list[dict]:
     return roots
 
 
+def workspace_directory_index(workbench_root):
+    """Derive the sidebar hierarchy without writing parent links into the registry."""
+    home = Path(workbench_root)
+    rows = load_workspace_roots(home, include_unavailable=True)
+    paths = {Path(row["path"]) for row in rows}
+    index = {}
+    for row in sorted(rows, key=lambda item: Path(item["path"]) != home):
+        path = Path(row["path"])
+        parent = next((p for p in path.parents if p in paths), None) if path != home else None
+        index[path] = dict(row, primary=path == home, parent_path=str(parent) if parent else None,
+                           relative_label=str(path.relative_to(parent)) if parent else str(path),
+                           available=path.is_dir() and not any(_is_link(x) for x in (path, *path.parents)))
+    return index
+
+
+def _save_roots(wb, roots):
+    target = _roots_file(wb)
+    temp = target.with_suffix("." + uuid4().hex + ".tmp")
+    try:
+        temp.write_text(json.dumps(roots, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(temp, target)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
 def add_workspace_root(workbench_root, folder_path, label: str | None = None) -> list[dict]:
-    """Persistently mount a new top-level directory (e.g. E:\\58 or a research folder)."""
+    """Persistently mount a new top-level directory (e.g. D:\\Projects or a research folder)."""
     wb = _validate_dir(workbench_root)
     target = _validate_dir(folder_path)
-    roots = load_workspace_roots(wb)
+    roots = load_workspace_roots(wb, include_unavailable=True)
     target_str = str(target)
     if not any(r["path"].casefold() == target_str.casefold() for r in roots):
         roots.append({"name": (label or target.name).strip() or target.name, "path": target_str})
-    rf = _roots_file(wb)
-    rf.write_text(json.dumps(roots, ensure_ascii=False, indent=2), encoding="utf-8")
+    _save_roots(wb, roots)
     return roots
 
 
 def remove_workspace_root(workbench_root, folder_path) -> list[dict]:
     """Unmount a top-level directory (cannot remove the primary workbench_root)."""
     wb = _validate_dir(workbench_root)
-    target_norm = str(Path(folder_path).resolve()).casefold()
-    if target_norm == str(wb).casefold():
-        raise WorktreeError("cannot unmount primary workbench root")
-    roots = [r for r in load_workspace_roots(wb) if r["path"].casefold() != target_norm]
-    rf = _roots_file(wb)
-    rf.write_text(json.dumps(roots, ensure_ascii=False, indent=2), encoding="utf-8")
+    target = Path(folder_path)
+    if target == wb:
+        raise WorktreeError("主工作台目录必须保留")
+    registered = load_workspace_roots(wb, include_unavailable=True)
+    roots = [r for r in registered if Path(r["path"]) != target]
+    if len(roots) == len(registered):
+        raise WorktreeError("此目录未登记")
+    _save_roots(wb, roots)
     return roots
 
 

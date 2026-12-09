@@ -52,19 +52,19 @@ def check(server, view):
     def terminal(event, data):
         fixture.chunks.put(f"event: {event}\ndata: {json.dumps(data)}\n\n".encode())
     def mode(value):
-        ui.js(f"{{const s=document.querySelector('.gateway-settings select'); s.value='{value}'; s.dispatchEvent(new Event('change',{{bubbles:true}}));}}")
+        ui.js(f"{{const s=document.querySelector('.network-form > .stack:not([hidden]) select'); s.value='{value}'; s.dispatchEvent(new Event('change',{{bubbles:true}}));}}")
 
     height = "document.querySelector('.bottom-terminal')?.clientHeight"
-    ui.until(height + ">200")
+    ui.until(height + "===32")
     view.resize(980, 680)
     ui.until(height + "<40")
     click(".terminal-toggle")
-    ui.until(height + ">200")
+    ui.until(height + ">=160 && " + height + "<=180")
     view.resize(1440, 900)
     ui.wait(200)
     view.resize(980, 680)
     ui.wait(200)
-    assert ui.js(height + ">200")
+    assert ui.js(height + ">=160 && " + height + "<=180")
     view.resize(1440, 900)
     click("#project-chat-toggle")
     visible("fixture poll failed")
@@ -73,19 +73,20 @@ def check(server, view):
     click(".project-chat-heading button")
 
     ui.js("window.dispatchEvent(new Event('workbench:gateway'))")
-    click(".gateway-settings select")
+    click(".settings-index button:nth-child(2)")
+    click(".network-form > .stack:not([hidden]) select")
     for target in ("system", "direct"):
         mode("local")
-        ui.until("!!document.querySelector('.gateway-settings input[type=number]')")
-        ui.js("""{const p=document.querySelector('.gateway-settings input[type=number]');
+        ui.until("!!document.querySelector('.network-form > .stack:not([hidden]) input[type=number]')")
+        ui.js("""{const p=document.querySelector('.network-form > .stack:not([hidden]) input[type=number]');
             Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(p,'0');
             p.dispatchEvent(new Event('input',{bubbles:true}));}""")
-        ui.until("document.querySelector('.gateway-settings button').disabled")
+        ui.until("document.querySelector('.network-form > .settings-actions .primary').disabled")
         mode(target)
-        ui.until("!document.querySelector('.gateway-settings button').disabled")
-        click(".gateway-settings button")
+        ui.until("!document.querySelector('.network-form > .settings-actions .primary').disabled")
+        click(".network-form > .settings-actions .primary")
         visible("本机设置已保存")
-        ui.until("!document.querySelector('.gateway-settings button').disabled")
+        ui.until("!document.querySelector('.network-form > .settings-actions .primary').disabled")
         assert server.network["settings"] == dict(mode=target, port=7890, gateway=False)
 
     click('button[data-workspace="1"]')
