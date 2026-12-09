@@ -81,6 +81,25 @@ class HistorySettingsTests(unittest.TestCase):
         self.assertEqual(self.calls[-1], ("POST", "history/cleanup", dict(project=str(self.project), days=90, token="sample")))
         self.assertFalse(p.clean.isEnabled())
 
+    def test_custom_days_and_never_controls(self):
+        p = self.page
+        self.assertFalse(p.days.isVisible())
+        p.mode.setCurrentIndex(p.mode.findData("custom"))
+        self.assertTrue(p.days.isVisible())
+        p.days.setValue(89)
+        p.save.click()
+        self.wait()
+        self.assertEqual(self.calls[-1][2]["days"], 89)
+        p.mode.setCurrentIndex(p.mode.findData("never"))
+        p.save.click()
+        self.wait()
+        self.assertFalse(p.days.isVisible())
+        self.assertFalse(p.inspect.isVisible())
+        self.assertFalse(p.clean.isVisible())
+        self.assertTrue(p.history_button.isEnabled())
+        p.set_language("en")
+        self.assertEqual(p.mode.currentText(), "Never clean up")
+
     def test_cache_usage_and_language(self):
         p = self.page
         self.assertFalse(any(row[1] == "history/tasks" for row in self.calls))

@@ -1,13 +1,13 @@
 {
-  "_index-CzYRkYmx.js": {
-    "file": "assets/index-CzYRkYmx.js",
+  "_index-BpkryE2G.js": {
+    "file": "assets/index-BpkryE2G.js",
     "name": "index",
     "imports": [
       "index.html"
     ]
   },
   "index.html": {
-    "file": "assets/index-D7ENzYKh.js",
+    "file": "assets/index-08hDAszg.js",
     "name": "index",
     "src": "index.html",
     "isEntry": true,
@@ -23,7 +23,7 @@
     ]
   },
   "src/components/AntigravityChat.tsx": {
-    "file": "assets/AntigravityChat-BweqE2t_.js",
+    "file": "assets/AntigravityChat-BHWPRmjy.js",
     "name": "AntigravityChat",
     "src": "src/components/AntigravityChat.tsx",
     "isDynamicEntry": true,
@@ -32,17 +32,17 @@
     ]
   },
   "src/components/ContextStudio.tsx": {
-    "file": "assets/ContextStudio-CmpaQyY6.js",
+    "file": "assets/ContextStudio-1q1ZF_Vr.js",
     "name": "ContextStudio",
     "src": "src/components/ContextStudio.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_index-CzYRkYmx.js"
+      "_index-BpkryE2G.js"
     ]
   },
   "src/components/NativeTaskChat.tsx": {
-    "file": "assets/NativeTaskChat-Dzo34-_G.js",
+    "file": "assets/NativeTaskChat-DdhvyoBx.js",
     "name": "NativeTaskChat",
     "src": "src/components/NativeTaskChat.tsx",
     "isDynamicEntry": true,
@@ -51,13 +51,13 @@
     ]
   },
   "src/components/PoolMetering.tsx": {
-    "file": "assets/PoolMetering-DaPLb4QP.js",
+    "file": "assets/PoolMetering-28sC78WR.js",
     "name": "PoolMetering",
     "src": "src/components/PoolMetering.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_index-CzYRkYmx.js"
+      "_index-BpkryE2G.js"
     ]
   }
 }

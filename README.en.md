@@ -53,7 +53,7 @@ cd model-desk-workbench
 
 If the files change after review, refresh the diff and check the new version before accepting. If Git merges successfully but cannot remove the worktree, release the lock or close the program using it, then choose **重试清理** (Retry cleanup).
 
-**Manage local credentials and history.** In **Usage & gateways → Gateways & proxies → Client API keys**, select Gemini CLI or Claude Code and bind an existing source or enter a key. Windows encrypts manually entered keys for the current user. Under **Workbench settings → History and cache**, inspect per-task cache reads and writes, preview expired records, and choose manual, quarterly or custom cleanup for the project.
+**Manage local credentials and history.** In **Usage & gateways → Gateways & proxies → Client API keys**, select Gemini CLI or Claude Code and bind an existing source or enter a key. Windows encrypts manually entered keys for the current user. Under **Workbench settings → History and cache**, inspect per-task cache reads and writes, preview expired records, and choose manual cleanup, quarterly cleanup, a custom interval in days, or indefinite retention for the project.
 
 ## Documentation
 

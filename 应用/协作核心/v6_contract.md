@@ -346,11 +346,11 @@ GET memory/merge-public?project= 返回只读来源对照 review（文件、相�
 项目记忆优先开关：POST memory/priority，字段 project、enabled，回执 enabled。配置读取见 memory/setup 的 priority。
 
 ## 项目任务对话
-在 /api/v6/workspace/task-dialogue 下，GET 按 project、task_id 和 host 返回最近 60 轮持久回执；POST 接收 project、task_id、host、model、text 发起任务对话。host 可选 codex（默认）、workbuddy、opencode、claude、gemini。Claude Code 和 Gemini CLI 首轮使用新 UUID，续轮传 --resume 和同一个 UUID，并核对初始化回执。Claude Code 的 ollama/ 前缀仅指向回环 Ollama。未获得有效回复时不录入对比表。OpenCode 续聊前验证会话所属目录，WorkBuddy 使用原生 ACP 的 session/load 并忽略历史回放。Antigravity 沿用 agy/connect 与 agy/prompt。任务和当前项目须一致。首个正文事件记为 first_ms；usage 记录该轮的原生计数。replay 和推理事件不计入首字。恢复同一会话时发送变更块和移除键。相同任务的在途或未知轮次不自动重放。
+在 /api/v6/workspace/task-dialogue 下，GET 按 project、task_id 和 host 返回最近 60 轮持久回执；POST 接收 project、task_id、host、model、text 发起任务对话。host 可选 codex（默认）、workbuddy、opencode、claude、gemini。Claude Code 和 Gemini CLI 首轮使用新 UUID，续轮传 --resume 和同一个 UUID，并核对初始化回执。Claude Code 的可写轮次允许在当前工作目录使用文件编辑工具，只读轮次关闭工具。Claude Code 的 ollama/ 前缀仅指向回环 Ollama。未获得有效回复时不录入对比表。OpenCode 续聊前验证会话所属目录，WorkBuddy 使用原生 ACP 的 session/load 并忽略历史回放。Antigravity 沿用 agy/connect 与 agy/prompt。任务和当前项目须一致。首个正文事件记为 first_ms；usage 记录该轮的原生计数。replay 和推理事件不计入首字。恢复同一会话时发送变更块和移除键。相同任务的在途或未知轮次不自动重放。
 
 ### 历史与缓存
 
-在当前项目调用 `GET history/retention` 或 `GET history/tasks`，可传 query.project。后者按任务/宿主汇总最近 100 组续聊回执，返回 turns、updated_at、消息及增量上下文载荷 bytes、原生 cache_read_tokens 与 cache_write_tokens（缺失为 null）。`POST history/retention` 需 project、mode（manual / quarterly / custom）和 days（1–3650）。quarterly 每 3 个自然月运行，保留期为 90 天。自定义的间隔与保留期均为 days。工作台运行中每小时检查已登记项目，重开会补查到期策略。
+在当前项目调用 `GET history/retention` 或 `GET history/tasks`，可传 query.project。后者按任务/宿主汇总最近 100 组续聊回执，返回 turns、updated_at、消息及增量上下文载荷 bytes、原生 cache_read_tokens 与 cache_write_tokens（缺失为 null）。`POST history/retention` 需 project、mode（manual / quarterly / custom / never）和 days（1–3650）。quarterly 每 3 个自然月运行，保留期为 90 天。自定义的间隔与保留期均为 days。never 取消排期并禁止预览与清理；策略变更后需重新预览。工作台运行中每小时检查已登记项目，重开会补查到期策略。
 
 `POST history/preview` 需 project、days，返回 cutoff、token、eligible、total_bytes 与分类 groups。bytes 是主要记录的载荷大小，不等于释放的磁盘空间。15 分钟内以相同 project、days 和 token 调用 `POST history/cleanup`；过期或候选变化须重做预览。清理已结束 V6 运行及连接器任务、子记录、对话、计量、已关闭反馈、原生统计特征和到期上下文。保留未结束/待审任务、结果未明的轮次、开放工作树、仍引用的原文与采集去重游标。保留外部客户端文件、公开报告、手工归档和持久记忆。
 

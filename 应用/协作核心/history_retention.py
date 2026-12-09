@@ -21,7 +21,7 @@ def _days(value):
 
 
 def next_run(at, mode, days):
-    if mode == "manual":
+    if mode in ("manual", "never"):
         return None
     if mode == "custom":
         return (at + timedelta(days=days)).isoformat()
@@ -168,17 +168,23 @@ def manage(store, action, data, *, at=None):
     at = at or datetime.now(UTC)
     if action == "settings":
         mode = data.get("mode")
-        if mode not in ("manual", "quarterly", "custom"):
+        if mode not in ("manual", "quarterly", "custom", "never"):
             raise ValueError("未知清理方式")
         days = _days(data.get("days", 90))
         if mode == "quarterly":
             days = 90
-        old = status(store)["policy"]
-        if old["mode"] != mode or old["days"] != days:
-            store.set_value("history_policy", {"mode": mode, "days": days, "next_at": next_run(at, mode, days)})
+        with store.connect(write=True) as db:
+            old = _kv(db, "history_policy", DEFAULT)
+            if old["mode"] != mode or old["days"] != days:
+                _put(db, "history_policy", {"mode": mode, "days": days, "next_at": next_run(at, mode, days)})
+                db.execute("DELETE FROM v6_kv WHERE key='history_preview'")
         return status(store)
     with _snapshot(store) as (db, has_feedback):
         policy = _kv(db, "history_policy", DEFAULT)
+        if policy["mode"] == "never":
+            if action == "automatic":
+                return None
+            raise ValueError("当前策略为永不清理")
         if action == "automatic":
             if not policy["next_at"] or datetime.fromisoformat(policy["next_at"]) > at:
                 return None

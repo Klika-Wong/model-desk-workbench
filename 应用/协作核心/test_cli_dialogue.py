@@ -33,7 +33,7 @@ for event in [
 
 class CliDialogueTests(unittest.TestCase):
     def test_gemini_cli_resumes_exact_uuid_in_separate_process(self):
-        with tempfile.TemporaryDirectory() as folder, patch("cli_dialogue.executable", return_value=[sys.executable, "-c", GEMINI_FIXTURE]):
+        with tempfile.TemporaryDirectory() as folder, patch("harness_keys.settings_dir", return_value=Path(folder)), patch("cli_dialogue.executable", return_value=[sys.executable, "-c", GEMINI_FIXTURE]):
             ids=[];texts=[]
             for index in range(2):
                 result=run(dict(host="gemini", model="fixture-model"), Path(folder), "user text",
@@ -46,6 +46,21 @@ class CliDialogueTests(unittest.TestCase):
                 self.assertEqual(result["usage"],dict(input_tokens=8,output_tokens=2,cache_read_tokens=0))
             self.assertEqual(ids[0],ids[1])
             self.assertEqual(texts,["started","resumed"])
+
+    def test_claude_edit_permission_is_scoped_to_writable_turns(self):
+        for read_only in (True, False):
+            with patch("cli_dialogue.executable", return_value=["claude"]), patch(
+                    "v6_runner._spawn", side_effect=InterruptedError) as spawn:
+                with self.assertRaises(InterruptedError):
+                    run(dict(host="claude", model="ollama/test"), Path.cwd(), "test",
+                        lambda *args: None, threading.Event(), read_only=read_only,
+                        resume_id="", bind=None, on_dispatch=None)
+                argv = spawn.call_args.args[0]
+                if read_only:
+                    self.assertIn("--strict-mcp-config", argv)
+                    self.assertNotIn("--allowedTools", argv)
+                else:
+                    self.assertEqual(argv[argv.index("--allowedTools") + 1], "Edit(/**)")
 
     def test_claude_partial_not_counted_twice(self):
         sid=str(uuid.uuid4());text=[]

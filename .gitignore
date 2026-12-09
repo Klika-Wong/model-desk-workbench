@@ -26,3 +26,4 @@ dist-*/
 /opencode.json
 /项目资料/
 
+.claude/settings.local.json

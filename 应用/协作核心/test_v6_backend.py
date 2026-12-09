@@ -90,9 +90,9 @@ class V6BackendTests(unittest.TestCase):
 
     def test_registered_directory_hierarchy_and_removal(self):
         from worktree_runner import add_workspace_root
-        parent = self.root.parent / "58"
-        child = parent / "apps" / "website-review-platform"
-        neighbor = self.root.parent / "580"
+        parent = self.root.parent / "sample"
+        child = parent / "apps" / "sample-app"
+        neighbor = self.root.parent / "sample-extra"
         child.mkdir(parents=True)
         neighbor.mkdir()
         client, app = self.client()
@@ -960,7 +960,7 @@ class V6BackendTests(unittest.TestCase):
             self.assertFalse(client.post(private, json=dict(promote, project=str(self.root.parent))).json()["ok"])
 
     def test_scoped_sharing_only_delivers_selected_entries(self):
-        site = self.root / "website-review-platform"
+        site = self.root / "sample-app"
         sibling = self.root / "other-project"
         site.mkdir()
         sibling.mkdir()

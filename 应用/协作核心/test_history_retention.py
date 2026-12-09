@@ -74,6 +74,22 @@ class RetentionTests(unittest.TestCase):
             self.run_action('cleanup',days=90,token=pre['token'])
         self.assertEqual(self.store.ledger.exchange.get(task)['state'],'review')
 
+    def test_never_survives_reopen_and_invalidates_previous_preview(self):
+        old = self.task('accepted')
+        self.run_action('settings', mode='custom', days=10)
+        preview = self.run_action('preview', days=10)
+        self.run_action('settings', mode='never')
+        self.store = V6Store(self.path)
+        self.assertIsNone(status(self.store)['policy']['next_at'])
+        self.assertIsNone(manage(self.store, 'automatic', {}, at=AT+timedelta(days=365)))
+        for action in ('preview', 'cleanup'):
+            with self.assertRaisesRegex(ValueError, '永不清理'):
+                self.run_action(action, days=10, token=preview['token'])
+        self.assertEqual(task_cache(self.store)['items'][0]['task'], old)
+        self.run_action('settings', mode='manual', days=10)
+        with self.assertRaisesRegex(ValueError, '重新预览'):
+            self.run_action('cleanup', days=10, token=preview['token'])
+
     def test_native_reimport_and_source_references(self):
         raw = json.dumps(dict(record_origin='codex-native-jsonl',task_id='native:session'))
         profile = dict(end=OLD)

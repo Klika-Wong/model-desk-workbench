@@ -10,7 +10,7 @@ from first_use_widgets import ElidedLabel
 from interface_language import english, translate_widgets
 
 
-MODES = (("manual", "仅手动清理"), ("quarterly", "每三个月清理"), ("custom", "自定义清理间隔"))
+MODES = (("manual", "仅手动清理"), ("quarterly", "每三个月清理"), ("custom", "自定义清理间隔"), ("never", "永不清理"))
 GROUPS = {"runs": "执行记录", "tasks": "任务记录", "dialogues": "任务对话",
           "calls": "调用台账", "context": "上下文缓存", "feedback": "任务反馈", "native": "原生采集记录"}
 
@@ -38,7 +38,7 @@ class HistorySettings(QScrollArea):
         title.setObjectName("SectionTitle")
         layout.addWidget(title)
         layout.addWidget(ElidedLabel(str(self.project), middle=True, copy_label="复制完整路径"))
-        form = QFormLayout()
+        form = self.policy_form = QFormLayout()
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         self.mode = QComboBox()
         for mode, label in MODES:
@@ -54,7 +54,7 @@ class HistorySettings(QScrollArea):
         self.save.clicked.connect(self.save_policy)
         layout.addWidget(self.save, 0, Qt.AlignmentFlag.AlignLeft)
         self.schedule = self.label(layout)
-        title = QLabel("手动清理")
+        title = self.manual_title = QLabel("手动清理")
         title.setObjectName("SectionTitle")
         layout.addSpacing(6)
         layout.addWidget(title)
@@ -181,23 +181,28 @@ class HistorySettings(QScrollArea):
         mode = self.mode.currentData()
         ready = self.state is not None and not self.busy
         self.mode.setEnabled(ready)
-        self.days.setEnabled(ready and mode != "quarterly")
+        self.policy_form.setRowVisible(self.days, mode == "custom")
+        self.days.setEnabled(ready and mode == "custom")
+        cleanup_available = mode != "never" and (not self.state or self.state["policy"]["mode"] != "never")
+        self.manual_title.setVisible(cleanup_available)
+        self.inspect.setVisible(cleanup_available or self.state is None)
         self.save.setEnabled(ready and (self.state["policy"]["mode"] != mode or
             self.state["policy"]["days"] != self.days.value()))
-        self.inspect.setEnabled(not self.busy)
+        self.inspect.setEnabled(not self.busy and (cleanup_available or self.state is None))
         if self.state is None:
             self.inspect.setText(t("重新读取设置"))
         else:
             self.inspect.setText(t("预览过期记录"))
-        hints = {"manual": "按需预览并清理超过保留天数的历史记录。",
+        hints = {"manual": "手动预览并清理超过 {days} 天的历史记录。",
+                 "never": "永久保留此项目的历史记录和缓存。",
                  "quarterly": "每三个自然月清理一次，保留最近 90 天。",
                  "custom": "按所填天数执行清理，并保留最近相同天数的记录。"}
-        self.hint.setText(t(hints[mode]))
+        self.hint.setText(t(hints[mode]).format(days=self.days.value()))
         schedule = []
         if self.state:
             next_at = self.state["policy"].get("next_at")
             last = self.state.get("last_cleanup")
-            if next_at:
+            if next_at and mode == self.state["policy"]["mode"]:
                 schedule.append(t("下次自动清理 {date}").format(date=next_at[:10]))
             if last:
                 schedule.append(t("上次清理 {date} · {count} 条").format(date=last["at"][:10], count=last["removed"]))

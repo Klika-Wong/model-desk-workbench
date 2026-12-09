@@ -151,6 +151,8 @@ def run(selection, cwd, prompt, emit, cancel, *, read_only, resume_id, bind, on_
         args += ["--print","--verbose","--include-partial-messages","--output-format","stream-json","--model",model]
         if read_only:
             args += ["--tools","","--strict-mcp-config"]
+        else:
+            args += ["--allowedTools", "Edit(/**)"]
     else:
         args += ["--output-format","stream-json","--model",model]
         if read_only:

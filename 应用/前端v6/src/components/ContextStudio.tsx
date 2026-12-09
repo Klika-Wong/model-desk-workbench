@@ -162,7 +162,7 @@ function ShareMemory({ entry }: { entry: MemoryEntry }) {
     setBusy(false);
   }}>{uiText("加入可选任务上下文")}</button><details><summary>{uiText("分享这条记忆")}</summary><div className="stack">
     <label>{uiText("接收范围")}<select value={target} onChange={e => setTarget(e.target.value)}><option value="child">{uiText("指定直接子项目")}</option><option value="public">{uiText("公共池（所有项目可导入）")}</option></select></label>
-    {target === 'child' && <label>{uiText("子项目目录名")}<input value={child} placeholder={uiText("例如 website-review-platform")} onChange={e => setChild(e.target.value)}/></label>}
+    {target === 'child' && <label>{uiText("子项目目录名")}<input value={child} placeholder={uiText("例如 sample-app")} onChange={e => setChild(e.target.value)}/></label>}
     <button disabled={busy || !data || (target === 'child' && !child.trim())} onClick={() => void share()}>{uiText("分享此条记忆")}</button>
   </div></details></>;
 }
