@@ -166,15 +166,25 @@ export default function MissionControl({ preferred }: { preferred?: PoolEntry })
     <ResizeHandle onDelta={d => setLeft(w => Math.max(180, Math.min(420, w + d)))}/>
     <section data-pane="execution" data-panel="execution" tabIndex={-1} hidden={compact && pane !== 'execution'} className="execution-pane">
       <div className="pane-heading"><strong><WorkbenchIcon name="execution" size={14}/><span className="truncate" title={run?.title}>{run ? run.title : uiText('执行时间线')}</span></strong><div className="row">
-        {stage && <button className="icon-button" title={uiText("复制当前阶段输出")} onClick={() => void act(() => navigator.clipboard.writeText(`${stage.output || ''}${stage.stderr ? '\n' + stage.stderr : ''}`), '输出已复制')}><Copy size={14}/></button>}
+        {stage && (stage.output || stage.stderr) && <button className="icon-button" title={uiText("复制当前阶段输出")} onClick={() => void act(() => navigator.clipboard.writeText(`${stage.output || ''}${stage.stderr ? '\n' + stage.stderr : ''}`), '输出已复制')}><Copy size={14}/></button>}
         {!compact && fold && run && <button title={uiText("展开变更审查")} onClick={() => setFold(false)}><PanelRightOpen size={15}/>{uiText("变更审查")}</button>}
       </div></div>
       {run && stage && <>
         {data?.active_project.path && <TaskBenefit key={data.active_project.path + run.run_id} project={data.active_project.path} runId={run.run_id} updated={run.updated_at}/>}
-        <div className="stage-strip">{run.stages.map((s, i) => <button key={s.stage_id} className={stage.stage_id === s.stage_id ? 'selected' : ''} onClick={() => setStageId(s.stage_id)}><span className={`stage-number dot-${s.state}`}>{i + 1}</span>{s.title || s.stage_id}</button>)}</div>
+        <div className="stage-strip" aria-label={uiText("协作阶段")}>{run.stages.map((s, i) => {
+          const config = s.applied_config || s.requested_config || s;
+          const needs = Array.isArray(s.depends_on) ? s.depends_on : s.depends_on ? [s.depends_on] : [];
+          const waiting = run.stages.filter(up => needs.includes(up.stage_id) && up.state !== 'accepted');
+          return <button key={s.stage_id} aria-pressed={stage.stage_id === s.stage_id} className={stage.stage_id === s.stage_id ? 'selected' : ''} onClick={() => setStageId(s.stage_id)}><span className={`stage-number dot-${s.state}`}>{i + 1}</span><span className="stage-summary"><strong>{s.title || s.stage_id}</strong>
+            <small>{uiText(s.applied_config ? '实际' : '已配置')} · {config.host} / {config.model || '—'}</small>
+            <Badge state={s.state}/>{s.state === 'waiting' && waiting.length > 0 &&
+              <small>{uiText('等待验收')} · {waiting.map(up => up.title || up.stage_id).join('、')}</small>}
+            </span></button>;
+        })}</div>
         <div className="execution-meta">
           <div className="row spread">
             <Badge state={stage.state}/><span className="mono muted">{uiText("第")}{stage.attempt || 1}{uiText(" 轮")}{stage.duration_ms != null && ` · ${(stage.duration_ms / 1000).toFixed(1)}s`}</span>
+            {stage.state === 'submitted' && (compact || fold) && <button onClick={() => { setFold(false); if (compact) setPane('review'); }}>{uiText('查看交付并验收')}</button>}
             {stage.state === 'ready' && <button disabled={busy || executing || run.state === 'cancelled' || run.worktree_closed} onClick={() => void stageAction('start', { allow_failover: run.allow_failover })}><Play size={12}/>{uiText("启动此阶段")}</button>}
             {['running', 'reviewing'].includes(stage.state) && <button className="danger" disabled={busy} onClick={() => void stageAction('cancel', { reason: '用户停止' })}><Square size={12}/>{uiText("停止")}</button>}
           </div>

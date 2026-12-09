@@ -101,6 +101,21 @@ if __name__ == "__main__":
             until("document.querySelectorAll('.rail-projects .directory-select').length===3 && !!document.querySelector('.hub-path')")
             wait(250)
             assert routes.count("bootstrap")==1
+            from unittest.mock import patch
+            other_chat = service.context(roots[1])["agy"]
+            other_chat.session = "fixture-native"
+            with other_chat.lock:
+                other_chat.state["permissions"] = [dict(id=5, title="Read fixture", detail="git status --short",
+                    options=[dict(id="one", name="Allow", kind="allow_once")])]
+            until("!!document.querySelector('.permission-notice button')")
+            js("document.querySelector('.permission-notice button').click()")
+            until("document.querySelector('.pending-list')?.textContent.includes('git status --short')")
+            assert js("document.querySelector('.pending-list').textContent.includes('Beta')")
+            with patch.object(other_chat, "send") as send:
+                js("document.querySelector('.pending-list button').click()")
+                until("!document.querySelector('.permission-notice')")
+                assert send.call_args.kwargs["result"]["outcome"]["optionId"] == "one"
+            assert service.active_project == roots[0] and not other_chat.state["permissions"]
             js("""window.buttons=Array.from(document.querySelectorAll('.rail-projects .directory-select'));
                 window.hub=document.querySelector('.workspace-hub');window.empty=0;
                 new MutationObserver(()=>{if(!document.querySelector('.rail-projects button'))empty++})

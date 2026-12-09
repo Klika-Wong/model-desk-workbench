@@ -164,6 +164,29 @@ class WorkbenchService:
         return dict(host=host, models=models, pool=store.pool())
 
     def dispatch(self, method, path, query, data):
+        if path == "agy/pending" and method == "GET":
+            with self.lock:
+                chats = [ctx["agy"] for ctx in self.projects.values()]
+            items = []
+            for chat in chats:
+                with chat.lock:
+                    items.extend(dict(project=chat.project, workdir=chat.workdir, session=chat.session, **p)
+                                 for p in chat.state["permissions"])
+            return dict(items=items)
+        if path == "agy/pending" and method == "POST":
+            with self.lock:
+                ctx = self.projects.get(data.get("project"))
+                if not ctx:
+                    raise TaskProjectConflict("授权请求所属项目已关闭。")
+                chat = ctx["agy"]
+                with chat.lock:
+                    current = next((p for p in chat.state["permissions"] if p["id"] == data.get("id")), None)
+                    if data.get("workdir") != chat.workdir:
+                        raise TaskProjectConflict("执行目录已变化，请重新查看请求。")
+                    if not current or any(data.get(k) != current[k] for k in ("title", "detail")):
+                        raise ValueError("授权请求已变化，请重新查看。")
+                    chat.action("permission", data)
+            return {}
         if path == "network/harness-keys" and method in ("GET", "POST"):
             import harness_keys
             with self.lock:
@@ -253,6 +276,9 @@ class WorkbenchService:
                 chat = self.context(project)["agy"]
             action = data.get("action")
             with chat.lock:
+                requested_dir = data.get("workdir") or str(project)
+                if action != "connect" and chat.session and Path(requested_dir) != Path(chat.workdir):
+                    raise TaskProjectConflict("当前会话属于另一个执行目录。")
                 if action == "state":
                     return chat.snapshot()
                 if action not in ("connect", "model", "prompt"):
@@ -307,6 +333,8 @@ class WorkbenchService:
             expected = (query if method == "GET" else data).get("project")
             if expected != str(store.project):
                 raise TaskProjectConflict("项目已切换，请回到原项目查看会话。")
+            if path == "agy/workdirs" and method == "GET":
+                return dict(workdirs=[str(p) for p in worktree_runner.project_workdirs(store.project)])
             if path == "agy/state" and method == "GET":
                 return ctx["agy"].snapshot()
             if method == "POST":
@@ -376,6 +404,11 @@ class WorkbenchService:
             return workspace_hub.legacy_memory(store.project)
         if path == "workspace/legacy-tasks" and method == "GET":
             return workspace_hub.legacy_tasks(store.project)
+        if path == "usage/account-limits" and method == "GET":
+            if query.get("project") != str(store.project):
+                raise TaskProjectConflict("额度来源所属项目已切换。")
+            from account_limits import account_limits
+            return account_limits(store, self.company_usage.codex)
         if path == "usage/antigravity-quota" and method == "GET":
             from antigravity_quota import read_quota
             return read_quota()

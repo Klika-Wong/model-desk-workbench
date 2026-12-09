@@ -59,12 +59,12 @@ def ask(project, data):
         deadline = time.monotonic() + 25
         while state["phase"] in ("connecting", "selecting") and time.monotonic() < deadline:
             time.sleep(.25)
-            state = request(project, "state", {"topic": topic})
+            state = request(project, "state", {"topic": topic, "workdir": data.get("workdir") or str(project)})
             if state["topic"] != topic:
                 raise ValueError("会话主题已变化。")
         return state
 
-    connect_data = {key: data[key] for key in ("topic", "resume_id", "fresh") if key in data}
+    connect_data = {key: data[key] for key in ("topic", "resume_id", "fresh", "workdir") if key in data}
     if expected:
         connect_data["resume_id"] = expected
     state = ready(request(project, "connect", connect_data))
@@ -75,10 +75,12 @@ def ask(project, data):
         raise ValueError(state.get("error") or "管线尚未就绪或正在执行，本次提示尚未提交。")
     if model not in {item["id"] for item in state["models"]}:
         raise ValueError("指定型号不在本会话目录中。")
+    if data.get("workdir") and Path(state.get("workdir", "")) != Path(data["workdir"]):
+        raise ValueError("宿主执行目录与请求不一致，请检查工作台版本并重新连接。")
     sid = state["session"]
     if expected and sid != expected:
         raise ValueError("会话已变化，请核对会话后重试。")
-    args = dict(topic=topic, session=sid, model=model)
+    args = dict(topic=topic, session=sid, model=model, workdir=data.get("workdir") or str(project))
     if state["model"] != model:
         state = ready(request(project, "model", args))
     if state["phase"] != "ready" or state["model"] != model or state["session"] != sid:

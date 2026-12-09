@@ -51,6 +51,7 @@ def tool_detail(tool):
 class AntigravityChat:
     def __init__(self, project, store=None):
         self.project = str(Path(project).resolve())
+        self.workdir = self.project
         project_key = os.path.normcase(self.project).encode("utf-8")
         self.memory_server = "workbench-" + hashlib.sha256(project_key).hexdigest()[:16]
         self.store = store
@@ -66,6 +67,7 @@ class AntigravityChat:
         self.session = ""
         self.state = self.initial()
         self.dialogue_turn = None
+        self.route_receipt = None
 
     @staticmethod
     def initial():
@@ -77,7 +79,7 @@ class AntigravityChat:
 
     def snapshot(self):
         with self.lock:
-            return dict(copy.deepcopy(self.state), session=self.session, topic=self.topic,
+            return dict(copy.deepcopy(self.state), session=self.session, topic=self.topic, project=self.project, workdir=self.workdir,
                         retry_after_seconds=max(0, int(self.retry_at - time.monotonic() + 0.999)))
 
     def send(self, **fields):
@@ -97,6 +99,7 @@ class AntigravityChat:
             proc, self.proc = self.proc, None
             self.pending.clear()
             self.session = ""
+            self.route_receipt = None
             self.state.update(phase="offline", permissions=[], model="")
             if proc:
                 try:
@@ -122,19 +125,28 @@ class AntigravityChat:
         topic = data.get("topic", self.topic)
         if not isinstance(topic, str) or not topic.strip() or len(topic) > 160:
             raise ValueError("请提供有效的任务或主题标识。")
+        from worktree_runner import project_workdirs
+        requested = data.get("workdir") or self.project
+        if not isinstance(requested, str) or not Path(requested).is_absolute():
+            raise ValueError("请选择已登记项目的执行目录。")
+        workdir = str(Path(requested))
+        if Path(workdir) != Path(self.project):
+            if Path(workdir) not in project_workdirs(self.project):
+                raise ValueError("执行目录不属于此项目的 Git 工作树。")
         fresh = data.get("fresh", False)
         previous = data.get("resume_id", "")
         if not isinstance(fresh, bool) or not isinstance(previous, str) or len(previous) > 256 or (fresh and previous):
             raise ValueError("新建与恢复参数无效。")
         if self.proc and self.state["phase"] not in ("error", "offline"):
-            if topic == self.topic and not fresh and (not previous or previous == self.session):
+            if topic == self.topic and Path(workdir) == Path(self.workdir) and not fresh and (not previous or previous == self.session):
                 return
             if self.state["phase"] != "ready":
                 raise ValueError("当前会话已有操作进行中。")
         if self.retry_at > time.monotonic():
             raise ValueError("此项目的 Antigravity 管线正在冷却，请稍后重连。")
         self.topic = topic
-        self.binding = "agy_session:" + self.project.casefold() + ":" + topic
+        self.workdir = workdir
+        self.binding = "agy_session:" + self.workdir.casefold() + ":" + topic
         self.target = previous or (self.store.get_value(self.binding, "") if self.store and not fresh else "")
         self.adopt = bool(previous)
         self.discover = not fresh and not self.target and topic == "project"
@@ -145,7 +157,7 @@ class AntigravityChat:
         env = proxy_env()
         for key in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "AGY_ADC_AUTH"):
             env.pop(key, None)
-        proc = subprocess.Popen([executable(), "--settings", '{"modelProvider":"","useG1Credits":false}', "acp"], cwd=self.project, env=env,
+        proc = subprocess.Popen([executable(), "--settings", '{"modelProvider":"","useG1Credits":false}', "acp", "--sandbox"], cwd=self.workdir, env=env,
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 text=True, encoding="utf-8", errors="replace",
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -170,27 +182,27 @@ class AntigravityChat:
         from project_setup import connector
         self.handshaking = False
         spec = connector(self.project, "antigravity")
-        self.params = dict(cwd=self.project, mcpServers=[dict(name=self.memory_server, env=[], **spec)])
+        self.params = dict(cwd=self.workdir, mcpServers=[dict(name=self.memory_server, env=[], **spec)])
         if self.discover and self.can_list and self.can_load:
-            self.call("session/list", dict(cwd=self.project), self.listed)
+            self.call("session/list", dict(cwd=self.workdir), self.listed)
         elif not self.target:
             self.call("session/new", self.params, self.opened)
         elif not self.can_load:
             self.state.update(phase="error", error="宿主不支持恢复已绑定会话。")
         elif self.adopt:
-            self.call("session/list", dict(cwd=self.project), self.listed)
+            self.call("session/list", dict(cwd=self.workdir), self.listed)
         else:
             self.load_target()
 
     def listed(self, result):
         for row in result.get("sessions", []):
-            if row.get("cwd") and Path(row["cwd"]) == Path(self.project) and row.get("sessionId"):
+            if row.get("cwd") and Path(row["cwd"]) == Path(self.workdir) and row.get("sessionId"):
                 if row["sessionId"] == self.target:
                     self.load_target()
                     return
                 self.choices.append(dict(session=row["sessionId"], title=row.get("title", "")))
         if cursor := result.get("nextCursor"):
-            self.call("session/list", dict(cwd=self.project, cursor=cursor), self.listed)
+            self.call("session/list", dict(cwd=self.workdir, cursor=cursor), self.listed)
         elif self.adopt:
             self.state.update(phase="error", error="当前项目的宿主目录中没有此会话。")
         elif len(self.choices) == 1:
@@ -290,7 +302,7 @@ class AntigravityChat:
                 if "mcp_personal_workbench_" in title:
                     self.send(id=msg["id"], result=dict(outcome=dict(outcome="cancelled")))
                     return
-                options = [dict(id=o["optionId"], name=o["name"]) for o in p.get("options", [])
+                options = [dict(id=o["optionId"], name=o["name"], kind=o["kind"]) for o in p.get("options", [])
                            if o.get("kind") in ("allow_once", "reject_once")]
                 self.state["permissions"].append(dict(id=msg["id"], title=tool.get("title") or "工具操作",
                                                       detail=tool_detail(tool), options=options))
@@ -357,7 +369,9 @@ class AntigravityChat:
                         raise ValueError("此会话尚未绑定对应的任务")
                     turn = self.store.ledger.reserve_agy_turn(task, self.session, self.state["model"])
                 binding = f"当前项目 {self.project} 的中台 MCP 服务名为 {self.memory_server}。项目记忆和中台工具一律通过此服务调用。"
-                prepared = binding+"\n\n"+text
+                route = (self.session, self.state["model"], hashlib.sha256(binding.encode()).digest())
+                prepared = text if self.route_receipt == route else binding+"\n\n"+text
+                omitted = len(binding) + 2 if self.route_receipt == route else 0
                 if turn:
                     from task_dialogue import Turn,task_context
                     blocks = task_context(self.store,task)
@@ -371,6 +385,10 @@ class AntigravityChat:
                 sid = self.session
                 def done(result):
                     self.finished(result)
+                    if not turn:
+                        if result.get("stopReason") == "end_turn" and not self.state["error"]:
+                            self.route_receipt = route
+                        self.state["omitted_route_chars"] = omitted
                     if turn:
                         from v6_collector import NativeCollector
                         threading.Thread(target=NativeCollector(self.store).sync_agy_turn,

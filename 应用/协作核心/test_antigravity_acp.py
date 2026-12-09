@@ -34,7 +34,9 @@ def peer():
             assert msg["params"]["modelId"] == "gemini-test"
             result = {}
         elif method == "session/prompt":
-            assert bound_name in msg["params"]["prompt"][0]["text"]
+            text = msg["params"]["prompt"][0]["text"]
+            assert (bound_name in text) == ("prompt_id" not in locals())
+            assert "test" in text
             prompt_id = msg["id"]
             emit(id=91, method="session/request_permission", params=dict(sessionId="test",
                  toolCall=dict(toolCallId="tool", title="Edit sample.txt", content=[
@@ -64,6 +66,25 @@ class TestAntigravity(unittest.TestCase):
             if state[key] == value: return state
             time.sleep(.02)
         self.fail(f"Timed out waiting for {key}; phase={state['phase']}")
+
+    def test_checkout_scope(self):
+        from worktree_runner import connector_scope, project_workdirs
+        with tempfile.TemporaryDirectory() as base:
+            parent = Path(base).resolve()
+            repo, checkout, sibling = (parent / name for name in ("repo", "preview", "other"))
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            subprocess.run(["git", "-C", str(repo), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                            "commit", "--allow-empty", "-qm", "fixture"], check=True)
+            subprocess.run(["git", "-C", str(repo), "worktree", "add", "--quiet", "--detach", str(checkout)], check=True)
+            subprocess.run(["git", "init", "-q", str(sibling)], check=True)
+            self.assertEqual(project_workdirs(repo), [repo, checkout])
+            self.assertEqual(connector_scope(parent, checkout, [parent, repo]), (repo, checkout))
+            self.assertEqual(connector_scope(parent, repo, [parent, repo]), (repo, repo))
+            self.assertEqual(connector_scope(parent, parent, [parent, repo]), (parent, parent))
+            chat = AntigravityChat(repo)
+            with self.assertRaises(ValueError):
+                chat.connect({"workdir": str(sibling)})
+            self.assertIsNone(chat.proc)
 
     def test_turn_and_permission(self):
         route = patch("antigravity_acp.check_personal_route")

@@ -372,7 +372,7 @@ class Exchange:
         return snapshot
 
 
-def serve(exchange, client=None):
+def serve(exchange, client=None, execution_dir=None):
     # Reuse the already installed official MCP SDK; no custom protocol implementation.
     from mcp.server.fastmcp import FastMCP
     from project_brief import read_brief
@@ -431,23 +431,22 @@ def serve(exchange, client=None):
         @server.tool()
         def workbench_antigravity(action: str, topic: str = "project", session: str = "",
                                   model: str = "", prompt: str = "", fresh: bool = False,
-                                  resume_id: str = "", task_id: str = "") -> dict:
+                                  resume_id: str = "", task_id: str = "", workdir: str = "") -> dict:
             """Use ask with exact model, prompt and stable topic for one submission. Poll state for output. Connect with a stable task topic, or
             resume_id for an existing native chat. Poll state, select the exact model with
             action=model, then action=prompt once. Poll state for output. Desktop handles permissions."""
             from desktop_chat_bridge import ask, request
             if action not in ("state", "connect", "model", "prompt", "ask"):
                 raise ValueError("未知会话操作")
+            if execution_dir and Path(execution_dir) != exchange.project and workdir and Path(workdir) != Path(execution_dir):
+                raise ConnectorError("此连接器已绑定当前执行目录。")
             if task_id:
                 if topic not in ("project", task_id):
                     raise ConnectorError("任务 ID 与会话主题不一致。")
                 topic = task_id
-                handoff = exchange.task_handoff(task_id)
-                if action in ("prompt", "ask") and prompt.strip():
-                    prompt = (f"项目任务 {task_id} · 交接版本 {handoff['revision']}\n"
-                              f"{handoff['summary'] or '尚无交接摘要'}\n\n本轮请求\n{prompt}")
+                exchange.get(task_id)  # Validate the task. The desktop packs handoff deltas.
             args = dict(topic=topic, session=session, model=model, text=prompt, fresh=fresh,
-                        resume_id=resume_id, task_id=task_id)
+                        resume_id=resume_id, task_id=task_id, workdir=workdir or str(execution_dir or exchange.project))
             if action == "ask":
                 return ask(exchange.project, args)
             return request(exchange.project, action, args)
@@ -619,10 +618,20 @@ def main():
     ui.add_argument("--port", type=int, default=18769)
     args = parser.parse_args()
     try:
-        exchange = Exchange(args.project)
         if args.command == "serve":
-            serve(exchange, args.agent)
+            from worktree_runner import connector_scope, load_workspace_roots, project_workdirs
+            install = Path(__file__).resolve().parents[2]
+            owner = Path(args.project).absolute()
+            execution = owner
+            if Path.cwd() != owner and (install / ".workbench/roots.json").is_file():
+                registered = [Path(item["path"]) for item in load_workspace_roots(install)]
+                if owner in registered:
+                    owner, execution = connector_scope(owner, Path.cwd(), registered)
+                    if owner == Path(args.project).resolve() and Path.cwd() in project_workdirs(owner):
+                        execution = Path.cwd()
+            serve(Exchange(owner), args.agent, execution)
             return
+        exchange = Exchange(args.project)
         if args.command == "ui":
             from workbench_ui import serve_ui
             serve_ui(exchange, host=args.host, port=args.port)

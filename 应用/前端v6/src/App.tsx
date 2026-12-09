@@ -2,6 +2,7 @@ import { uiText } from './i18n';
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { AlertCircle, RefreshCw, TerminalSquare, MessageSquare } from 'lucide-react';
 import ScreenRecovery from './components/ScreenRecovery';
+import PendingPermissions from './components/PendingPermissions';
 import Header, { workspaces } from './components/Header';
 import MissionControl from './components/MissionControl';
 import WorkspaceHub from './components/WorkspaceHub';
@@ -98,6 +99,7 @@ export default function App() {
         {workspace !== 2 && project && <div className="project-context"><span className="muted truncate">{data?.active_project.name}</span>
           <button className="project-cli" aria-label={uiText("打开 Gemini CLI")} title={uiText('在此目录打开 Gemini CLI · ') + project} disabled={switching} onClick={openCli}><TerminalSquare size={15}/><span>{uiText("打开 Gemini CLI")}</span></button></div>}
         {switching && <span className="switch-progress" role="status">{uiText("正在切换项目…")}</span>}</div>
+      <PendingPermissions/>
       {error && <div className="connection-banner"><AlertCircle size={14}/>{error}<button disabled={loading} onClick={() => void refresh()}><RefreshCw size={14}/>{uiText("重新连接")}</button></div>}
       <div className="main-stack" inert={switching}><main className="workspace" style={{ display: full ? 'none' : undefined }}>
         <ScreenRecovery key={workspace}><Suspense fallback={<div className="loading-state">{uiText("正在读取工作区…")}</div>}>

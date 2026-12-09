@@ -88,6 +88,27 @@ class V6BackendTests(unittest.TestCase):
         self.git("add", ".gitignore", "base.txt")
         self.git("commit", "-m", "baseline")
 
+    def test_global_permission_binds_project_session_and_request(self):
+        client, app = self.client()
+        service = app.state.service
+        other = self.root / "example"
+        other.mkdir()
+        chat = service.context(other)["agy"]
+        chat.session = "example-session"
+        chat.state["permissions"] = [dict(id=3, title="git status", detail="status --short",
+            options=[dict(id="yes", name="Allow", kind="allow_once")])]
+        with client, patch.object(chat, "send") as send:
+            path = "/api/v6/agy/pending"
+            item, = client.get(path).json()["items"]
+            self.assertEqual(item["project"], str(other))
+            for changes in (dict(session="expired"), dict(title="changed"), dict(workdir=str(self.root)), dict(project=str(self.root))):
+                self.assertFalse(client.post(path, json=dict(item, choice="yes") | changes).json()["ok"])
+            send.assert_not_called()
+            self.assertTrue(client.post(path, json=dict(item, choice="yes")).json()["ok"])
+            send.assert_called_once_with(id=3, result=dict(outcome=dict(outcome="selected", optionId="yes")))
+            self.assertEqual(client.get(path).json()["items"], [])
+            self.assertEqual(service.active_project, self.root)
+
     def test_registered_directory_hierarchy_and_removal(self):
         from worktree_runner import add_workspace_root
         parent = self.root.parent / "sample"

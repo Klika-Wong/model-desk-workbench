@@ -46,7 +46,11 @@
 .bottom-terminal { min-height: 32px; }
 .terminal-toolbar { height: 32px; }
 @media (max-height: 700px) { .bottom-terminal:not(.fullscreen) { max-height: 180px; } }
-.atlas-visuals { display: grid; gap: 12px; margin-bottom: 12px; }
+.stage-strip .stage-summary { display: grid; text-align: start; gap: .2rem; justify-items: start; }
+.stage-summary small { color: var(--muted); font-size: .72rem; }
+.stage-strip button:has(.stage-summary) { height: auto; align-items: flex-start; flex-shrink: 0; }
+.host-quotas { margin-block-start: .8rem; }
+.atlas-visuals { display: grid; align-items: start; gap: 12px; margin-bottom: 12px; }
 .atlas-visuals > .contrib-card { margin: 0; min-width: 0; }
 @media (min-width: 1320px) { .atlas-visuals { grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); } }
 .contrib-card, .account-quota { padding: 12px; }
@@ -121,7 +125,18 @@ html[data-theme="light"] .terminal-toggle { color: #243244; background: #edf1f6;
 
 .activity-overview:has(.model-scale:not([open])) { display: block; }
 .activity-overview .model-scale:not([open]) { padding: 0; border: none; }
-.model-scale > summary { cursor: pointer; }
+.model-scale > summary { cursor: pointer; justify-content: flex-start; }
+.model-scale > summary span { margin-inline-start: auto; }
+.pending-permissions { flex: 0 0 auto; padding: .45rem .9rem; border-bottom: 1px solid var(--amber); background: var(--surface); }
+.permission-notice { display: flex; align-items: center; gap: .65rem; }
+.permission-notice > svg { color: var(--amber); flex-shrink: 0; }
+.permission-notice > span { min-width: 0; }
+.permission-notice > button { margin-inline-start: auto; white-space: nowrap; }
+.pending-list { max-height: 36vh; overflow: auto; }
+.pending-list article { padding: .65rem 0; border-top: 1px solid var(--line); }
+.pending-list small, .pending-list strong { display: block; overflow-wrap: anywhere; }
+.pending-list small { color: var(--muted); }
+.pending-list pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 8em; overflow: auto; }
 .model-scale > summary::before { content: "▸"; }
 .model-scale[open] > summary::before { content: "▾"; }
 .context-reader { display: grid; grid-template-columns: 140px minmax(0,1fr); gap: 16px; }

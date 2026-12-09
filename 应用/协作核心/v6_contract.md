@@ -348,6 +348,12 @@ GET memory/merge-public?project= 返回只读来源对照 review（文件、相�
 ## 项目任务对话
 在 /api/v6/workspace/task-dialogue 下，GET 按 project、task_id 和 host 返回最近 60 轮持久回执；POST 接收 project、task_id、host、model、text 发起任务对话。host 可选 codex（默认）、workbuddy、opencode、claude、gemini。Claude Code 和 Gemini CLI 首轮使用新 UUID，续轮传 --resume 和同一个 UUID，并核对初始化回执。Claude Code 的可写轮次允许在当前工作目录使用文件编辑工具，只读轮次关闭工具。Claude Code 的 ollama/ 前缀仅指向回环 Ollama。未获得有效回复时不录入对比表。OpenCode 续聊前验证会话所属目录，WorkBuddy 使用原生 ACP 的 session/load 并忽略历史回放。Antigravity 沿用 agy/connect 与 agy/prompt。任务和当前项目须一致。首个正文事件记为 first_ms；usage 记录该轮的原生计数。replay 和推理事件不计入首字。恢复同一会话时发送变更块和移除键。相同任务的在途或未知轮次不自动重放。
 
+桌面端 GET agy/pending 汇总已打开会话的待授权操作。POST agy/pending 需携带原项目、会话、请求 ID、标题、详情及本次选择，沿用宿主的有效选项。
+
+GET usage/account-limits 按当前项目返回 Codex 原生窗口读数和 OpenCode 最近同步的预算；实测来源附观测时间。
+
+GET agy/workdirs 列出当前项目及经 Git 确认的工作树。连接时可显式传 workdir；会话恢复按目录与主题匹配。宿主以 --sandbox 启动。当前原生文件工具可读取工作树以外的文件，不能作为操作系统级文件隔离。
+
 ### 历史与缓存
 
 在当前项目调用 `GET history/retention` 或 `GET history/tasks`，可传 query.project。后者按任务/宿主汇总最近 100 组续聊回执，返回 turns、updated_at、消息及增量上下文载荷 bytes、原生 cache_read_tokens 与 cache_write_tokens（缺失为 null）。`POST history/retention` 需 project、mode（manual / quarterly / custom / never）和 days（1–3650）。quarterly 每 3 个自然月运行，保留期为 90 天。自定义的间隔与保留期均为 days。never 取消排期并禁止预览与清理；策略变更后需重新预览。工作台运行中每小时检查已登记项目，重开会补查到期策略。

@@ -6,7 +6,8 @@ type Option = { id: string; name: string };
 type Message = { role: 'user' | 'agent' | 'tool'; text: string; detail?: string; status?: string };
 type Permission = { id: string | number; title: string; detail: string; options: Option[] };
 type Chat = {
-  phase: string; session: string; topic?: string; models: Option[]; model: string; messages: Message[];
+  phase: string; workdir?: string; session: string; topic?: string; models: Option[]; model: string; messages: Message[];
+  omitted_route_chars?: number;
   last_turn?: { first_ms: number | null; usage: { input_tokens?: number; output_tokens?: number } };
   permissions: Permission[]; error: string; usage: { used?: number; size?: number } | null;
 };
@@ -26,7 +27,18 @@ export default function AntigravityChat({ active, project, openQuota, selectedTa
   const [taskError, setTaskError] = useState('');
   const boundTask = tasks.find(t => t.id === state?.topic)?.id || '';
   const task = selectedTask ?? boundTask;
-  const changeSession = selectedTask !== undefined && !!state?.session && (task || 'project') !== (state.topic || 'project');
+  const [workdirs, setWorkdirs] = useState<string[]>([]);
+  const [chosenDir, chooseDir] = useState('');
+  const workdir = chosenDir || state?.workdir || project;
+  useEffect(() => {
+    const ctrl = new AbortController();
+    chooseDir(''); setWorkdirs([]);
+    request<{workdirs: string[]}>('/agy/workdirs?project=' + encodeURIComponent(project), undefined, ctrl.signal)
+      .then(r => { if (!ctrl.signal.aborted) setWorkdirs(r.workdirs || []); })
+      .catch(e => { if (!ctrl.signal.aborted) setError(String(e)); });
+    return () => ctrl.abort();
+  }, [project]);
+  const changeSession = !!state?.session && workdir !== (state.workdir || project) || selectedTask !== undefined && !!state?.session && (task || 'project') !== (state.topic || 'project');
   const inputRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { inputRef.current?.focus({preventScroll:true}); }, []);
   useEffect(() => {
@@ -83,6 +95,9 @@ export default function AntigravityChat({ active, project, openQuota, selectedTa
   }
   return <section aria-label={uiText("Antigravity 项目对话")} className="agy-chat">
     <header className="row wrap">
+      <label>{uiText("执行目录")}{workdirs.length > 1 ? <select aria-label={uiText("执行目录")} value={workdir}
+        disabled={busy || !['offline', 'ready', 'error'].includes(phase)} onChange={e => chooseDir(e.target.value)}>
+        {workdirs.map(path => <option key={path} value={path}>{path}</option>)}</select> : <small>{workdir}</small>}</label>
       <label>{uiText("归属任务")}<select aria-label={uiText("归属协作任务")} value={task} disabled={busy || phase === 'running' || phase === 'cancelling'}
         onChange={e => selectTask(e.target.value)}>
         <option value="">{uiText("普通项目对话")}</option>
@@ -96,12 +111,14 @@ export default function AntigravityChat({ active, project, openQuota, selectedTa
         {state?.models.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
       </select></label>
       <span className="muted" role="status">{phases[phase]}</span>
-      {phase === 'offline' || phase === 'error' || (changeSession && phase === 'ready') ? <button disabled={busy || !state} onClick={() => void act('connect', {topic:task || 'project'})}>{changeSession && phase === 'ready' ? uiText('切换对话') : uiText('连接个人账号')}</button>
+      {phase === 'offline' || phase === 'error' || (changeSession && phase === 'ready') ? <button disabled={busy || !state} onClick={() => void act('connect', {topic:task || 'project', workdir})}>{changeSession && phase === 'ready' ? uiText('切换对话') : uiText('连接个人账号')}</button>
         : <button disabled={busy} onClick={() => void act('close')}>{uiText("结束会话")}</button>}
       <button onClick={()=>window.dispatchEvent(new CustomEvent('workbench:gateway',{detail:'antigravity'}))}>{uiText("线路设置")}</button>
       <button onClick={openQuota}>{uiText("查看账号额度")}</button>
       {state?.usage?.size ? <small>{uiText("上下文")}{state.usage.used ?? '—'} / {state.usage.size}</small> : null}
     </header>
+    <small className="muted">{uiText("权限范围：原生文件工具可读取执行目录以外的文件。")}</small>
+    {!!state?.omitted_route_chars && <small>{uiText("本轮省去的重复指引字符")} · {state.omitted_route_chars}</small>}
     {state?.last_turn && <small className="muted">{uiText('首字')} {state.last_turn.first_ms == null ? '—' : (state.last_turn.first_ms / 1000).toFixed(2) + ' s'} · {uiText('输入')} {state.last_turn.usage.input_tokens ?? '—'} · {uiText('输出')} {state.last_turn.usage.output_tokens ?? '—'}</small>}
     {connectionError && <p role="alert" className="error-inline">{connectionError}</p>}
     {(error || state?.error) && <p role="alert" className="error-inline">{error || state?.error}</p>}

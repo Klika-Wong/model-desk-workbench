@@ -156,6 +156,72 @@ def remove_workspace_root(workbench_root, folder_path) -> list[dict]:
     return roots
 
 
+def project_workdirs(project):
+    """Only exact worktree roots reported by Git and sharing the owner's common directory."""
+    root = _validate_dir(project)
+    choices = [root]
+    if not (root / ".git").exists():
+        return choices
+    try:
+        common = _git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
+        listing = _git(root, "worktree", "list", "--porcelain", "-z").stdout
+        for field in listing.split("\0"):
+            if not field.startswith("worktree "):
+                continue
+            try:
+                candidate = _validate_dir(field[9:])
+                if candidate in choices:
+                    continue
+                other = _git(candidate, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False)
+                if not other.returncode and Path(other.stdout.strip()) == Path(common):
+                    choices.append(candidate)
+                elif other.returncode:
+                    # Worktrees created by another Windows identity can fail Git's ownership
+                    # check. Verify reciprocal metadata inside the trusted repository, without
+                    # changing safe.directory or running commands with elevated trust.
+                    dotgit = candidate / ".git"
+                    if _is_link(dotgit) or not dotgit.is_file() or dotgit.stat().st_size > 4096:
+                        continue
+                    marker = dotgit.read_text(encoding="utf-8").strip()
+                    if not marker.startswith("gitdir: "):
+                        continue
+                    gitdir = _validate_dir(candidate / marker[8:])
+                    if gitdir.parent != Path(common) / "worktrees":
+                        continue
+                    def metadata(name):
+                        file = gitdir / name
+                        if not file.is_file() or _is_link(file) or file.stat().st_size > 4096:
+                            raise WorktreeError("invalid worktree metadata")
+                        return (gitdir / file.read_text(encoding="utf-8").strip()).resolve()
+                    if metadata("commondir") == Path(common) and metadata("gitdir") == dotgit:
+                        choices.append(candidate)
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                continue
+    except (OSError, WorktreeError, subprocess.TimeoutExpired):
+        pass
+    return choices
+
+
+def connector_scope(bound, cwd, registered):
+    """Correct an inherited parent config only from verified registered directories."""
+    bound, cwd = _validate_dir(bound), _validate_dir(cwd)
+    if cwd == bound or not cwd.is_relative_to(bound):
+        return bound, bound
+    candidates = [p for p in registered if p != bound and p.is_relative_to(bound)]
+    # An explicitly registered checkout owns its descendants.
+    local = [p for p in candidates if cwd.is_relative_to(p)]
+    if local:
+        owner = max(local, key=lambda p: len(p.parts))
+        return owner, owner
+    checkout = next((p for p in (cwd, *cwd.parents) if p.is_relative_to(bound) and (p / ".git").exists()), None)
+    if checkout and (checkout / ".git").is_file():
+        matches = [p for p in candidates if p.is_dir() and checkout in project_workdirs(p)]
+        if len(matches) == 1:
+            return matches[0], checkout
+        raise WorktreeError("当前工作树没有唯一的已登记项目。请从所属项目打开连接器。")
+    return bound, bound
+
+
 def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
     proc = subprocess.run(
         ["git", "-C", str(repo), *args],

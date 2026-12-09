@@ -65,6 +65,15 @@ def check(dist):
                 window.edges=()=>['::before','::after'].map(p=>getComputedStyle(frame(),p).opacity).join(',');
                 window.visibleDay=()=>{const a=selected()?.getBoundingClientRect(),b=cal()?.getBoundingClientRect();
                     return !!a && !!b && a.width>0 && a.left>=cal().querySelector('.weekday-rail').getBoundingClientRect().right-1 && a.right<=b.right+1;};""")
+            for width, height in ((1920, 1080), (2560, 1440)):
+                view.resize(width, height)
+                nav.wait(150)
+                assert nav.js("""(() => {
+                    const card = document.querySelector('.atlas-visuals > .contrib-card');
+                    const end = card.querySelector('.model-scale').getBoundingClientRect().bottom;
+                    const cell = card.querySelector('.band-cell').getBoundingClientRect();
+                    return card.getBoundingClientRect().bottom - end < 40 && Math.abs(cell.width-cell.height)<2;
+                })()"""), f"Annual activity card sizing at {width}"
             for width, zoom in [(1660,1),(1000,1.25),(760,1.25)]:
                 view.resize(width,830)
                 view.setZoomFactor(zoom)
