@@ -77,6 +77,10 @@ class TestAntigravity(unittest.TestCase):
                             "commit", "--allow-empty", "-qm", "fixture"], check=True)
             subprocess.run(["git", "-C", str(repo), "worktree", "add", "--quiet", "--detach", str(checkout)], check=True)
             subprocess.run(["git", "init", "-q", str(sibling)], check=True)
+            nested = checkout / "src"
+            nested.mkdir()
+            self.assertEqual(connector_scope(repo, nested, [parent, repo]), (repo, checkout))
+            self.assertEqual(connector_scope(parent, nested, [parent, repo]), (repo, checkout))
             self.assertEqual(project_workdirs(repo), [repo, checkout])
             self.assertEqual(connector_scope(parent, checkout, [parent, repo]), (repo, checkout))
             self.assertEqual(connector_scope(parent, repo, [parent, repo]), (repo, repo))

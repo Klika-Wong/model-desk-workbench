@@ -619,7 +619,7 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "serve":
-            from worktree_runner import connector_scope, load_workspace_roots, project_workdirs
+            from worktree_runner import connector_scope, load_workspace_roots
             install = Path(__file__).resolve().parents[2]
             owner = Path(args.project).absolute()
             execution = owner
@@ -627,8 +627,6 @@ def main():
                 registered = [Path(item["path"]) for item in load_workspace_roots(install)]
                 if owner in registered:
                     owner, execution = connector_scope(owner, Path.cwd(), registered)
-                    if owner == Path(args.project).resolve() and Path.cwd() in project_workdirs(owner):
-                        execution = Path.cwd()
             serve(Exchange(owner), args.agent, execution)
             return
         exchange = Exchange(args.project)

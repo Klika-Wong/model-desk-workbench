@@ -205,7 +205,12 @@ def project_workdirs(project):
 def connector_scope(bound, cwd, registered):
     """Correct an inherited parent config only from verified registered directories."""
     bound, cwd = _validate_dir(bound), _validate_dir(cwd)
-    if cwd == bound or not cwd.is_relative_to(bound):
+    if cwd == bound:
+        return bound, bound
+    if not cwd.is_relative_to(bound):
+        checkout = next((p for p in (cwd, *cwd.parents) if (p / ".git").exists()), None)
+        if checkout and (checkout / ".git").is_file() and checkout in project_workdirs(bound):
+            return bound, checkout
         return bound, bound
     candidates = [p for p in registered if p != bound and p.is_relative_to(bound)]
     # An explicitly registered checkout owns its descendants.
