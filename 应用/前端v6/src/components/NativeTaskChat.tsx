@@ -44,10 +44,10 @@ function Conversation({ project, task, entries, active, host }: { host: string; 
     finally { setBusy(false); setRefresh(n => n + 1); }
   }
   return <>
-    <header><label>{uiText("型号")}<select value={selected} disabled={busy || blocked} onChange={e => setModel(e.target.value)}>
+    <header><label>{uiText("型号")}{entries.length ? <select value={selected} disabled={busy || blocked} onChange={e => setModel(e.target.value)}>
       {selected && !entries.some(e => e.model === selected) && <option disabled>{selected}</option>}
       {entries.map(e => <option key={e.id} value={e.model}>{e.model}</option>)}
-    </select></label></header>
+    </select> : <small role="status">{uiText("此客户端暂无可派发型号，请检查模型池。")}</small>}</label></header>
     <div className="agy-transcript scroll" aria-live="polite">
       {turns?.map(t => <article key={t.id}><strong>{uiText('你')}</strong><pre>{t.question}</pre><strong>{t.model}</strong>
         <pre>{t.answer || uiText(t.status === 'pending' ? '正在等待回复…' : t.status === 'unavailable' ? '本轮线路不可用' : '本轮结果待核对')}</pre>
@@ -64,7 +64,7 @@ function Conversation({ project, task, entries, active, host }: { host: string; 
 export default function NativeTaskChat({project, task, select, entries, active, host}: {
   host: string; project: string; task: string; select: (id: string) => void; entries: PoolEntry[]; active: boolean;
 }) {
-  const [tasks, setTasks] = useState<Task[]>([]);
+  const [tasks, setTasks] = useState<Task[] | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
     const ctrl = new AbortController();
@@ -72,10 +72,11 @@ export default function NativeTaskChat({project, task, select, entries, active, 
       .then(r => { if (!ctrl.signal.aborted) setTasks(r.tasks); }).catch(e => { if (!ctrl.signal.aborted) setError(String(e)); });
     return () => ctrl.abort();
   }, [project]);
-  return <section className="agy-chat"><header><label>{uiText('归属任务')}<select value={task} onChange={e => select(e.target.value)}>
+  return <section className="agy-chat"><header><label>{uiText('归属任务')}{tasks?.length ? <select value={task} onChange={e => select(e.target.value)}>
     <option value="">{uiText('选择任务')}</option>{tasks.map(t => <option key={t.id} value={t.id}>{t.title}</option>)}
-  </select></label></header>{error && <p role="alert">{error}</p>}
-    {task && tasks.some(t => t.id === task) && <Conversation key={host+task} host={host} project={project} task={task} active={active}
+  </select> : <small role="status">{error ? null : uiText(tasks ? "当前项目暂无协作任务" : "正在读取协作任务…")}</small>}</label></header>
+    {!!tasks?.length && !tasks.some(t => t.id === task) && <p className="muted">{uiText("请选择归属任务以打开对话。")}</p>}{error && <p role="alert">{error}</p>}
+    {task && tasks?.some(t => t.id === task) && <Conversation key={host+task} host={host} project={project} task={task} active={active}
       entries={entries.filter(e => e.host === host && e.enabled && e.dispatch_allowed !== false && (e.account_ref || 'default') === 'default')}/>}
   </section>;
 }
