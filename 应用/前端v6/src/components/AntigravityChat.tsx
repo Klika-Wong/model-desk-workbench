@@ -29,13 +29,14 @@ export default function AntigravityChat({ active, project, openQuota, selectedTa
   const task = selectedTask ?? boundTask;
   const [workdirs, setWorkdirs] = useState<string[]>([]);
   const [scopedDirs, setScopedDirs] = useState<string[]>([]);
+  const [localRelay, setLocalRelay] = useState(false);
   const [chosenDir, chooseDir] = useState('');
   const workdir = [chosenDir, state?.workdir].find(dir => dir && workdirs.includes(dir)) || workdirs[0] || '';
   useEffect(() => {
     const ctrl = new AbortController();
-    chooseDir(''); setWorkdirs([]); setScopedDirs([]);
-    request<{workdirs: string[]; scoped_workdirs?: string[]}>('/agy/workdirs?project=' + encodeURIComponent(project), undefined, ctrl.signal)
-      .then(r => { if (!ctrl.signal.aborted) { setWorkdirs(r.workdirs || []); setScopedDirs(r.scoped_workdirs || []); } })
+    chooseDir(''); setWorkdirs([]); setScopedDirs([]); setLocalRelay(false);
+    request<{workdirs: string[]; scoped_workdirs?: string[]; local_relay_available?: boolean}>('/agy/workdirs?project=' + encodeURIComponent(project), undefined, ctrl.signal)
+      .then(r => { if (!ctrl.signal.aborted) { setWorkdirs(r.workdirs || []); setScopedDirs(r.scoped_workdirs || []); setLocalRelay(!!r.local_relay_available); } })
       .catch(e => { if (!ctrl.signal.aborted) setError(String(e)); });
     return () => ctrl.abort();
   }, [project]);
@@ -115,11 +116,12 @@ export default function AntigravityChat({ active, project, openQuota, selectedTa
         {state?.models.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
       </select> : <small role="status">{uiText(phase === 'connecting' ? "账号连接中，正在等待型号" : phase === 'selecting' ? "正在切换型号" : phase === 'running' || phase === 'cancelling' ? (state?.model || "正在执行") : "连接成功后可选择型号")}</small>}</label>
       <span className="muted" role="status">{phase === 'connecting' && state?.connection_step === 'authentication' ? uiText('正在验证 Google 账号') : phase === 'connecting' && state?.connection_step === 'session' ? uiText('已认证，正在读取会话和型号') : phases[phase]}</span>
-      {phase === 'offline' || phase === 'error' || (changeSession && phase === 'ready') ? <button disabled={busy || !state || !workdir} onClick={() => void act('connect', {topic:task || 'project', workdir})}>{changeSession && phase === 'ready' ? uiText('切换对话') : uiText('连接个人账号')}</button>
+      {phase === 'offline' || phase === 'error' || (changeSession && phase === 'ready') ? <button disabled={busy || !state || !workdir} onClick={() => void act('connect', {topic:task || 'project', workdir, network_route:scopedDirs.includes(workdir) && localRelay ? 'local-relay' : 'workbench'})}>{changeSession && phase === 'ready' ? uiText('切换对话') : uiText(scopedDirs.includes(workdir) && localRelay ? '通过本地中转连接' : '连接个人账号')}</button>
         : <button disabled={busy} onClick={() => void act('close')}>{uiText(phase === 'connecting' ? "取消连接" : "结束会话")}</button>}
       {scopedDirs.includes(workdir) && ['offline', 'error'].includes(phase) &&
         <button disabled={busy || !state} title={uiText('由系统路由访问 Google；使用 Clash 时请先开启 TUN。')}
           onClick={() => void act('connect', {topic:task || 'project', workdir, network_route:'system'})}>{uiText('通过系统路由连接（TUN）')}</button>}
+      {state?.network_route === 'local-relay' && phase !== 'offline' && <small>{uiText('当前连接使用本地中转')}</small>}
       {state?.network_route === 'system' && phase !== 'offline' && <small>{uiText('当前连接使用系统路由')}</small>}
       {state?.scoped && state.workdir === workdir && state.connection_step === 'authentication' && ['connecting', 'error'].includes(phase) &&
         <a href={'/desktop/antigravity-login?' + new URLSearchParams({project, workdir, topic: state.topic || 'project'})}>{uiText("打开 Google 授权")}</a>}

@@ -146,9 +146,15 @@ class AntigravityChat:
         strict = required(self.project, workdir)
         if strict and not policy_file(self.project, workdir).is_file():
             raise ValueError("此项目要求系统隔离。请选择已经配置的预览工作树。")
-        route = data.get("network_route", "workbench")
-        if route not in ("workbench", "system") or (route == "system" and not strict):
+        from first_use import proxy_env
+        from scoped_google_relay import local_proxy_available, node_runtime, upstream_port
+        env = proxy_env()
+        route = data.get("network_route", "local-relay" if strict and local_proxy_available(env) else "workbench")
+        if route not in ("workbench", "system", "local-relay") or (route != "workbench" and not strict):
             raise ValueError("此网络选项仅用于已隔离的执行目录。")
+        if route == "local-relay":
+            upstream_port(env)
+            node_runtime(env)
         fresh = data.get("fresh", False)
         previous = data.get("resume_id", "")
         if not isinstance(fresh, bool) or not isinstance(previous, str) or len(previous) > 256 or (fresh and previous):
@@ -172,8 +178,6 @@ class AntigravityChat:
         self.choices = []
         self.stop()
         check_personal_route()
-        from first_use import proxy_env
-        env = proxy_env()
         if route == "system":
             for key in list(env):
                 if key.lower() in ("http_proxy", "https_proxy", "all_proxy"):
@@ -187,6 +191,8 @@ class AntigravityChat:
                 interpreter = interpreter.with_name("python.exe")
             command = [str(interpreter), "-I", str(Path(__file__).with_name("windows_project_scope.py")),
                        self.project, self.workdir]
+            if route == "local-relay":
+                command.append("--local-relay")
         else:
             command = [executable(), "--settings", '{"modelProvider":"","useG1Credits":false}', "acp", "--sandbox"]
         proc = subprocess.Popen(command, cwd=self.workdir, env=env,

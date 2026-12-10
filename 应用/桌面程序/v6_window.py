@@ -153,7 +153,7 @@ class WorkbenchV6Window(QMainWindow):
             route = chat.network_route
             chat.stop()
             revision = chat.serial
-        dialog = GoogleLogin(project, workdir, self)
+        dialog = GoogleLogin(project, workdir, self, route=route)
         if dialog.exec():
             with chat.lock:
                 if chat.serial == revision and chat.state["phase"] == "offline" and project == str(service.active_project):

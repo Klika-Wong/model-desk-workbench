@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QDialog, QLabel, QLineEdit, QPushButton, QVBoxLayo
 
 
 class GoogleLogin(QDialog):
-    def __init__(self, project, workdir, parent=None):
+    def __init__(self, project, workdir, parent=None, *, route="workbench"):
         super().__init__(parent)
         self.setWindowTitle("Antigravity · Google 授权")
         self.setMinimumWidth(440)
@@ -46,6 +46,10 @@ class GoogleLogin(QDialog):
             environment.remove(key)
             if key in network:
                 environment.insert(key, network[key])
+        if route == "system":
+            for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+                environment.remove(key)
+            environment.insert("NO_PROXY", "*")
         self.proc.setProcessEnvironment(environment)
         self.proc.setWorkingDirectory(workdir)
         self.proc.readyReadStandardOutput.connect(lambda: self.read_output(bytes(self.proc.readAllStandardOutput())))
@@ -58,7 +62,7 @@ class GoogleLogin(QDialog):
         self.timer.timeout.connect(self.expire)
         self.timer.start(300000)
         helper = Path(__file__).resolve().parents[1] / "协作核心/windows_project_scope.py"
-        self.proc.start(str(Path(sys.executable).with_name("python.exe")), ["-I", str(helper), project, workdir, "--login"])
+        self.proc.start(str(Path(sys.executable).with_name("python.exe")), ["-I", str(helper), project, workdir, "--login"] + (["--local-relay"] if route == "local-relay" else []))
 
     def read_output(self, chunk):
         if self.url.isValid() or not chunk:

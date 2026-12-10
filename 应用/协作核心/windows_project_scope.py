@@ -72,7 +72,7 @@ def profile(name):
     return sid
 
 
-def child_environment(home, binary):
+def child_environment(home, binary, local_proxy=None):
     names = ("SystemRoot", "SystemDrive", "ComSpec", "windir", "ProgramData", "ProgramFiles",
              "ProgramFiles(x86)", "USERNAME", "USERDOMAIN", "PUBLIC", "ALLUSERSPROFILE", "OS",
              "PROCESSOR_ARCHITECTURE", "HOMEDRIVE", "HOMEPATH")
@@ -88,13 +88,16 @@ def child_environment(home, binary):
                 env[key] = value
     if os.environ.get("NO_PROXY"):
         env["NO_PROXY"] = os.environ["NO_PROXY"]
+    if local_proxy:
+        env.update(HTTP_PROXY=local_proxy, HTTPS_PROXY=local_proxy, ALL_PROXY=local_proxy,
+                   NO_PROXY="localhost,127.0.0.1,::1")
     env.update(USERPROFILE=str(home), HOME=str(home), APPDATA=str(home / "roaming"),
                LOCALAPPDATA=str(home / "local"), TEMP=str(home / "temp"), TMP=str(home / "temp"),
                PATH=str(binary.parent) + ";" + str(Path(os.environ["SystemRoot"]) / "System32"))
     return "\0".join(key+"="+value for key, value in sorted(env.items(), key=lambda item:item[0].lower())) + "\0\0"
 
 
-def run_child(sid, cwd, args, home, stdio, on_verified=None):
+def run_child(sid, cwd, args, home, stdio, on_verified=None, local_proxy=None):
     import win32job
     k = C.WinDLL("kernel32", use_last_error=True)
     adv = C.WinDLL("advapi32", use_last_error=True)
@@ -127,7 +130,7 @@ def run_child(sid, cwd, args, home, stdio, on_verified=None):
         settings = win32job.QueryInformationJobObject(job, win32job.JobObjectExtendedLimitInformation)
         settings["BasicLimitInformation"]["LimitFlags"] = win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
         win32job.SetInformationJobObject(job, win32job.JobObjectExtendedLimitInformation, settings)
-        env = C.create_unicode_buffer(child_environment(home, Path(args[0])))
+        env = C.create_unicode_buffer(child_environment(home, Path(args[0]), local_proxy))
         command = C.create_unicode_buffer(subprocess.list2cmdline(args))
         create = function(k, "CreateProcessW", W.BOOL, W.LPCWSTR, W.LPWSTR, ptr, ptr, W.BOOL,
                           W.DWORD, ptr, W.LPCWSTR, C.POINTER(Startup), C.POINTER(Process))
@@ -201,7 +204,7 @@ def read_token(project, workdir, pid):
         token.Close()
 
 
-def run_acp(project, workdir, *, login=False):
+def run_acp(project, workdir, *, login=False, relay=False):
     import msvcrt
     policy = policy_file(project, workdir)
     if not policy.is_file():
@@ -227,10 +230,17 @@ def run_acp(project, workdir, *, login=False):
         import json
         def announce(pid):
             print(json.dumps({"workbench_scoped_pid":pid}), flush=True)
+        if relay:
+            # Isolated Python omits the script directory. Only load our installed helper.
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            from scoped_google_relay import local_google_relay
+            with local_google_relay(sid, workdir, home, run_child) as proxy:
+                return run_child(sid, workdir, args, home, handles,
+                                 on_verified=None if login else announce, local_proxy=proxy)
         return run_child(sid, workdir, args, home, handles, on_verified=None if login else announce)
     finally:
         function(C.WinDLL("advapi32"), "FreeSid", C.c_void_p, C.c_void_p)(sid)
 
 
 if __name__ == "__main__":
-    sys.exit(run_acp(*sys.argv[1:3], login=sys.argv[3:] == ["--login"]))
+    sys.exit(run_acp(*sys.argv[1:3], login="--login" in sys.argv[3:], relay="--local-relay" in sys.argv[3:]))
