@@ -243,3 +243,14 @@ html[lang="en"] .task-filters .segmented { flex-wrap:wrap; }
 .dialogue-comparison th,.dialogue-comparison td {padding:.5rem;text-align:end;white-space:nowrap;border-bottom:1px solid var(--line)}
 .dialogue-comparison th:first-child,.dialogue-comparison td:first-child {text-align:start}
 .dialogue-comparison th small {display:block;font-weight:normal}
+
+@supports (appearance: base-select) {
+  :is(.project-chat, .route-choice) select,
+  :is(.project-chat, .route-choice) select::picker(select) { appearance: base-select; }
+  :is(.project-chat, .route-choice) select::picker(select) {
+    background: var(--surface); color: var(--text); max-height: 16rem; overflow: auto;
+  }
+  :is(.project-chat, .route-choice) option { padding: .35rem .6rem; }
+}
+.agy-chat header label { flex-wrap: nowrap; }
+.agy-chat header select, .route-choice select { inline-size: 15rem; max-inline-size: 100%; }

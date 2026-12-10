@@ -334,7 +334,13 @@ class WorkbenchService:
             if expected != str(store.project):
                 raise TaskProjectConflict("项目已切换，请回到原项目查看会话。")
             if path == "agy/workdirs" and method == "GET":
-                return dict(workdirs=[str(p) for p in worktree_runner.project_workdirs(store.project)])
+                from windows_project_scope import required, policy_file
+                from scoped_google_relay import local_proxy_available
+                from first_use import proxy_env
+                dirs = worktree_runner.project_workdirs(store.project)
+                scoped = [str(p) for p in dirs if policy_file(store.project, p).is_file()]
+                return dict(workdirs=[str(p) for p in dirs if str(p) in scoped or not required(store.project, p)],
+                            scoped_workdirs=scoped, local_relay_available=bool(scoped) and local_proxy_available(proxy_env()))
             if path == "agy/state" and method == "GET":
                 return ctx["agy"].snapshot()
             if method == "POST":

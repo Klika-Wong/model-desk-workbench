@@ -50,11 +50,15 @@ def make_workbench_context_menu(page, parent) -> QMenu:
 class _Page(QWebEnginePage):
     settings_requested = Signal()
     diagnostics_requested = Signal()
+    agy_login_requested = Signal(QUrl)
 
     def acceptNavigationRequest(self, url, kind, main_frame):
         if (main_frame and kind == QWebEnginePage.NavigationType.NavigationTypeLinkClicked
                 and url.scheme() == "http" and url.host() == "127.0.0.1"
                 and url.port() == self.url().port() and self.url().host() == url.host()):
+            if url.path() == "/desktop/antigravity-login":
+                self.agy_login_requested.emit(url)
+                return False
             if url.path() == "/desktop/settings":
                 self.settings_requested.emit()
                 return False
@@ -124,11 +128,40 @@ class WorkbenchV6Window(QMainWindow):
         self._theme_timer.start(1500)
         self.view.loadFinished.connect(lambda ok: self._sync_theme())
         from first_use_settings import open_settings
+        self.page.agy_login_requested.connect(self._agy_login)
         self.page.settings_requested.connect(lambda: self._open_themed(lambda: open_settings(self)))
         self.page.diagnostics_requested.connect(lambda: self._open_themed(self.connection_settings.show_errors))
         self.connection_settings.errors_changed.connect(self._publish_errors)
         self.view.loadStarted.connect(self._usage_loading)
         self.view.loadFinished.connect(self._usage_loaded)
+
+    def _agy_login(self, url):
+        from PySide6.QtCore import QUrlQuery
+        from scoped_google_login import GoogleLogin
+        from windows_project_scope import policy_file
+        query = QUrlQuery(url)
+        project, workdir, topic = (query.queryItemValue(key) for key in ("project", "workdir", "topic"))
+        service = self.server.app.state.service
+        if project != str(service.active_project):
+            return
+        chat = service.context()["agy"]
+        with chat.lock:
+            if ((chat.workdir, chat.topic) != (workdir, topic) or not chat.scoped
+                    or chat.state["phase"] not in ("connecting", "error")
+                    or not policy_file(project, workdir).is_file()):
+                return
+            route = chat.network_route
+            chat.stop()
+            revision = chat.serial
+        dialog = GoogleLogin(project, workdir, self, route=route)
+        if dialog.exec():
+            with chat.lock:
+                if chat.serial == revision and chat.state["phase"] == "offline" and project == str(service.active_project):
+                    try:
+                        chat.connect(dict(workdir=workdir, topic=topic, network_route=route))
+                    except (ValueError, OSError) as exc:
+                        chat.state.update(phase="error", error=str(exc))
+        dialog.deleteLater()
 
     def _renderer_stopped(self, status, code):
         if self._closing:

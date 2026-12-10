@@ -354,6 +354,8 @@ GET usage/account-limits 按当前项目返回 Codex 原生窗口读数和 OpenC
 
 GET agy/workdirs 列出当前项目及经 Git 确认的工作树。连接时可显式传 workdir；会话恢复按目录与主题匹配。宿主以 --sandbox 启动。当前原生文件工具可读取工作树以外的文件，不能作为操作系统级文件隔离。
 
+GET agy/workdirs 只返回允许连接的执行目录。agy/state 的可选 connection_step 区分 authentication、session、catalog 和 ready。桌面同源链接 /desktop/antigravity-login 仅为当前项目、工作树和主题开启原生授权窗口。授权码直接写入此隔离进程的标准输入。 配置无凭据的本机 HTTP 代理后，已隔离目录的主按钮为「通过本地中转连接」（network_route=local-relay），需要可运行的 Node.js。工作台仅为本次会话转发允许的 Google TLS 连接。 已启用系统透明中转时，在隔离目录点击「通过系统路由连接（TUN）」。该连接使用 network_route=system，跳过进程代理，由操作系统决定出口。按钮本身不启停虚拟网卡。
+
 ### 历史与缓存
 
 在当前项目调用 `GET history/retention` 或 `GET history/tasks`，可传 query.project。后者按任务/宿主汇总最近 100 组续聊回执，返回 turns、updated_at、消息及增量上下文载荷 bytes、原生 cache_read_tokens 与 cache_write_tokens（缺失为 null）。`POST history/retention` 需 project、mode（manual / quarterly / custom / never）和 days（1–3650）。quarterly 每 3 个自然月运行，保留期为 90 天。自定义的间隔与保留期均为 days。never 取消排期并禁止预览与清理；策略变更后需重新预览。工作台运行中每小时检查已登记项目，重开会补查到期策略。

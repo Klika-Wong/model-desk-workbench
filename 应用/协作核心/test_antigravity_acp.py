@@ -90,6 +90,13 @@ class TestAntigravity(unittest.TestCase):
                 chat.connect({"workdir": str(sibling)})
             self.assertIsNone(chat.proc)
 
+    def test_system_route_is_limited_to_enrolled_workdirs(self):
+        with tempfile.TemporaryDirectory() as project, patch("windows_project_scope.required", return_value=False):
+            chat = AntigravityChat(project)
+            with self.assertRaisesRegex(ValueError, "已隔离"):
+                chat.connect({"workdir": project, "network_route": "system"})
+            self.assertIsNone(chat.proc)
+
     def test_turn_and_permission(self):
         route = patch("antigravity_acp.check_personal_route")
         route.start()
@@ -100,7 +107,7 @@ class TestAntigravity(unittest.TestCase):
             try:
                 with patch("antigravity_acp.executable",return_value="agy"), patch(
                     "antigravity_acp.subprocess.Popen",
-                    side_effect=lambda args, **kw: launch([sys.executable, "-B", __file__, "--peer"], **kw)):
+                    side_effect=lambda args, **kw: launch([sys.executable, "-X", "utf8", "-B", __file__, "--peer"], **kw)):
                     chat.action("connect", {})
                 s = self.until(chat, "phase", "ready")
                 self.assertEqual([m["id"] for m in s["models"]],["claude-opus", "orchestrator-neon", "gemini-test"])

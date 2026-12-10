@@ -28,10 +28,10 @@ export default function ClientRoutes(){
     {routes?.clients.map(c=><article key={c.id}><div><strong>{c.name}</strong><small>{uiText(c.managed?'Magpie 兼容接口':'客户端自身配置')}</small></div>
       <button role="switch" aria-label={c.name+' · '+uiText('Magpie 兼容接口')} aria-checked={c.managed} disabled={busy||!routes.available}
         onClick={()=>c.managed?void apply(c.id,null):void choose(c.id)}>{uiText(c.managed?'关闭兼容接口':'选择兼容型号')}</button>
-      {editing===c.id && <div className="route-choice"><select aria-label={uiText('兼容型号')} value={model} onChange={e=>setModel(e.target.value)}>
-        <option value="">{uiText('选择型号')}</option>{models.map(m=><option key={m}>{m}</option>)}</select>
+      {editing===c.id && <div className="route-choice">{models.length ? <select aria-label={uiText('兼容型号')} value={model} onChange={e=>setModel(e.target.value)}>
+        <option value="">{uiText('选择型号')}</option>{models.map(m=><option key={m}>{m}</option>)}</select> : <small role="status">{busy ? uiText("正在读取兼容型号…") : error}</small>}
         <button disabled={!model||busy} onClick={()=>void apply(c.id,model)}>{uiText('启用')}</button>
         <button disabled={busy} onClick={()=>setEditing('')}>{uiText('取消')}</button></div>}</article>)}
-    {error && <p role="alert">{error}</p>}
+    {error && (!editing || models.length > 0) && <p role="alert">{error}</p>}
   </section>;
 }
