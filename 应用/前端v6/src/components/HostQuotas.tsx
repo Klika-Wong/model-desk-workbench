@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { request } from '../api/client';
 import { uiText, uiLocale } from '../i18n';
+import QuotaReading from './QuotaReading';
 import { useWorkbench } from '../store';
 
 type Observation = {source:string; observed_at:string | null; meters:{minutes?:number; label?:string; remaining:number}[];
@@ -29,8 +30,11 @@ export default function HostQuotas({revision}:{revision:number}) {
     <tbody>{Object.entries(data?.hosts || {}).map(([id,host]) => {
       const value=result[id];
       return <tr key={id}><th scope="row">{host.label}</th><td>{value?.meters?.length || value?.budgets?.length ? <>
-        {value.meters.map((m,i) => <div key={i}>{m.label || (m.minutes===300 ? uiText('五小时剩余') : m.minutes===10080 ? uiText('每周剩余') : m.minutes+' min')} · {m.remaining}%</div>)}
-        {value.budgets?.map((b,i)=><div key={i}>{uiText('预算')} · ${b.spent} / ${b.limit}</div>)}</> :
+        {value.meters.map((m,i) => {
+          const label = m.label || (m.minutes===300 ? uiText('五小时剩余') : m.minutes===10080 ? uiText('每周剩余') : m.minutes+' min');
+          return <div key={i}><small>{label}</small><QuotaReading label={host.label+' · '+label} value={m.remaining}/></div>;
+        })}
+        {value.budgets?.map((b,i)=><div key={i}><small>{uiText('预算')}</small><QuotaReading label={host.label+' · '+uiText('预算')} value={b.spent} max={b.limit} text={'$'+b.spent+' / $'+b.limit}/></div>)}</> :
         uiText(id==='local' ? '本地推理，无订阅额度' : '未取得额度读数')}</td><td>{value?.observed_at ?
         value.source+' · '+new Date(value.observed_at).toLocaleString(uiLocale(),{hour12:false}) :
         uiText(host.installed ? '已检测到客户端' : '未检测到客户端')}</td></tr>;

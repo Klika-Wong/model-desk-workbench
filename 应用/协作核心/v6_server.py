@@ -357,12 +357,22 @@ class WorkbenchService:
                 if not isinstance(skill, str) or not isinstance(agents, list) or not all(isinstance(a, str) for a in agents):
                     raise ValueError("请填写技能和客户端 ID 列表。")
                 return set_skill(store.project, skill, agents)
+        if method == "POST" and path == "workspace/resources/skills":
+            from skill_sharing import manage
+            with self.lock:
+                if data.get("project") != str(self.active_project) or store.project != self.active_project:
+                    raise TaskProjectConflict("项目已切换，请重新打开技能目录。")
+                return dict(shared=manage(store.project, data.get("source"), data.get("target"), data.get("action")))
         if method == "GET" and path.startswith("workspace/resources/"):
             if query.get("project") != str(store.project):
                 raise TaskProjectConflict("项目已切换，请重新打开资源目录。")
             from project_resources import invocation_page, skill_catalog
             if path == "workspace/resources/skills":
-                return dict(skills=skill_catalog(store.project))
+                from skill_sharing import state
+                shared = state(store.project)
+                copies = {item["destination"] for item in shared.values()}
+                return dict(skills=[skill for skill in skill_catalog(store.project)
+                                    if str(Path(skill["path"]).parent) not in copies], shared=shared)
             if path == "workspace/resources/calls":
                 return invocation_page(store.ledger, offset=int(query.get("offset", 0)))
             if path == "workspace/resources/magpie":

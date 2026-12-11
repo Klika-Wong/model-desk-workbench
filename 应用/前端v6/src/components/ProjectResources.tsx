@@ -18,6 +18,8 @@ export default function ProjectResources({project, openMemory, openUsage, view, 
   const [editing, edit] = useState(''), [targets, setTargets] = useState(''), [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [skills, setSkills] = useState<Skill[]>([]);
+  const [shared, setShared] = useState<Record<string, {source: string; status: string}>>({});
+  const [skillTarget, setSkillTarget] = useState('codex');
   const [magpie, setMagpie] = useState<Magpie | null>(null);
   const [calls, setCalls] = useState<Calls | null>(null);
   const [query, setQuery] = useState(''), [offset, setOffset] = useState(0);
@@ -30,8 +32,8 @@ export default function ProjectResources({project, openMemory, openUsage, view, 
       const path = '/workspace/resources/' + view + '?project=' + enc(project);
       try {
         if (view === 'skills') {
-          const r = await request<{skills: Skill[]}>(path, undefined, ctrl.signal);
-          if (!ctrl.signal.aborted) setSkills(r.skills);
+          const r = await request<{skills: Skill[]; shared: Record<string, {source: string; status: string}>}>(path, undefined, ctrl.signal);
+          if (!ctrl.signal.aborted) { setSkills(r.skills); setShared(r.shared); }
         } else if (view === 'magpie') {
           const r = await request<Magpie>(path, undefined, ctrl.signal);
           if (!ctrl.signal.aborted) setMagpie(r);
@@ -55,6 +57,16 @@ export default function ProjectResources({project, openMemory, openUsage, view, 
     } catch (e) { setSaveError(String(e)); }
     finally { setSaving(false); }
   }
+  async function changeSkill(source: string, target: string, action: 'share' | 'update' | 'unshare') {
+    setSaving(true); setSaveError('');
+    try {
+      const result = await request<{shared: Record<string, {source: string; status: string}>}>('/workspace/resources/skills', {
+        project, source, target, action,
+      });
+      setShared(result.shared); refresh(v => v + 1);
+    } catch (e) { setSaveError(String(e)); }
+    finally { setSaving(false); }
+  }
   const filtered = skills.filter(s => (s.name + ' ' + s.source + ' ' + s.scope).toLowerCase().includes(query.trim().toLowerCase()));
   return <section className="hub-sources"><div className="section-heading"><h2>{uiText("项目资源")}</h2>
     {view !== 'tasks' && <button onClick={() => refresh(v => v + 1)}>{uiText("刷新")}</button>}</div>
@@ -66,8 +78,20 @@ export default function ProjectResources({project, openMemory, openUsage, view, 
     {view !== 'tasks' && (error ? <p role="alert">{error}</p> : loading ? <p>{uiText("正在读取…")}</p> : <>
       {view === 'skills' && <><input aria-label={uiText("搜索技能")} placeholder={uiText("搜索技能名称或来源")} value={query} onChange={e => setQuery(e.target.value)}/>
         <p>{uiText("匹配")}{filtered.length} / {skills.length}{uiText(" 个技能文件")}</p>
-        <div className="source-list scroll" style={{maxHeight: 270}}>{filtered.map(s =>
-          <details key={s.path}><summary>{s.name} · {s.scope} · {s.source}</summary><code>{s.path}</code></details>)}</div></>}
+        <div className="source-list scroll" style={{maxHeight: 270}}>{filtered.map(s => {
+          const item = shared[skillTarget + '/' + s.name];
+          const managed = item?.source === s.path;
+          return <details key={s.path}><summary>{s.name} · {s.scope} · {s.source}</summary><code>{s.path}</code>
+            {(s.scope === '项目' || s.scope === '工作台') && <div className="row wrap"><label>共享到
+              <select value={skillTarget} onChange={e => setSkillTarget(e.target.value)}>
+                {['antigravity','codex','claude','gemini','opencode','workbuddy'].map(name => <option key={name} value={name}>{name}</option>)}
+              </select></label>
+              {managed ? <><span>{{ready: '已共享', update: '可更新', changed: '目标已变动'}[item.status] || item.status}</span><button disabled={saving || item.status === 'changed'} onClick={() => void changeSkill(s.path, skillTarget, 'update')}>更新</button>
+                <button disabled={saving} onClick={() => void changeSkill(s.path, skillTarget, 'unshare')}>取消共享</button></>
+                : <button disabled={saving || !!item} onClick={() => void changeSkill(s.path, skillTarget, 'share')}>共享</button>}
+              {item && !managed && <span>目标已有同名共享</span>}</div>}
+          </details>;
+        })}</div>{saveError && <p role="alert">{saveError}</p>}</>}
       {view === 'magpie' && magpie && <><p>{magpie.registered ? uiText('本项目已登记') : uiText('本项目尚未登记')}{uiText(" · 技能库")}{magpie.available.length}{uiText(" 项")}</p>
         <div className="source-list scroll" style={{maxHeight: 270}}>{magpie.available.map(name =>
           <div key={name}>{name} · {magpie.assigned[name]?.join('、') || uiText('未分配到本项目')} <button disabled={saving} onClick={() => {

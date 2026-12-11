@@ -26,6 +26,13 @@ _COUNTERS = {"input_tokens": "input_tokens", "output_tokens": "output_tokens",
              "cached_input_tokens": "cache_read_tokens"}
 
 
+def _project_key(path):
+    value = os.path.normcase(os.path.abspath(path))
+    if value.startswith("\\\\?\\unc\\"):
+        return "\\\\" + value[8:]
+    return value.removeprefix("\\\\?\\")
+
+
 def _counter(value):
     return value if type(value) is int and value >= 0 else None
 
@@ -107,14 +114,15 @@ class NativeCollector:
         return imported
 
     def _file(self, path):
-        key = "native_scope_cursor_v1:" + digest(str(path))
+        key = "native_scope_cursor_v2:" + digest(str(path))
         state = self.store.get_value(key, {})
         stat = path.stat()
         if not state:
-            old = self.store.get_value("native_cursor:" + digest(str(path)), {})
-            if (old.get("matched") is False and old.get("identity") == [stat.st_dev, stat.st_ino]
-                    and old.get("offset") == stat.st_size):
-                return 0
+            # Retain successful imports; recheck negative matches from older path rules.
+            old = self.store.get_value("native_scope_cursor_v1:" + digest(str(path)), {})
+            if old.get("matched"):
+                state = old
+                self.store.set_value(key, state)
         identity = [stat.st_dev, stat.st_ino]
         if state.get("identity") != identity or stat.st_size < state.get("offset", 0):
             state = dict(offset=0, identity=identity, matched=False, totals={})
@@ -150,8 +158,7 @@ class NativeCollector:
                 payload = event.get("payload") or {}
                 if kind == b"session_meta":
                     cwd = payload.get("cwd")
-                    state["matched"] = bool(cwd and os.path.normcase(os.path.abspath(cwd)) ==
-                                            os.path.normcase(str(self.store.project)))
+                    state["matched"] = bool(cwd and _project_key(cwd) == _project_key(self.store.project))
                     state["session_id"] = str(payload.get("id") or digest(str(path)))[:128]
                     state["model"] = payload.get("model") or "unknown"
                     profile.update(sid=state["session_id"], agent="codex",

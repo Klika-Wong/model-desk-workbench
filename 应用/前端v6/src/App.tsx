@@ -40,7 +40,7 @@ export default function App() {
   const openChat = () => { if (project && !switching) { navigate(0); setChatProject(project); requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('#project-chat textarea')?.focus()); } };
   const openCli = () => { if (project && !switching) void act(() => request('/gemini/open', { project }), '已启动当前项目的 Gemini CLI'); };
   const [usageTab, setUsageTab] = useState(0);
-  const [globalTab,setGlobalTab]=useState<'usage'|'native'|'network'|'machine'>('usage');
+  const [globalTab,setGlobalTab]=useState<'usage'|'quota'|'native'|'network'|'machine'>('usage');
   const [gatewaySection,setGatewaySection]=useState<'gateway'|'proxy'|'antigravity'>('proxy');
   const [trayUsage, setTrayUsage] = useState({project: '', revision: 0});
   const navigate = useCallback((index: number) => {
@@ -105,11 +105,12 @@ export default function App() {
         <ScreenRecovery key={workspace}><Suspense fallback={<div className="loading-state">{uiText("正在读取工作区…")}</div>}>
           {(workspace === 0 || (project && visitedProject === project)) && <div className="workspace-view" hidden={workspace !== 0}><WorkspaceHub key={project} active={workspace === 0}
             chatOpen={!!project && chatProject === project} openChat={openChat} closeChat={() => setChatProject('')}
-            openQuota={() => openUsage(0)} openMemory={() => navigate(3)} openUsage={() => openUsage(1)}/></div>}
+            openQuota={() => {navigate(2);setGlobalTab('quota');}} openMemory={() => navigate(3)} openUsage={() => openUsage(1)}/></div>}
           {(openedTasks || workspace === 1) && <div className="workspace-view" hidden={workspace !== 1}><MissionControl key={epoch} preferred={preferred}/></div>}
           {workspace === 2 && <div className="usage-workspace scroll"><nav className="atlas-nav" aria-label={uiText("全局模型用量与网关")}>
-            {([['usage','用量与明细'],['native','原生采集'],['network','网关与代理'],['machine','本机运行']] as const).map(([id,label])=><button key={id} aria-pressed={globalTab===id} onClick={()=>setGlobalTab(id)}>{uiText(label)}</button>)}
-          </nav>{globalTab==='usage' && <><AntigravityQuota/><UsageAtlas key={trayUsage.revision} initialProject={trayUsage.project}/></>}
+            {([['usage','用量与明细'],['quota','账号额度'],['native','原生采集'],['network','网关与代理'],['machine','本机运行']] as const).map(([id,label])=><button key={id} aria-pressed={globalTab===id} onClick={()=>setGlobalTab(id)}>{uiText(label)}</button>)}
+          </nav>{globalTab==='usage' && <UsageAtlas key={trayUsage.revision} initialProject={trayUsage.project}/>}
+          {globalTab==='quota' && <AntigravityQuota/>}
           {globalTab==='native' && <NativeUsage key={epoch}/>}
           {globalTab==='network' && <GatewaySettings key={gatewaySection} initial={gatewaySection}/>}
           {globalTab==='machine' && <MachineSettings/>}</div>}

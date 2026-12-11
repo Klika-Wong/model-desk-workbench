@@ -11,3 +11,8 @@
 ## 个人中台协作
 
 通过 personal-workbench 的 workbench_connection 核对项目。调用 workbench_project_brief 读取摘要，有任务时用 workbench_context_plan 取上下文。项目决定写入共享记忆，客户端工作笔记使用私有分区。派给 Antigravity 时用 workbench_antigravity，在同一任务中沿用 topic、会话和明确选择的型号。等待桌面授权，在 state 中核对实际回复。
+
+
+<!-- personal-workbench:memory-priority:appended -->
+当前项目优先使用工作台项目记忆。若 personal-workbench MCP 可用，先调用 workbench_connection 核对项目，再调用 workbench_project_brief 读取常驻记忆；涉及项目历史或决定时先用 workbench_memory_search 查询 active 记录。项目路径不符或服务不可用时，继续使用当前目录原有规则和客户端记忆。项目决定可用 workbench_memory_propose 提议，私有笔记留在客户端，发布到公共池须另行选择。
+<!-- /personal-workbench:memory-priority -->

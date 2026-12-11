@@ -14,10 +14,13 @@ def percent_left(used):
 
 def codex_limits(root, now):
     # Recent sessions only; read bounded tails, never load full transcripts into memory.
-    for offset in range(7):
-        directory = Path(root) / (now - timedelta(days=offset)).strftime("%Y/%m/%d")
+    local_day = now.astimezone(timezone(timedelta(hours=8))).date()
+    utc_day = now.astimezone(timezone.utc).date()
+    days = {day - timedelta(days=offset) for day in (local_day, utc_day) for offset in range(7)}
+    candidates = []
+    for day in sorted(days, reverse=True):
+        directory = Path(root) / day.strftime("%Y/%m/%d")
         paths = sorted(directory.glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
-        candidates = []
         for path in islice(paths, 6):
             try:
                 with path.open("rb") as stream:
@@ -52,9 +55,9 @@ def codex_limits(root, now):
                 if meters:
                     candidates.append((stamp, meters))
                     break
-        if candidates:
-            stamp, meters = max(candidates, key=lambda item: item[0])
-            return dict(source="Codex · token_count", observed_at=stamp.isoformat(), meters=meters)
+    if candidates:
+        stamp, meters = max(candidates, key=lambda item: item[0])
+        return dict(source="Codex · token_count", observed_at=stamp.isoformat(), meters=meters)
     return None
 
 

@@ -147,7 +147,7 @@ print(json.dumps(dict(type='result', status='success', stats={})))
         with patch.dict(os.environ, {"GEMINI_API_KEY": self.secret}), \
              patch("first_use.proxy_env", return_value=self.proxy), \
              patch("stage_executors._opencode_proxy_env", return_value=self.proxy), \
-             patch("cli_dialogue.executable", return_value=["gemini"]), \
+             patch("cli_dialogue.executable", side_effect=lambda host: ["gemini"]), \
              patch("v6_runner.shutil.which", return_value="gemini"), \
              patch("v6_runner._spawn", side_effect=spawn):
             self.request("POST", dict(host="gemini", mode="auto", source="GEMINI_API_KEY"))
@@ -231,3 +231,4 @@ class ReferenceDiscoveryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

@@ -372,15 +372,8 @@ def run_gemini_stage(project_root, stage, handoff, *, executable=None, timeout=1
                      cancel_event=None) -> dict:
     """Run a Gemini CLI stage using the user's CLI login."""
     _check_cancel(cancel_event)
-    exe = executable or shutil.which("gemini.cmd") or shutil.which("gemini")
-    if not exe or not Path(exe).is_file():
-        raise FileNotFoundError("Gemini CLI 未安装或未加入 PATH")
-    command = [exe]
-    if Path(exe).suffix.casefold() == ".cmd":
-        bundle = Path(exe).parent / "node_modules" / "@google" / "gemini-cli" / "bundle" / "gemini.js"
-        node = shutil.which("node")
-        if bundle.is_file() and node:
-            command = [node, str(bundle)]
+    from cli_dialogue import executable as host_command
+    command = host_command("gemini", executable)
     proj = Path(project_root).resolve(strict=True)
     model = str(stage["model"])
     if stage.get("effort", "default") != "default":
@@ -413,9 +406,8 @@ def run_gemini_stage(project_root, stage, handoff, *, executable=None, timeout=1
     try:
         proc = subprocess.run(
             [*command, "--model", model, "--approval-mode", "default",
-             "--output-format", "json", "--prompt", prompt],
-            cwd=str(proj), env=env, stdin=subprocess.DEVNULL, capture_output=True,
-            text=True, encoding="utf-8", errors="replace", timeout=timeout,
+             "--output-format", "json"],
+            cwd=str(proj), env=env, input=prompt.encode("utf-8"), capture_output=True, timeout=timeout,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         data = json.loads(proc.stdout) if proc.stdout.strip() else {}

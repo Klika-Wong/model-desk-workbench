@@ -273,11 +273,14 @@ class StreamingExecutor:
             base = env
             env = launch_env(host, base)
             bound_output = BoundOutput(host, base, env)
-            executable = shutil.which("gemini.cmd") or shutil.which("gemini")
-            if not executable:
-                raise FileNotFoundError("Gemini CLI 未安装")
-            command = [executable, "--model", model, "--output-format", "stream-json",
-                       "--approval-mode", "default", "--prompt", prompt]
+            from cli_dialogue import executable as host_command
+            gemini_command = host_command("gemini")
+            # Claim the fresh session before the CLI can publish its first native usage row.
+            gemini_session = str(uuid.uuid4())
+            if on_native_session:
+                on_native_session(gemini_session)
+            command = [*gemini_command, "--session-id", gemini_session, "--model", model, "--output-format", "stream-json",
+                       "--approval-mode", "default"]
         else:
             raise ValueError("不支持的执行宿主")
         before = codex_usage_before_resume(resume_id) if host == "codex" and resume_id else None
@@ -287,9 +290,11 @@ class StreamingExecutor:
         events, readers = _readers(proc)
         if on_dispatch:
             on_dispatch()
-        if host == "codex":
+        if host in ("codex", "gemini"):
             def write_prompt():
                 try:
+                    if host == "gemini":
+                        proc.stdin.reconfigure(newline="")
                     proc.stdin.write(prompt)
                     proc.stdin.close()
                 except (OSError, ValueError):
@@ -334,6 +339,8 @@ class StreamingExecutor:
                     emit("tool", bound_output.clean(line) if bound_output else line)
                     continue
                 kind = event.get("type", "")
+                if host == "gemini" and kind == "init" and event.get("session_id") != gemini_session:
+                    raise ValueError("Gemini 初始化了不同的原生会话")
                 if kind == "thread.started" and host == "codex":
                     sid = event.get("thread_id", "")
                     if resume_id and sid != resume_id:

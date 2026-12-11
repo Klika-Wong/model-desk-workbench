@@ -18,6 +18,20 @@ REQUIRED = {"task_id", "phase", "attempt", "agent", "model", "usage_profile"}
 OPTIONAL = set(CONTROLS) | {"configuration_digest", "task_kind", "difficulty", "executor", "version", "thinking", "experiment_id", "arm", "account_alias", "record_origin"}
 
 
+def apply_usage_corrections(result, extra, baseline):
+    if extra:
+        counters = json.loads(extra)
+        for obs in result["observations"]:
+            if obs["source"]=="workbuddy-native" and obs["metric"] in counters:
+                obs.update(value=counters[obs["metric"]],quality="actual")
+    if baseline:
+        counters = json.loads(baseline)
+        for obs in result["observations"]:
+            if obs["source"] == "codex-native" and obs["metric"] in counters:
+                obs["value"] -= counters[obs["metric"]]
+    return result
+
+
 def encoded(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
@@ -264,18 +278,8 @@ class CallLedger:
         item = dict(row)
         for field in ("metadata", "result", "review"):
             item[field] = json.loads(item[field]) if item[field] else None
-        extra = item.pop("additional_native_usage", None)
-        if extra:
-            counters = json.loads(extra)
-            for obs in item["result"]["observations"]:
-                if obs["source"]=="workbuddy-native" and obs["metric"] in counters:
-                    obs.update(value=counters[obs["metric"]],quality="actual")
-        baseline = item.pop("resume_baseline", None)
-        if baseline:
-            counters = json.loads(baseline)
-            for obs in item["result"]["observations"]:
-                if obs["source"] == "codex-native" and obs["metric"] in counters:
-                    obs["value"] -= counters[obs["metric"]]
+        apply_usage_corrections(item["result"], item.pop("additional_native_usage", None),
+                                item.pop("resume_baseline", None))
         return item
 
     def calls_between(self, start, end):

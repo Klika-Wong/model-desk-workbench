@@ -200,11 +200,11 @@ table { border-collapse:collapse; width:100%; text-align:left; font-size:0.6875r
 
 @media(max-width:1150px){.usage-workspace{padding:12px}.atlas{padding:14px}.atlas header{margin-bottom:16px}.atlas h1{font-size:1.625rem}.atlas-nav{padding:8px 12px}}
 
-.contributions{max-width:1360px;margin:0 auto;padding:16px;color:var(--text);--cell-empty:#21262d;--cell-zero:#768390}
+.contributions{width:100%;padding:16px 0;color:var(--text);--cell-empty:#21262d;--cell-zero:#768390}
 html[data-theme=light] .contributions{--cell-empty:#ebedf0;--cell-zero:#8c959f}
 .contributions header,.contrib-key,.series-list{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .contributions header{justify-content:space-between;margin-bottom:18px}.contributions h1{font-size:1.4375rem;margin:0}.contributions header p,.contrib-key{color:var(--muted);font-size:0.75rem}.contrib-card{background:var(--surface);border:1px solid var(--line);border-radius:8px;margin-bottom:14px;padding:16px 20px}.contrib-card h2{font-size:0.9375rem;margin:0 0 5px}
-.contrib-scroll{container-type:inline-size;overflow-x:auto;padding:10px 0 7px}.contrib-grid{display:grid;--day-gap:3px;--square:clamp(6px,calc((100cqw - 24px)/var(--weeks) - var(--day-gap)),18px);min-width:calc(var(--weekday-width) + var(--weeks)*(6px + var(--day-gap)));max-width:calc(var(--weekday-width) + var(--weeks)*(18px + var(--day-gap)));grid-template-columns:var(--weekday-width) repeat(var(--weeks),minmax(0,1fr));grid-template-rows:18px repeat(7,var(--square));gap:var(--day-gap)}.contrib-grid .month,.weekday{font-size:0.625rem;white-space:nowrap;color:var(--muted)}.weekday{grid-column:1;grid-row:2}.weekday.mid{grid-row:5}.weekday.last{grid-row:8}
+.contrib-scroll{container-type:inline-size;overflow-x:auto;padding:10px 0 7px}.contrib-grid{display:grid;--day-gap:3px;--square:max(.875rem,calc((100cqw - var(--weekday-width))/var(--weeks) - var(--day-gap)));width:max-content;grid-template-columns:var(--weekday-width) repeat(var(--weeks),var(--square));grid-template-rows:1.35rem repeat(7,var(--square));gap:var(--day-gap)}.contrib-grid .month,.weekday{font-size:0.75rem;white-space:nowrap;color:var(--muted)}.weekday{grid-column:1;grid-row:2}.weekday.mid{grid-row:5}.weekday.last{grid-row:8}
 @container (max-width:680px){.contrib-grid{--day-gap:1px}}
 .contrib-grid button,.contrib-key i{display:block;min-width:0;min-height:0;border:0;padding:0;border-radius:2px;background:var(--cell-empty);box-shadow:inset 0 0 0 1px #80808016}
  .contrib-grid .band-cell{display:grid;align-items:stretch;justify-items:stretch;grid-auto-rows:minmax(0,1fr);gap:0;overflow:hidden}
@@ -241,7 +241,7 @@ html[data-theme=light] .contributions{--cell-empty:#ebedf0;--cell-zero:#8c959f}
 
 .contrib-card{container-type:inline-size}
 .activity-calendar{min-width:0}
-.calendar-window{position:relative;--weekday-width:20px}
+.calendar-window{position:relative;--weekday-width:1.75rem}
 .weekday-rail{position:sticky;left:0;z-index:1;grid-column:1;grid-row:1/-1;display:grid;grid-template-rows:subgrid;background:var(--surface)}
 .calendar-window::before,.calendar-window::after{content:"";position:absolute;z-index:2;top:10px;bottom:7px;width:7px;pointer-events:none;opacity:0}
 .calendar-window::before{left:var(--weekday-width);background:linear-gradient(to right,var(--surface),transparent)}
@@ -265,10 +265,12 @@ html[data-theme=light] .contributions{--cell-empty:#ebedf0;--cell-zero:#8c959f}
 .account-quota .native-table th:first-child { width:40%; }
 .account-quota .native-table tbody th { font-weight:550; overflow-wrap:anywhere; }
 .account-quota .native-table tbody tr:last-child>* { border-bottom:0; }
-.quota-reading { display:inline-flex; align-items:center; gap:8px; }
-.quota-reading meter { width:clamp(24px,5vw,70px); height:8px; }
-.quota-reading meter::-webkit-meter-optimum-value { background:var(--green); }
-@media (max-width:540px) { .account-quota { padding:10px; } .quota-reading meter { display:none; } }
+.quota-reading { display:flex; align-items:center; flex-wrap:wrap; gap:.5rem; font-variant-numeric:tabular-nums; }
+.quota-reading meter { appearance:none; min-width:0; width:min(12rem,100%); height:.55rem; border:0; border-radius:1rem; background:var(--line); }
+.quota-reading meter::-webkit-meter-bar { height:100%; background:var(--line); border:0; border-radius:inherit; }
+.quota-reading meter::-webkit-meter-optimum-value { background:var(--green); border-radius:inherit; }
+.host-quotas .quota-reading { margin:.2rem 0 .4rem; }
+@media (max-width:540px) { .account-quota { padding:10px; } }
 
 .mission > [hidden], .compact-mission > .resize-handle { display:none; }
 .compact-mission { flex-direction:column; }

@@ -191,7 +191,7 @@ class Onboarding(unittest.TestCase):
                 with patch("antigravity_acp.check_personal_route"), patch("antigravity_acp.executable", return_value="agy"), patch(
                         "antigravity_acp.subprocess.Popen",
                         side_effect=lambda args, **kwargs: launch(
-                            [sys.executable, "-B", peer, "--peer"] if args[-1] == "acp" else args, **kwargs)):
+                            [sys.executable, "-B", peer, "--peer"] if args[0] == "agy" and "acp" in args else args, **kwargs)):
                     service = handle.app.state.service
                     digest = asyncio.run(check(root, "codex", env, service))
                     self.assertTrue(digest)

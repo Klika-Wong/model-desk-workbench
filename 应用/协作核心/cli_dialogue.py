@@ -8,8 +8,8 @@ import time
 import uuid
 
 
-def executable(host):
-    path = shutil.which(host + ".exe") or shutil.which(host + ".cmd") or shutil.which(host)
+def executable(host, path=None):
+    path = path or shutil.which(host + ".exe") or shutil.which(host + ".cmd") or shutil.which(host)
     if not path:
         raise FileNotFoundError(host + " CLI 未安装")
     path = Path(path)
@@ -23,8 +23,8 @@ def executable(host):
         script = package / "@anthropic-ai/claude-code/cli.js"
     else:
         script = package / "@google/gemini-cli/bundle/gemini.js"
-    node = shutil.which("node")
-    if node and script.is_file():
+    node = shutil.which("node.exe") or shutil.which("node")
+    if node and Path(node).suffix.lower() not in (".cmd", ".bat") and script.is_file():
         return [node, str(script)]
     raise FileNotFoundError(host + " CLI 安装入口不可用")
 
@@ -166,6 +166,8 @@ def run(selection, cwd, prompt, emit, cancel, *, read_only, resume_id, bind, on_
     streams,readers=_readers(proc)
     def write():
         try:
+            if host == "gemini":
+                proc.stdin.reconfigure(newline="")
             proc.stdin.write(prompt)
             proc.stdin.close()
         except (OSError,ValueError):
@@ -214,3 +216,4 @@ def run(selection, cwd, prompt, emit, cancel, *, read_only, resume_id, bind, on_
         kill_process_tree(proc)
         for thread in readers:
             thread.join(1)
+

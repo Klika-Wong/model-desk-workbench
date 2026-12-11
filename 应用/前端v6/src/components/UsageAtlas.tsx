@@ -60,7 +60,6 @@ export default function UsageAtlas({initialProject = ''}: {initialProject?: stri
   const [day,setDay] = useState(today), [project,setProject] = useState(initialProject), [source,setSource] = useState('live');
   const [metric,setMetric] = useState('requests'), [revision,setRevision] = useState(0), [offset,setOffset] = useState(0);
   const [hidden,setHidden] = useState<string[]>([]), [collecting,setCollecting] = useState(false);
-  const chart = useRef<HTMLDivElement>(null);
   const calendar = useRef<HTMLDivElement>(null);
   const [period,setPeriod] = useState<'day'|'month'>('day');
   const [basis,setBasis] = useState('actual');
@@ -111,6 +110,7 @@ export default function UsageAtlas({initialProject = ''}: {initialProject?: stri
     const left=selectedBands!.get(a.key)!, right=selectedBands!.get(b.key)!;
     return Number(right.measured>0)-Number(left.measured>0) || right.value-left.value || right.calls-left.calls;
   });
+  const dailyPeak = Math.max(0,...activeModels.map(g=>selectedBands!.get(g.key)!.value));
   const inactiveModels = groups.filter(g=>!selectedBands?.has(g.key));
   function describe(band?:Band) {
     if (!band) return '无记录';
@@ -121,7 +121,7 @@ export default function UsageAtlas({initialProject = ''}: {initialProject?: stri
     const band=selectedBands?.get(g.key);
         return <button key={g.key} title={uiText('显示或隐藏 ')+g.model} aria-pressed={!hidden.includes(g.key)} onClick={()=>toggleModel(g.key)}>
           <i style={{background:g.color}}/><span>{g.model}</span>
-          <span className="model-meter"><i style={{width:band?.value?Math.max(2,100*band.value/maximum)+'%':'0%',background:bandColor(g.hue,band?.value||0,maximum)}}/></span><b>{describe(band)}</b>
+          <span className="model-meter"><i style={{width:band?.value?(100*band.value/dailyPeak)+'%':'0%',background:bandColor(g.hue,band?.value||0,maximum)}}/></span><b>{describe(band)}</b>
         </button>;
   }
   function toggleModel(key:string) {
@@ -225,7 +225,7 @@ export default function UsageAtlas({initialProject = ''}: {initialProject?: stri
           [d ? '当前显示的模型无记录' : '无记录'])].join('\n');
         return <span key={date} style={{display:'contents'}}>
         {date.endsWith('-01') && <span className="month" style={{gridRow:1,gridColumn:col}}>{Number(date.slice(5,7))}{uiText("月")}</span>}
-        <button aria-label={uiText(label)} title={uiText(label)} className="band-cell" aria-pressed={date===day} style={{gridRow:row,gridColumn:col,gridTemplateColumns:'repeat('+(bands.length<=4?1:Math.ceil(Math.sqrt(bands.length)))+',minmax(0,1fr))'}} tabIndex={date===day?0:-1} onKeyDown={e=>{const dir=({ArrowLeft:-7,ArrowRight:7,ArrowUp:-1,ArrowDown:1} as Record<string,number>)[e.key];if(dir && dates[i+dir]){e.preventDefault();pick(dates[i+dir]);document.querySelector<HTMLButtonElement>('[data-date="'+dates[i+dir]+'"]')?.focus();}}} data-date={date} onClick={()=>{pick(date);chart.current?.scrollIntoView({behavior:"smooth",block:"nearest"});}}>{bands.map(({g,band})=>{
+        <button aria-label={uiText(label)} title={uiText(label)} className="band-cell" aria-pressed={date===day} style={{gridRow:row,gridColumn:col,gridTemplateColumns:'repeat('+(bands.length<=4?1:Math.ceil(Math.sqrt(bands.length)))+',minmax(0,1fr))'}} tabIndex={date===day?0:-1} onKeyDown={e=>{const dir=({ArrowLeft:-7,ArrowRight:7,ArrowUp:-1,ArrowDown:1} as Record<string,number>)[e.key];if(dir && dates[i+dir]){e.preventDefault();pick(dates[i+dir]);document.querySelector<HTMLButtonElement>('[data-date="'+dates[i+dir]+'"]')?.focus();}}} data-date={date} onClick={()=>pick(date)}>{bands.map(({g,band})=>{
           const state=!band.measured?'unknown':band.value===0?'zero':'observed';
           return <i key={g.key} data-model={g.model} data-band={state} style={state==='observed'?{backgroundColor:bandColor(g.hue,band.value,maximum)}:undefined}/>;
         })}</button></span>;})}</div></div></div>
@@ -235,7 +235,7 @@ export default function UsageAtlas({initialProject = ''}: {initialProject?: stri
       {inactiveModels.length>0 && <details className="atlas-inactive-models"><summary>{uiText("当日无记录的型号（")}{inactiveModels.length}）</summary>{inactiveModels.map(renderModel)}</details>}</details>}</div></>}
       {!!graph.value?.errors?.length && <p role="alert">{uiText("以下来源未完整读取：")}{graph.value.errors.join('、')}</p>}
       {graph.value?.projects.filter(p=>p.status==='unavailable').map(p=><p key={p.path} role="alert">{p.name}{uiText(" 台账读取失败")}</p>)}</div>
-    <div className="contrib-card" ref={chart}><div className="row spread wrap"><h2>{uiText("当日分时 ·")}{uiText(metricLabels[metric as keyof typeof metrics])}{estimated?uiText('（估算）'):''}</h2><input aria-label={uiText("查看日期")} type="date" value={day} onChange={e=>pick(e.target.value)}/></div>
+    <div className="contrib-card"><div className="row spread wrap"><h2>{uiText("当日分时 ·")}{uiText(metricLabels[metric as keyof typeof metrics])}{estimated?uiText('（估算）'):''}</h2><input aria-label={uiText("查看日期")} type="date" value={day} onChange={e=>pick(e.target.value)}/></div>
       {daily && <div className="row wrap atlas-day-summary" aria-live="polite"><strong>{day} · {dayWarning?uiText('已读取'):uiText('共')} {number(dailyCalls)} {source==='workbench'?uiText('次工作台调用'):uiText('条用量记录')}</strong>
         {source==='live' && <span title={uiText("工作台调用来自登记项目的调用台账。本机用量记录来自宿主的请求、回复或用量增量及本地执行，两项可能重叠。")}>{uiText("工作台调用：")}{!registered?uiText('未登记台账'):ledger.error?uiText('读取失败'):!ledger.value?uiText('读取中'):number(ledger.value.hours.reduce((n,r)=>n+r.calls,0))+uiText(' 次')+(partial(ledger.value)?uiText('（读取不全）'):'')}</span>}
         {!project && <span>{uiText("涉及")}{dailyProjects}{uiText(" 个项目")}</span>}

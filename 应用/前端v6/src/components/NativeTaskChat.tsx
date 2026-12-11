@@ -34,6 +34,15 @@ function Conversation({ project, task, entries, active, host }: { host: string; 
     void load();
     return () => { ctrl.abort(); window.clearTimeout(timer); };
   }, [project, task, active, busy, refresh, host]);
+  async function reconcile() {
+    if (!last || !blocked || busy) return;
+    setBusy(true); setError('');
+    try {
+      await request('/workspace/task-dialogue', { project, host, task_id: task, action: 'reconcile', turn_id: last.id });
+      if (text.trim() === last.question) setText('');
+    } catch (e) { setError(String(e)); }
+    finally { setBusy(false); setRefresh(n => n + 1); }
+  }
   async function send() {
     if (!text.trim() || busy || blocked) return;
     setBusy(true); setError('');
@@ -50,11 +59,12 @@ function Conversation({ project, task, entries, active, host }: { host: string; 
     </select> : <small role="status">{uiText("此客户端暂无可派发型号，请检查模型池。")}</small>}</label></header>
     <div className="agy-transcript scroll" aria-live="polite">
       {turns?.map(t => <article key={t.id}><strong>{uiText('你')}</strong><pre>{t.question}</pre><strong>{t.model}</strong>
-        <pre>{t.answer || uiText(t.status === 'pending' ? '正在等待回复…' : t.status === 'unavailable' ? '本轮线路不可用' : '本轮结果待核对')}</pre>
+        <pre>{t.answer || uiText(t.status === 'pending' ? '正在等待回复…' : t.status === 'reconciled' ? '已人工核对结束' : t.status === 'unavailable' ? '本轮线路不可用' : '本轮结果待核对')}</pre>
         <small className="muted">{uiText('首字')} {t.first_ms == null ? '—' : (t.first_ms / 1000).toFixed(2) + ' s'} · {uiText('输入')} {t.usage.input_tokens ?? '—'} · {uiText('输出')} {t.usage.output_tokens ?? '—'}</small>
       </article>)}
     </div>
     {(error || readError || last?.status === 'unknown') && <p role="alert">{error || readError || uiText('本轮结果待核对')}</p>}
+    {blocked && <button type="button" disabled={busy} onClick={() => void reconcile()}>{uiText('已核对原生会话结束，解除本轮等待')}</button>}
     <form className="row" onSubmit={e => { e.preventDefault(); void send(); }}>
       <textarea value={text} maxLength={16000} disabled={busy} aria-label={uiText('项目消息')} onChange={e => setText(e.target.value)}/>
       <button className="primary" disabled={!turns || busy || blocked || !text.trim() || !entries.some(e => e.model === selected)}>{uiText('发送')}</button>

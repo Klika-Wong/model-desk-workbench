@@ -6,6 +6,7 @@ import calendar
 import json
 import sqlite3
 
+from call_ledger import apply_usage_corrections
 from memory_flow import _unlinked
 
 
@@ -80,6 +81,17 @@ def usage_atlas(roots, query):
                 conn.execute("BEGIN")
                 if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='call_records'").fetchone():
                     continue
+                views = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='view'")}
+                source_table = "call_records"
+                if "measured_calls" in views:
+                    with_extra = "dialogue_measured_calls" in views
+                    source_table = "dialogue_measured_calls" if with_extra else "measured_calls"
+                    extra = "additional_native_usage" if with_extra else "NULL"
+                    conn.create_function("correct_usage", 3, lambda raw, supplement, baseline:
+                        json.dumps(apply_usage_corrections(json.loads(raw), supplement, baseline)))
+                    source_table = f"""(SELECT id,metadata,recorded_at,
+                        CASE WHEN resume_baseline IS NULL AND {extra} IS NULL THEN result
+                             ELSE correct_usage(result,{extra},resume_baseline) END AS result FROM {source_table})"""
                 if graph:
                     value = observed(metric)
                     if quality == "actual" and metric == "requests":
@@ -88,24 +100,24 @@ def usage_atlas(roots, query):
                         value = f"coalesce({value},json_extract(result,'$.duration_ms'))"
                     fields_graph = f"json_extract(metadata,'$.agent') host, json_extract(metadata,'$.model') model, {value} value"
                     sql = f"""SELECT day,host,model,count(*) calls,count(value) measured,sum(value) value
-                              FROM (SELECT {local_day} day,{fields_graph} FROM call_records WHERE {where})
+                              FROM (SELECT {local_day} day,{fields_graph} FROM {source_table} WHERE {where})
                               GROUP BY day,host,model ORDER BY day,host,model"""
                     item.update(status="ready", days=[] if hourly else [dict(r) for r in conn.execute(sql,args)])
                     if day:
                         sql = f"""SELECT hour,host,model,count(*) calls,count(value) measured,sum(value) value FROM
                                 (SELECT CAST(strftime('%H',recorded_at,'+8 hours') AS INTEGER) hour,{fields_graph}
-                                 FROM call_records WHERE {where} AND {local_day}=?) GROUP BY hour,host,model"""
+                                 FROM {source_table} WHERE {where} AND {local_day}=?) GROUP BY hour,host,model"""
                         hours.extend(dict(r, project=path) for r in conn.execute(sql,[*args,day]))
                     continue
                 daily = f"""SELECT day, count(*) AS calls, sum(input) AS input, sum(output) AS output,
                         count(input) AS measured_input, count(output) AS measured_output
-                        FROM (SELECT {local_day} AS day, {fields} FROM call_records WHERE {where})
+                        FROM (SELECT {local_day} AS day, {fields} FROM {source_table} WHERE {where})
                         GROUP BY day ORDER BY day"""
                 item.update(status="ready", days=[dict(r) for r in conn.execute(daily, args)])
                 if selected:
                     sql = f"""SELECT id, recorded_at, json_extract(metadata,'$.agent') AS host,
                         json_extract(metadata,'$.model') AS model, json_extract(result,'$.outcome') AS outcome,
-                        {fields} FROM call_records WHERE {where}
+                        {fields} FROM {source_table} WHERE {where}
                         ORDER BY julianday(recorded_at) DESC,id DESC LIMIT 50 OFFSET ?"""
                     calls = [dict(r) for r in conn.execute(sql, [*args, offset])]
         except (OSError, ValueError, sqlite3.Error):

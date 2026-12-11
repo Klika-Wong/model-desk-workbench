@@ -51,7 +51,7 @@ class TaskDialogueTests(unittest.TestCase):
             first.bind("different")
 
     def test_counters_use_native_total_at_dispatch(self):
-        sid = "01a25aac-be00-7000-8000-000000000001"
+        sid = "01a25930-0ff0-75d0-b3d7-c5b7401bbfc6"
         self.assertEqual(codex_usage_before_resume(sid, self.root), {})
         log = self.root / "sessions/2026/12/09" / ("rollout-"+sid+".jsonl")
         log.parent.mkdir(parents=True)

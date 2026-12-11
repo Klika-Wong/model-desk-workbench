@@ -7,8 +7,14 @@ from memory_flow import _unlinked
 def skill_catalog(project, home=None):
     home = Path(home or Path.home())
     rows = []
+    from skill_sharing import LIBRARY
+    _unlinked(LIBRARY)
+    if LIBRARY.is_dir():
+        for path in LIBRARY.glob("*/SKILL.md"):
+            if path.is_file():
+                rows.append(dict(name=path.parent.name, source="工作台", scope="工作台", path=str(path)))
     for scope, base in (("项目", Path(project)), ("用户", home)):
-        for folder in (".agents", ".codex", ".claude", ".gemini", ".opencode", ".workbuddy"):
+        for folder in (".workbench", ".agents", ".codex", ".claude", ".gemini", ".opencode", ".workbuddy"):
             directory = base / folder / "skills"
             _unlinked(directory)
             if not directory.is_dir():

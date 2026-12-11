@@ -103,7 +103,7 @@ def run_workbuddy_native_stage(project_root, stage, handoff, *, ledger_project=N
             "clientInfo": {"name": "personal-workbench", "version": "3.1"},
         }, timeout=remaining())
         phase = "new_session"
-        created = client.request("session/new", {"cwd": str(root), "mcpServers": []},
+        created = client.request("session/new", {"cwd": str(root), "mcpServers": client.mcp_servers},
                                  timeout=remaining())
         sid = created.get("sessionId")
         if not sid:

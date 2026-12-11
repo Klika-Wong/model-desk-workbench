@@ -352,7 +352,7 @@ GET memory/merge-public?project= 返回只读来源对照 review（文件、相�
 
 GET usage/account-limits 按当前项目返回 Codex 原生窗口读数和 OpenCode 最近同步的预算；实测来源附观测时间。
 
-GET agy/workdirs 列出当前项目及经 Git 确认的工作树。连接时可显式传 workdir；会话恢复按目录与主题匹配。宿主以 --sandbox 启动。当前原生文件工具可读取工作树以外的文件，不能作为操作系统级文件隔离。
+GET agy/workdirs 列出当前项目及经 Git 确认的工作树。连接时可显式传 workdir；会话恢复按目录与主题匹配。宿主以 --sandbox 启动。未启用系统隔离时，原生文件工具可读取工作树以外的文件。按项目和执行目录登记的 Windows AppContainer 模式使用独立宿主身份、配置目录与会话绑定，禁用通用 MCP。启动或认证失败时不回退。当前工作树内的普通文本读取以宿主隔离令牌打开并校验同一文件句柄。已明确范围的原生文件读取和编辑自动选择 allow_once；混合路径、命令和不明确的工具请求仍须审核。沙箱会话可通过 ACP fs/read_text_file 申请单个非隐藏、单链接的 UTF-8 文件。工作台核对原请求、会话、项目、路径及文件身份后仅回传一次，大小上限为 64 KiB。此操作不修改 ACL，拒绝、取消与重启均不保留许可。scoped 表示当前选择的管线，模型可用性另取决于握手和真实回复。
 
 GET agy/workdirs 只返回允许连接的执行目录。agy/state 的可选 connection_step 区分 authentication、session、catalog 和 ready。桌面同源链接 /desktop/antigravity-login 仅为当前项目、工作树和主题开启原生授权窗口。授权码直接写入此隔离进程的标准输入。 配置无凭据的本机 HTTP 代理后，已隔离目录的主按钮为「通过本地中转连接」（network_route=local-relay），需要可运行的 Node.js。工作台仅为本次会话转发允许的 Google TLS 连接。 已启用系统透明中转时，在隔离目录点击「通过系统路由连接（TUN）」。该连接使用 network_route=system，跳过进程代理，由操作系统决定出口。按钮本身不启停虚拟网卡。
 
@@ -365,6 +365,8 @@ GET agy/workdirs 只返回允许连接的执行目录。agy/state 的可选 conn
 ### 客户端密钥绑定
 
 GET / POST network/harness-keys 返回 hosts 列表，各项含 id、label、mode、source、sources（来源的 id 与 label）。POST 接收 host（claude 或 gemini）、mode。auto 指定 source，manual 提交 key，off 清除该绑定。来源按供应商限制，手动密钥使用当前用户的 Windows DPAPI 存放。响应只包含绑定状态和来源标识。工作台沿用已配置的网络代理，密钥只传到相应宿主的新进程，Claude 的 Ollama 模型使用本机认证。云端绑定可能产生供应商费用。
+
+POST workspace/task-dialogue 可传 project、task_id、host、action=reconcile、turn_id，人工确认原生会话已结束后解除最后一轮 pending/unknown。执行仍占用该任务和宿主时返回冲突；保留原文与用量，状态为 reconciled，不触发模型调用。后续相同配置复用已绑定会话并重新提供任务上下文。
 
 Gemini 的 POST workspace/task-dialogue 成功回执包含 requested_model、actual_model 和 model_source。native_session 表示当前项目和完整原生会话 ID 匹配，本次启动后追加的助手记录与可见回复一致。仅有初始化型号时 model_source 为 request_only，actual_model 为空。
 

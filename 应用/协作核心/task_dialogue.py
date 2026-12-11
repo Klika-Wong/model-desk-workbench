@@ -52,9 +52,9 @@ class Turn:
             if prev and prev["model"]==model and prev["scope"]==scope and prev['native'] and native and prev["native"]!=native:
                 # An explicitly selected new native chat must receive a full bootstrap.
                 prev=None
-            reusable=prev and prev["status"]=="completed" and prev["native"] and prev["model"]==model and prev["scope"]==scope
+            reusable=prev and prev["status"] in ("completed", "reconciled") and prev["native"] and prev["model"]==model and prev["scope"]==scope
             self.native=native or (prev["native"] if reusable else "")
-            old=json.loads(prev["receipt"]) if reusable else {}
+            old=json.loads(prev["receipt"]) if reusable and prev["status"]=="completed" else {}
             current={k:hashlib.sha256(v.encode()).hexdigest() for k,v in blocks.items()}
             self.delta={k:v for k,v in blocks.items() if old.get(k)!=current[k]}
             self.removed=sorted(old.keys()-current.keys())
@@ -86,7 +86,31 @@ class Turn:
         with self.store.connect(write=True) as db:
             db.execute("UPDATE task_dialogue_turns SET status=?,answer=?,duration_ms=?,usage=? WHERE id=? AND status='pending'",(status,self.answer,duration,encode(usage or {}),self.id))
 
-def native_chat(store,data,cancel):
+def native_chat(store, data, cancel):
+    from checkpoints import CheckpointError, _writer_lock
+    host = data.get("host", "codex")
+    if host not in ("codex", "opencode", "workbuddy", "claude", "gemini"):
+        raise ValueError("不支持的任务对话宿主")
+    task = data.get("task_id")
+    key = hashlib.sha256(encode([task, host]).encode()).hexdigest()
+    try:
+        with _writer_lock(str(store.directory / ("dialogue-" + key))):
+            if data.get("action") == "reconcile":
+                with store.connect(write=True) as db:
+                    updated = db.execute("""UPDATE task_dialogue_turns SET status='reconciled'
+                        WHERE id=? AND status IN ('pending','unknown') AND seq=(
+                        SELECT MAX(seq) FROM task_dialogue_turns
+                        WHERE task=? AND host=? AND role='chat' AND status!='not_sent')""",
+                        (data.get("turn_id"), task, host)).rowcount
+                    if updated != 1:
+                        raise ValueError("轮次已变化，请刷新后核对。")
+                return dict(turn_id=data["turn_id"], status="reconciled")
+            return _send_chat(store, data, cancel)
+    except CheckpointError as exc:
+        raise ValueError("本轮仍在执行，请等原生会话结束后核对。") from exc
+
+
+def _send_chat(store,data,cancel):
     host=data.get("host","codex")
     if host not in ("codex","opencode","workbuddy","claude","gemini"):
         raise ValueError("不支持的任务对话宿主")
@@ -144,3 +168,4 @@ def native_chat(store,data,cancel):
         return dict(turn_id=turn.id, requested_model=model, actual_model=result.get("actual_model", ""),
                     model_source=result.get("model_source", "request_only"))
     return dict(turn_id=turn.id,actual_model=result.get("actual_model") or model)
+

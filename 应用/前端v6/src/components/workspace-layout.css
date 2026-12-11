@@ -52,7 +52,7 @@
 .host-quotas { margin-block-start: .8rem; }
 .atlas-visuals { display: grid; align-items: start; gap: 12px; margin-bottom: 12px; }
 .atlas-visuals > .contrib-card { margin: 0; min-width: 0; }
-@media (min-width: 1320px) { .atlas-visuals { grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); } }
+.atlas-visuals { grid-template-columns: minmax(0, 1fr); }
 .contrib-card, .account-quota { padding: 12px; }
 .atlas-table { max-height: 44vh; }
 .atlas-table thead th, .native-table thead th, .memory-table thead th { position: sticky; top: 0; z-index: 1; background: var(--surface); }

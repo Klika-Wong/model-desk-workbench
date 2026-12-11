@@ -24,6 +24,11 @@ def check(dist):
         original = service.dispatch
 
         def dispatch(method,path,query,data):
+            if path == "usage/antigravity-quota":
+                return dict(groups=[{"name":"Group", "5h":0, "weekly":None}], refreshed_at=None, error=None)
+            if path == "usage/account-limits":
+                return dict(codex=dict(source="fixture", observed_at=None, meters=[dict(minutes=10080, remaining=51)]),
+                            opencode=dict(source="fixture", observed_at=None, meters=[], budgets=[dict(spent=20, limit=30)]))
             if path != "usage/atlas":
                 return original(method,path,query,data)
             annual = query.get("view") == "contributions"
@@ -72,7 +77,9 @@ def check(dist):
                     const card = document.querySelector('.atlas-visuals > .contrib-card');
                     const end = card.querySelector('.model-scale').getBoundingClientRect().bottom;
                     const cell = card.querySelector('.band-cell').getBoundingClientRect();
-                    return card.getBoundingClientRect().bottom - end < 40 && Math.abs(cell.width-cell.height)<2;
+                    const pane = document.querySelector('.usage-workspace').clientWidth;
+                    return card.clientWidth > .9*pane && cell.width >= (innerWidth >= 2400 ? 32 : 22)
+                        && card.getBoundingClientRect().bottom - end < 40 && Math.abs(cell.width-cell.height)<2;
                 })()"""), f"Annual activity card sizing at {width}"
             for width, zoom in [(1660,1),(1000,1.25),(760,1.25)]:
                 view.resize(width,830)
@@ -83,11 +90,11 @@ def check(dist):
                 previous_widths = nav.js("controlWidths()")
                 nav.js("press('回到今天')")
                 nav.until("selected()?.dataset.date==="+json.dumps(day)+" && visibleDay()")
-                assert nav.js("cal().clientWidth>0 && cal().scrollWidth<=cal().clientWidth+1")
+                assert nav.js("cal().clientWidth>0 && selected().getBoundingClientRect().width>=13.9")
                 assert nav.js("document.querySelectorAll('.model-scale button').length===41")
                 assert nav.js("controlWidths()")==previous_widths
                 assert nav.js("selected().querySelectorAll('i').length===41 && Array.from(selected().querySelectorAll('i')).every(e=>e.getBoundingClientRect().height>0 && e.getBoundingClientRect().width>0)")
-                nav.until("edges()==='0,0'")
+                nav.until("edges()===[Number(cal().scrollLeft>1),Number(cal().scrollWidth-cal().clientWidth-cal().scrollLeft>1)].join(',')")
             nav.until("document.querySelector('.atlas-day-summary')?.textContent.includes('工作台调用：2 次')")
             nav.js("""const metric=document.querySelector('[aria-label=地图指标]');metric.value='output_tokens';
                 metric.dispatchEvent(new Event('change',{bubbles:true}));""")
@@ -118,7 +125,14 @@ def check(dist):
             nav.until("visibleDay()")
             nav.until("edges()===[Number(cal().scrollLeft>1),Number(cal().scrollWidth-cal().clientWidth-cal().scrollLeft>1)].join(',')")
             nav.js("frame().style.removeProperty('width')")
-            nav.until("edges()==='0,0' && visibleDay()")
+            nav.until("visibleDay()")
+            nav.js("press('账号额度')")
+            nav.until("document.querySelectorAll('.account-quota meter').length===3")
+            assert nav.js("Array.from(document.querySelectorAll('.account-quota meter'),m=>m.value+'/'+m.max).sort().join(',')==='0/100,20/30,51/100'")
+            nav.js("press('刷新')")
+            nav.until("document.querySelectorAll('.account-quota meter').length===3")
+            nav.js("press('用量与明细')")
+            nav.until("!!selected()")
             print("Passed: calendar navigation, sizing, painted band geometry, ledger count, hourly coverage and peak.")
         finally:
             view.close()

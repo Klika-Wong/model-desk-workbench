@@ -3,7 +3,7 @@ import { BellRing } from 'lucide-react';
 import { request } from '../api/client';
 import { uiText } from '../i18n';
 
-type Pending = { workdir?: string; project: string; session: string; id: string | number; title: string; detail: string;
+type Pending = { receipt?: string; workdir?: string; project: string; session: string; id: string | number; title: string; detail: string;
   options: { id: string; name: string; kind?: string }[] };
 const keyOf = (p: Pending) => JSON.stringify([p.project, p.session, p.id]);
 
@@ -31,7 +31,7 @@ export default function PendingPermissions() {
   async function decide(p: Pending, choice: string | null) {
     setBusy(true); setError('');
     try {
-      await request('/agy/pending', {project:p.project, workdir:p.workdir, session:p.session, id:p.id, choice, title:p.title, detail:p.detail});
+      await request('/agy/pending', {receipt:p.receipt, project:p.project, workdir:p.workdir, session:p.session, id:p.id, choice, title:p.title, detail:p.detail});
       setItems(prev => prev.filter(item => keyOf(item) !== keyOf(p)));
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
