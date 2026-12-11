@@ -257,7 +257,7 @@ class NativeHostClient(wb.NativeChatClient):
 
 
 def create_client(info, project, profile, model_id, *, names=None, pipe_factory=WindowsPipe,
-                  tool_job=None, on_lease=None, native_job=None):
+                  tool_job=None, on_lease=None, native_job=None, persistent=False):
     """Create one task-owned lease with an explicit tool profile; no prompt."""
     project = Path(project)
     if not project.is_absolute() or not project.is_dir():
@@ -273,7 +273,7 @@ def create_client(info, project, profile, model_id, *, names=None, pipe_factory=
     session_id = 'modeldesk-wb-' + uuid.uuid4().hex
 
     def spawn(args, **kwargs):
-        if args != wb.command(info, model_id, native_job=native_job) or Path(kwargs['cwd']).resolve() != project.resolve():
+        if args != wb.command(info, model_id, native_job=native_job, persistent=persistent) or Path(kwargs['cwd']).resolve() != project.resolve():
             raise ValueError('Native lease command or project mismatch')
         control = LeaseControl(pipe_factory(channel, info['executable']), session_id)
         if on_lease:
@@ -308,4 +308,4 @@ def create_client(info, project, profile, model_id, *, names=None, pipe_factory=
             control.pipe.close()
             raise
 
-    return NativeHostClient(info, project, profile, model_id=model_id, popen=spawn, tool_job=tool_job, native_job=native_job)
+    return NativeHostClient(info, project, profile, model_id=model_id, popen=spawn, tool_job=tool_job, native_job=native_job, persistent=persistent)

@@ -1,17 +1,20 @@
 """Settings and background checks for this Windows installation."""
 from datetime import datetime
+import hashlib
 import os
 import threading
 import time
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtWidgets import QCheckBox, QDialog, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout
+from PySide6.QtCore import QSettings, QObject, Qt, QTimer, Signal
+from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout
 
 import workbench_health as health
+from first_use_widgets import settings_style
 
 
 class ConnectionSettings(QObject):
     ready = Signal(int, object)
+    errors_changed = Signal(int)
 
     def __init__(self, window):
         super().__init__(window)
@@ -23,6 +26,10 @@ class ConnectionSettings(QObject):
         self.toggle = QCheckBox("开启本机连接检测与 Codex 限流保护")
         self.toggle.setChecked(health.preference().is_file())
         layout.addWidget(self.toggle)
+        self.project_connections = QLabel()
+        self.project_connections.setWordWrap(True)
+        self.project_connections.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.project_connections)
         self.status = QLabel()
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
@@ -30,19 +37,26 @@ class ConnectionSettings(QObject):
         layout.addWidget(self.status)
         self.refresh = QPushButton("立即检测")
         self.launch = QPushButton("打开 Antigravity 并检查窗口")
-        layout.addWidget(self.refresh)
-        layout.addWidget(self.launch)
-        layout.addWidget(QLabel("最近报错（最多 20 条）"))
+        actions = QHBoxLayout()
+        actions.addWidget(self.refresh)
+        actions.addWidget(self.launch)
+        actions.addStretch()
+        layout.addLayout(actions)
+        history = QHBoxLayout()
+        history.addWidget(QLabel("最近报错（最多 20 条）"), 1)
+        self.mark_read = QPushButton("全部标为已读")
+        self.mark_read.clicked.connect(self.mark_errors_read)
+        history.addWidget(self.mark_read)
+        layout.addLayout(history)
+        self.preferences = QSettings("PersonalWorkbench", "DesktopV5")
+        self.acknowledged = set(self.preferences.value("diagnostics/read", [], type=list))
+        self.displayed_ids = set()
         self.error_view = QPlainTextEdit()
         self.error_view.setReadOnly(True)
         self.error_view.setMinimumHeight(145)
         self.error_view.setPlaceholderText("尚无报错记录")
         layout.addWidget(self.error_view)
-        self.badge = QPushButton(window)
-        self.badge.setAccessibleName("查看最近报错")
-        self.badge.clicked.connect(self.show_errors)
-        window.statusBar().addPermanentWidget(self.badge)
-        self.badge.hide()
+        self.error_count = 0
         self.local_errors = []
         self.codex_errors = []
         self.active_errors = {}
@@ -61,6 +75,12 @@ class ConnectionSettings(QObject):
         self.activate(self.toggle.isChecked())
 
     def show(self):
+        reader = getattr(self.window, "reading_size", None)
+        self.dialog.setStyleSheet(settings_style(getattr(self.window, "workbench_theme", "dark") == "light",
+                                                 reader.value if reader is not None else 13))
+        if reader is not None:
+            from interface_language import translate_widgets
+            translate_widgets(self.dialog, reader.language)
         self.dialog.show()
         self.dialog.raise_()
         self.dialog.activateWindow()
@@ -71,6 +91,8 @@ class ConnectionSettings(QObject):
         self.error_view.setFocus()
 
     def record_error(self, title, detail):
+        from network_monitor import issue
+        issue("desktop",title)
         self.local_errors.insert(0, (int(time.time()), title, detail))
         del self.local_errors[20:]
         self.render_errors()
@@ -82,8 +104,19 @@ class ConnectionSettings(QObject):
         content = "\n\n".join(blocks)
         if content != self.error_view.toPlainText():
             self.error_view.setPlainText(content)
-        self.badge.setText(f"最近报错（{len(events)}）")
-        self.badge.setVisible(bool(events) and self.toggle.isChecked())
+        self.displayed_ids = {hashlib.sha256(f"{ts}\0{title}\0{detail}".encode()).hexdigest()
+                              for ts, title, detail in events}
+        unread = len(self.displayed_ids - self.acknowledged)
+        self.mark_read.setEnabled(bool(unread))
+        count = unread if self.toggle.isChecked() else 0
+        if self.error_count != count:
+            self.error_count = count
+            self.errors_changed.emit(count)
+
+    def mark_errors_read(self):
+        self.acknowledged = self.displayed_ids.copy()
+        self.preferences.setValue("diagnostics/read", sorted(self.acknowledged))
+        self.render_errors()
 
     def change(self, enabled):
         try:
@@ -102,7 +135,7 @@ class ConnectionSettings(QObject):
         self.opened_at = None
         self.launch.setEnabled(False)
         self.active_errors.clear()
-        self.badge.setVisible(enabled and bool(self.error_view.toPlainText()))
+        self.render_errors()
         self.refresh.setEnabled(enabled)
         self.status.setText("正在检测…" if enabled else "检测已关闭。开启后每 30 秒检查一次。")
         if enabled:
@@ -161,7 +194,7 @@ class ConnectionSettings(QObject):
                             + (f"\n{self.exe}" if self.exe else ""))
         self.launch.setEnabled(bool(self.exe) and self.opened_at is None)
         if deadline and deadline != self.warned_until:
-            self.window.statusBar().showMessage(codex, 15000)
+            self.record_error("Codex · 限流保护", codex)
         self.warned_until = deadline
 
     def open_agy(self):

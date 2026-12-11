@@ -73,8 +73,8 @@ test('initial production UI renders without a backend or bootstrap object', asyn
   const { default: App } = await import('../src/App.tsx');
   const { WorkbenchProvider } = await import('../src/store.tsx');
   const html = renderToString(React.createElement(WorkbenchProvider, null, React.createElement(App)));
-  for (const text of ['工作区', '模型用量与网关', '项目记忆', 'PowerShell', '收起终端', '项目文档', '本地脚本']) assert.ok(html.includes(text), text);
-  assert.ok(html.includes('aria-label="PowerShell 命令"'));
+  for (const text of ['工作区', '模型用量与网关', '项目记忆', 'PowerShell', '展开终端', '项目文档', '工作台设置', '本机连接诊断']) assert.ok(html.includes(text), text);
+  assert.ok(!html.includes('aria-label="PowerShell 命令"'));
   assert.ok(html.indexOf('rail-projects') < html.indexOf('workspace-tabs'));
   assert.ok(!html.includes('本机原生用量'));
   assert.ok(!html.includes('NaN'));
@@ -84,7 +84,9 @@ test('workspace shortcuts ignore editable targets and IME composition', () => {
   assert.match(app, /if \(e\.isComposing\) return/);
   assert.match(app, /const typing =/);
   assert.match(app, /if \(typing\) return/);
-  assert.match(app, /aria-label="筛选任务"/);
+  assert.match(app, /input\[data-task-filter\]/);
+  const queue = readFileSync(new URL('../src/components/MissionControl.tsx', import.meta.url), 'utf8');
+  assert.match(queue, /<input data-task-filter aria-label=\{uiText\("筛选任务"\)\}/);
 });
 
 test('command palette focuses its search field and ignores IME Enter', () => {
@@ -110,7 +112,7 @@ test('usage and canvas workspaces render empty states without fake observations'
   const { default: ContextStudio } = await import('../src/components/ContextStudio.tsx');
   const { WorkbenchProvider } = await import('../src/store.tsx');
   const pool = renderToString(React.createElement(WorkbenchProvider, null, React.createElement(PoolMetering, { useModel() {} })));
-  assert.ok(pool.includes('统一模型池'));
+  assert.ok(pool.includes('当前项目模型池'));
   const {default: Atlas} = await import('../src/components/UsageAtlas.tsx');
   const atlas = renderToString(React.createElement(WorkbenchProvider, null, React.createElement(Atlas)));
   assert.ok(atlas.includes('用量地图') && atlas.includes('记录来源'));

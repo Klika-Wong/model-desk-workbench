@@ -1,15 +1,12 @@
+import { uiText, uiLocale } from '../i18n';
 import { useEffect, useState } from 'react';
+import QuotaReading from './QuotaReading';
+import HostQuotas from './HostQuotas';
 import { RefreshCw } from 'lucide-react';
 import { request } from '../api/client';
 
 type Group = { name: string; '5h': number | null; weekly: number | null };
 type Quota = { source?: 'desktop' | 'cli' | null; groups: Group[]; refreshed_at: string | null; error: string | null };
-
-function Remaining({ value }: { value: number | null }) {
-  if (value == null) return <span className="muted">未提供</span>;
-  return <span className="quota-reading"><meter aria-label="剩余额度" min={0} max={100} value={value}/>
-    <span>{value}%</span></span>;
-}
 
 export default function AntigravityQuota() {
   const [quota, setQuota] = useState<Quota | null>(null);
@@ -41,14 +38,16 @@ export default function AntigravityQuota() {
     return () => { controller.abort(); window.clearInterval(timer); };
   }, [revision]);
   return <section className="account-quota" aria-labelledby="account-quota-title">
-    <header><h2 id="account-quota-title">Antigravity 账号额度</h2>
-      <div><small className="muted">{quota?.source === 'cli' ? 'CLI 账号 · ' : quota?.source === 'desktop' ? '桌面账号 · ' : ''}最后刷新 {lastSuccess ? new Date(lastSuccess).toLocaleString('zh-CN', { hour12: false }) : '—'}</small>
-      <button type="button" disabled={busy} onClick={() => setRevision(n => n + 1)} aria-label="刷新 Antigravity 账号额度">
-        <RefreshCw size={14} className={busy ? 'spin' : ''}/>刷新</button></div>
+    <header><h2 id="account-quota-title">{uiText("客户端账号额度")}</h2>
+      <div><small className="muted">{quota?.source === 'cli' ? uiText('CLI 账号 · ') : quota?.source === 'desktop' ? uiText('桌面账号 · ') : ''}{uiText("最后刷新")}{lastSuccess ? new Date(lastSuccess).toLocaleString(uiLocale(), { hour12: false }) : '—'}</small>
+      <button type="button" disabled={busy} onClick={() => setRevision(n => n + 1)} aria-label={uiText("刷新额度")}>
+        <RefreshCw size={14} className={busy ? 'spin' : ''}/>{uiText("刷新")}</button></div>
     </header>
-    {quota?.groups.length ? <table className="native-table"><thead><tr><th scope="col">模型组</th><th scope="col">五小时剩余</th><th scope="col">每周剩余</th></tr></thead>
+    <h3>Antigravity</h3>
+    {quota?.groups.length ? <table className="native-table"><thead><tr><th scope="col">{uiText("模型组")}</th><th scope="col">{uiText("五小时剩余")}</th><th scope="col">{uiText("每周剩余")}</th></tr></thead>
       <tbody>{quota.groups.map(group => <tr key={group.name}><th scope="row">{group.name}</th>
-        <td><Remaining value={group['5h']}/></td><td><Remaining value={group.weekly}/></td></tr>)}</tbody></table>
-      : <p className="muted small" role="status">{quota?.error || '正在读取桌面账号额度…'}</p>}
+        <td><QuotaReading value={group['5h']} label={group.name+' · '+uiText('五小时剩余')}/></td><td><QuotaReading value={group.weekly} label={group.name+' · '+uiText('每周剩余')}/></td></tr>)}</tbody></table>
+      : <p className="muted small" role="status">{quota?.error || uiText('正在读取桌面账号额度…')}</p>}
+    <HostQuotas revision={revision}/>
   </section>;
 }

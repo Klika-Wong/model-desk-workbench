@@ -88,6 +88,79 @@ class V6BackendTests(unittest.TestCase):
         self.git("add", ".gitignore", "base.txt")
         self.git("commit", "-m", "baseline")
 
+    def test_global_permission_binds_project_session_and_request(self):
+        client, app = self.client()
+        service = app.state.service
+        other = self.root / "example"
+        other.mkdir()
+        chat = service.context(other)["agy"]
+        chat.session = "example-session"
+        chat.state["permissions"] = [dict(id=3, title="git status", detail="status --short",
+            options=[dict(id="yes", name="Allow", kind="allow_once")])]
+        with client, patch.object(chat, "send") as send:
+            path = "/api/v6/agy/pending"
+            item, = client.get(path).json()["items"]
+            self.assertEqual(item["project"], str(other))
+            for changes in (dict(session="expired"), dict(title="changed"), dict(workdir=str(self.root)), dict(project=str(self.root))):
+                self.assertFalse(client.post(path, json=dict(item, choice="yes") | changes).json()["ok"])
+            send.assert_not_called()
+            self.assertTrue(client.post(path, json=dict(item, choice="yes")).json()["ok"])
+            send.assert_called_once_with(id=3, result=dict(outcome=dict(outcome="selected", optionId="yes")))
+            self.assertEqual(client.get(path).json()["items"], [])
+            self.assertEqual(service.active_project, self.root)
+
+    def test_registered_directory_hierarchy_and_removal(self):
+        from worktree_runner import add_workspace_root
+        parent = self.root.parent / "sample"
+        child = parent / "apps" / "sample-app"
+        neighbor = self.root.parent / "sample-extra"
+        child.mkdir(parents=True)
+        neighbor.mkdir()
+        client, app = self.client()
+        for folder in (child, neighbor, parent):
+            add_workspace_root(self.root, folder)
+        marker = child / "keep.txt"
+        marker.write_text("keep", encoding="utf-8")
+        (parent / ".workbench").mkdir()
+        (parent / ".workbench/rules.md").write_text("---\nretention_days: 70\nversion_control: none\n---", encoding="utf-8")
+        (child / ".workbench").mkdir()
+        (child / ".workbench/rules.md").write_text("---\nretention_days: 90\n---", encoding="utf-8")
+        python = parent / ".venv/Scripts/python.exe"
+        python.parent.mkdir(parents=True)
+        python.touch()
+        with client:
+            def rows():
+                return {r["path"]: r for r in client.get("/api/v6/bootstrap").json()["projects"]}
+            def post(op, path):
+                return client.post("/api/v6/projects/" + op, json=dict(path=str(path)))
+            initial = rows()
+            self.assertEqual(initial[str(child)]["parent_path"], str(parent))
+            self.assertEqual(initial[str(child)]["relative_label"], str(child.relative_to(parent)))
+            self.assertIsNone(initial[str(neighbor)]["parent_path"])
+            self.assertTrue(initial[str(self.root)]["primary"])
+            self.assertFalse(post("remove", self.root).json()["ok"])
+            with patch("v6_server.os.startfile", create=True) as open_folder:
+                self.assertTrue(post("open", child).json()["ok"])
+                self.assertFalse(post("open", child.parent).json()["ok"])
+                open_folder.assert_called_once_with(str(child), "explore")
+            post("select", child).raise_for_status()
+            view = client.get("/api/v6/files/tree").json()
+            self.assertEqual(view["rules"]["values"]["retention_days"], 90)
+            self.assertEqual(view["rules"]["values"]["version_control"], "none")
+            self.assertIn(str(parent), view["rules"]["sources"]["version_control"])
+            self.assertEqual(view["env"]["python_executable"], str(python))
+            self.assertEqual(post("remove", child).json()["active_project"]["path"], str(parent))
+            self.assertNotIn(str(child), rows())
+            post("select", child).raise_for_status()
+            self.assertEqual(post("remove", parent).json()["active_project"]["path"], str(child))
+            self.assertIsNone(rows()[str(child)]["parent_path"])
+            self.assertEqual(marker.read_text(encoding="utf-8"), "keep")
+            neighbor.rmdir()
+            self.assertFalse(rows()[str(neighbor)]["available"])
+            self.assertFalse(post("open", neighbor).json()["ok"])
+            self.assertTrue(post("remove", neighbor).json()["ok"])
+            self.assertEqual(post("remove", child).json()["active_project"]["path"], str(self.root))
+
     def test_stale_task_writes_never_reach_active_project(self):
         client, app = self.client()
         other = Path(self.temp.name) / "other"
@@ -241,6 +314,47 @@ class V6BackendTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             manager.start(run["run_id"], "s2")
         self.assertEqual(len(self.store.ledger.export()["calls"]), 1)
+
+    def test_bounded_subscribers_replay_and_independent_snapshot(self):
+        bus = EventBus(history_size=8)
+        fast, stalled = bus.subscribe(), bus.subscribe()
+        for number in range(3000):
+            message = bus.publish("run_chunk", dict(text=str(number)))
+            self.assertEqual(fast.get_nowait(), message)
+        self.assertLessEqual(stalled.qsize(), 8)
+        self.assertEqual(stalled.get_nowait()["event"], "stream_reset")
+        recent = bus.subscribe("2998")
+        self.assertEqual([recent.get_nowait()["id"] for _ in range(2)], ["2999", "3000"])
+        terminal = TerminalManager(self.root, bus)
+        snapshot = dict(runs=self.store.list_runs(), terminal=terminal.status("default"))
+
+        class Request:
+            headers = {"last-event-id": "1"}
+
+            async def is_disconnected(self):
+                return False
+
+        async def recover():
+            snapshots = []
+            def snapshot_during_publication():
+                snapshots.append(True)
+                if len(snapshots) == 1:
+                    bus.publish("run_updated", {"run": {"state": "submitted"}})
+                bus.publish("run_chunk", {"text": "before the cut"})
+                return snapshot
+            stream = bus.events(Request(), snapshot_during_publication)
+            self.assertEqual((await anext(stream))["event"], "ping")
+            item = await anext(stream)
+            self.assertEqual((item["event"], item["id"]), ("stream_reset", "3003"))
+            self.assertEqual(len(snapshots), 2)
+            self.assertEqual(json.loads(item["data"]), snapshot)
+            bus.publish("terminal_exit", dict(session_id="default", exit_code=0))
+            self.assertEqual((await anext(stream))["event"], "terminal_exit")
+            await stream.aclose()
+
+        asyncio.run(recover())
+        self.assertEqual(bus.clients, {fast, stalled, recent})
+        self.assertFalse(snapshot["terminal"]["running"])
 
     def test_project_events_and_terminal_sessions_are_isolated(self):
         other = Path(self.temp.name) / "other"
@@ -834,6 +948,7 @@ class V6BackendTests(unittest.TestCase):
         self.assertTrue(any(e["event"] == "terminal_chunk" and "真实输出" in e["data"]["text"] for e in events))
         self.assertTrue(any(e["event"] == "terminal_chunk" and e["data"]["stream"] == "stderr" for e in events))
         self.assertFalse(any("#< CLIXML" in e["data"].get("text", "") for e in events))
+        self.assertEqual(events[0]["event"], "terminal_started")
         self.assertEqual(events[-1]["event"], "terminal_exit")
         self.assertEqual(events[-1]["data"]["exit_code"], 0)
         terminal.execute("default", "Write-Output (Get-Location).Path; Start-Sleep -Seconds 30")
@@ -866,7 +981,7 @@ class V6BackendTests(unittest.TestCase):
             self.assertFalse(client.post(private, json=dict(promote, project=str(self.root.parent))).json()["ok"])
 
     def test_scoped_sharing_only_delivers_selected_entries(self):
-        site = self.root / "website-review-platform"
+        site = self.root / "sample-app"
         sibling = self.root / "other-project"
         site.mkdir()
         sibling.mkdir()

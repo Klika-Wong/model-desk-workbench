@@ -124,14 +124,23 @@ def setup(home, store):
         if not hosts.get(agent, {}).get("installed"):
             results[agent] = "not_installed"
             continue
-        spec = connector(project, agent)
-        if agent == "opencode":
-            if (project / "opencode.jsonc").exists():
-                results[agent] = "existing_jsonc_requires_merge"
-                continue
-            spec = dict(type="local", command=[spec["command"], *spec["args"]], enabled=True)
         try:
-            results[agent] = configure(project, path, section, spec, toml=agent=="codex")
+            spec = connector(project, agent)
+            if agent == "opencode":
+                if (project / "opencode.jsonc").exists():
+                    results[agent] = "existing_jsonc_requires_merge"
+                    continue
+                spec = dict(type="local", command=[spec["command"], *spec["args"]], enabled=True)
+            for attempt in range(2):
+                try:
+                    status = configure(project, path, section, spec, toml=agent == "codex")
+                except (PermissionError, FileExistsError):
+                    if attempt:
+                        raise
+                    continue
+                if status != "changed_during_setup":
+                    break
+            results[agent] = status
         except (ValueError, AttributeError, TypeError, OSError):
             results[agent] = "configuration_requires_review"
     return results

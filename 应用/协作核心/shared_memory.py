@@ -16,6 +16,7 @@ LOCATIONS = (("Claude", "CLAUDE.md"), ("Claude", ".claude/CLAUDE.md"),
              ("Codex", ".codex/memories/*.md"), ("Agent", "AGENTS.md"),
              ("Gemini", "GEMINI.md"), ("Gemini", ".gemini/memory/*.md"),
              ("OpenCode", ".opencode/memory/*.md"), ("WorkBuddy", ".workbuddy/memory/*.md"),
+             ("DeepSeek Harness", ".dsh/memory/*.md"), ("Antigravity", ".antigravity/memory/*.md"),
              ("Cursor", ".cursor/rules/*.mdc"), ("GitHub Copilot", ".github/copilot-instructions.md"),
              ("Windsurf", ".windsurf/rules/*.md"), ("Cline", ".clinerules/*.md"))
 LIMIT = 1024 * 1024
@@ -23,8 +24,14 @@ LIMIT = 1024 * 1024
 
 def discover(project):
     sources = []
+    from project_memory_priority import block
+    route_only = block(True)
     for client, pattern in LOCATIONS:
         for path in sorted(project.glob(pattern)):
+            if path.name in ("AGENTS.md","GEMINI.md","CLAUDE.md"):
+                _unlinked(path)
+                if path.is_file() and path.stat().st_size == len(route_only) and path.read_bytes() == route_only:
+                    continue
             relative = path.relative_to(project).as_posix()
             sources.append(dict(client=client, path=relative))
     native = claude_directory(project)
@@ -86,6 +93,9 @@ def sections(path, project):
         content = re.sub(r"\A(?:[a-z_]+:[^\n]*\n)+", "", content)
     if set(_sensitive_labels(content)) - {"windows_absolute_path", "unix_absolute_path", "email"} or re.search(r"(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:authorization|password|api[_-]?key|access[_-]?token)\s*[:=]\s*[\"']?[^\s<>*]{6,}", content):
         raise ValueError("来源含疑似凭据")
+    from project_memory_priority import block
+    for created in (False,True):
+        content = content.replace(block(created).decode(), "")
     content = content.partition("<!-- personal-workbench:project-connector -->")[0]
     heading, first, lines, fence = "", 1, [], ""
     for number, line in enumerate(content.splitlines(), 1):

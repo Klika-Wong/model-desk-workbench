@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+from uuid import uuid4
 
 __all__ = [
     "WorktreeError",
@@ -74,7 +75,7 @@ def _roots_file(workbench_root) -> Path:
     return d / "roots.json"
 
 
-def load_workspace_roots(workbench_root) -> list[dict]:
+def load_workspace_roots(workbench_root, *, include_unavailable=False) -> list[dict]:
     """Return registered top-level workspace directories (always includes workbench_root)."""
     wb = _validate_dir(workbench_root)
     rf = _roots_file(wb)
@@ -87,8 +88,8 @@ def load_workspace_roots(workbench_root) -> list[dict]:
                 for item in raw:
                     if isinstance(item, dict) and isinstance(item.get("path"), str):
                         p = Path(item["path"])
-                        if p.is_dir() and not _is_link(p):
-                            resolved = p.resolve()
+                        if p.is_absolute() and (include_unavailable or (p.is_dir() and not any(_is_link(x) for x in (p, *p.parents)))):
+                            resolved = Path(os.path.normpath(p))
                             if resolved in seen:
                                 continue
                             seen.add(resolved)
@@ -104,29 +105,126 @@ def load_workspace_roots(workbench_root) -> list[dict]:
     return roots
 
 
+def workspace_directory_index(workbench_root):
+    """Derive the sidebar hierarchy without writing parent links into the registry."""
+    home = Path(workbench_root)
+    rows = load_workspace_roots(home, include_unavailable=True)
+    paths = {Path(row["path"]) for row in rows}
+    index = {}
+    for row in sorted(rows, key=lambda item: Path(item["path"]) != home):
+        path = Path(row["path"])
+        parent = next((p for p in path.parents if p in paths), None) if path != home else None
+        index[path] = dict(row, primary=path == home, parent_path=str(parent) if parent else None,
+                           relative_label=str(path.relative_to(parent)) if parent else str(path),
+                           available=path.is_dir() and not any(_is_link(x) for x in (path, *path.parents)))
+    return index
+
+
+def _save_roots(wb, roots):
+    target = _roots_file(wb)
+    temp = target.with_suffix("." + uuid4().hex + ".tmp")
+    try:
+        temp.write_text(json.dumps(roots, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(temp, target)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
 def add_workspace_root(workbench_root, folder_path, label: str | None = None) -> list[dict]:
     """Persistently mount a new top-level directory (e.g. E:\\58 or a research folder)."""
     wb = _validate_dir(workbench_root)
     target = _validate_dir(folder_path)
-    roots = load_workspace_roots(wb)
+    roots = load_workspace_roots(wb, include_unavailable=True)
     target_str = str(target)
     if not any(r["path"].casefold() == target_str.casefold() for r in roots):
         roots.append({"name": (label or target.name).strip() or target.name, "path": target_str})
-    rf = _roots_file(wb)
-    rf.write_text(json.dumps(roots, ensure_ascii=False, indent=2), encoding="utf-8")
+    _save_roots(wb, roots)
     return roots
 
 
 def remove_workspace_root(workbench_root, folder_path) -> list[dict]:
     """Unmount a top-level directory (cannot remove the primary workbench_root)."""
     wb = _validate_dir(workbench_root)
-    target_norm = str(Path(folder_path).resolve()).casefold()
-    if target_norm == str(wb).casefold():
-        raise WorktreeError("cannot unmount primary workbench root")
-    roots = [r for r in load_workspace_roots(wb) if r["path"].casefold() != target_norm]
-    rf = _roots_file(wb)
-    rf.write_text(json.dumps(roots, ensure_ascii=False, indent=2), encoding="utf-8")
+    target = Path(folder_path)
+    if target == wb:
+        raise WorktreeError("主工作台目录必须保留")
+    registered = load_workspace_roots(wb, include_unavailable=True)
+    roots = [r for r in registered if Path(r["path"]) != target]
+    if len(roots) == len(registered):
+        raise WorktreeError("此目录未登记")
+    _save_roots(wb, roots)
     return roots
+
+
+def project_workdirs(project):
+    """Only exact worktree roots reported by Git and sharing the owner's common directory."""
+    root = _validate_dir(project)
+    choices = [root]
+    if not (root / ".git").exists():
+        return choices
+    try:
+        common = _git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
+        listing = _git(root, "worktree", "list", "--porcelain", "-z").stdout
+        for field in listing.split("\0"):
+            if not field.startswith("worktree "):
+                continue
+            try:
+                candidate = _validate_dir(field[9:])
+                if candidate in choices:
+                    continue
+                other = _git(candidate, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False)
+                if not other.returncode and Path(other.stdout.strip()) == Path(common):
+                    choices.append(candidate)
+                elif other.returncode:
+                    # Worktrees created by another Windows identity can fail Git's ownership
+                    # check. Verify reciprocal metadata inside the trusted repository, without
+                    # changing safe.directory or running commands with elevated trust.
+                    dotgit = candidate / ".git"
+                    if _is_link(dotgit) or not dotgit.is_file() or dotgit.stat().st_size > 4096:
+                        continue
+                    marker = dotgit.read_text(encoding="utf-8").strip()
+                    if not marker.startswith("gitdir: "):
+                        continue
+                    gitdir = _validate_dir(candidate / marker[8:])
+                    if gitdir.parent != Path(common) / "worktrees":
+                        continue
+                    def metadata(name):
+                        file = gitdir / name
+                        if not file.is_file() or _is_link(file) or file.stat().st_size > 4096:
+                            raise WorktreeError("invalid worktree metadata")
+                        return (gitdir / file.read_text(encoding="utf-8").strip()).resolve()
+                    if metadata("commondir") == Path(common) and metadata("gitdir") == dotgit:
+                        choices.append(candidate)
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                continue
+    except (OSError, WorktreeError, subprocess.TimeoutExpired):
+        pass
+    return choices
+
+
+def connector_scope(bound, cwd, registered):
+    """Correct an inherited parent config only from verified registered directories."""
+    bound, cwd = _validate_dir(bound), _validate_dir(cwd)
+    if cwd == bound:
+        return bound, bound
+    if not cwd.is_relative_to(bound):
+        checkout = next((p for p in (cwd, *cwd.parents) if (p / ".git").exists()), None)
+        if checkout and (checkout / ".git").is_file() and checkout in project_workdirs(bound):
+            return bound, checkout
+        return bound, bound
+    candidates = [p for p in registered if p != bound and p.is_relative_to(bound)]
+    # An explicitly registered checkout owns its descendants.
+    local = [p for p in candidates if cwd.is_relative_to(p)]
+    if local:
+        owner = max(local, key=lambda p: len(p.parts))
+        return owner, owner
+    checkout = next((p for p in (cwd, *cwd.parents) if p.is_relative_to(bound) and (p / ".git").exists()), None)
+    if checkout and (checkout / ".git").is_file():
+        matches = [p for p in candidates if p.is_dir() and checkout in project_workdirs(p)]
+        if len(matches) == 1:
+            return matches[0], checkout
+        raise WorktreeError("当前工作树没有唯一的已登记项目。请从所属项目打开连接器。")
+    return bound, bound
 
 
 def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:

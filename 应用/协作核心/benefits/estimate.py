@@ -61,7 +61,7 @@ def estimate(store, run_id, *, connector=False):
         accepted = stage_count if task["state"] == "accepted" else 0
         decision = 100 if task["state"] == "accepted" else None
         cutoff = None
-        terminal = False  # Connector participants can also work outside the ledger.
+        eligible_for_saving = False  # Connector participants can also work outside the ledger.
     else:
         run = store.get_run(run_id)
         stages = run["stages"]
@@ -70,7 +70,7 @@ def estimate(store, run_id, *, connector=False):
         stage_count, accepted = len(stages), counts["accepted"]
         decision = 100 if accepted == stage_count else 0 if stage_count == 1 and counts["rejected"] else None
         cutoff = datetime.fromisoformat(run["created_at"])
-        terminal = run["state"] in ("accepted", "rejected", "failed", "cancelled")
+        eligible_for_saving = run["state"] == "accepted"
     with store.connect() as state, store.ledger.exchange.connect() as db:
         db.execute("BEGIN")
         state.execute("BEGIN")
@@ -90,7 +90,7 @@ def estimate(store, run_id, *, connector=False):
     decisions = [s["decision"] for s in samples if s["decision"] is not None]
     baseline = median(totals) if len(totals) >= MIN_SAMPLES else None
     saving = None
-    if baseline and tokens is not None and terminal:
+    if baseline and tokens is not None and eligible_for_saving:
         saving = round(100 * (baseline - tokens) / baseline, 1)
     return dict(tokens=tokens, calls=sum(g["calls"] for g in by_model), by_model=by_model, accepted=accepted, stages=stage_count, partial=connector,
                 turn_count=turn_count, pending_turns=pending_turns, samples=samples, minimum=MIN_SAMPLES, baseline=baseline,

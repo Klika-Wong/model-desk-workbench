@@ -3,14 +3,16 @@ import threading
 
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QFont
-from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox,
+from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFrame, QScrollArea,
     QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QPlainTextEdit, QPushButton, QTabWidget, QVBoxLayout, QWidget)
+    QComboBox, QPlainTextEdit, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 
 import first_use
 from project_connector import Exchange
 from shared_memory import import_selected
 from workbuddy_model_row import WorkBuddyModelRow
+from interface_language import translate_widgets
+from first_use_widgets import ElidedLabel, program_card, settings_style
 
 
 def row(layout, *widgets):
@@ -20,15 +22,15 @@ def row(layout, *widgets):
     layout.addLayout(line)
 
 
-def install_settings(window):
-    button = QPushButton("设置", window)
-    window.statusBar().addPermanentWidget(button)
-
-    def open_settings():
-        service = window.server.app.state.service
-        dialog = FirstUseDialog(window, service.context()["store"])
-        dialog.open()
-    button.clicked.connect(open_settings)
+def open_settings(window):
+    existing = window.findChild(FirstUseDialog)
+    if existing is not None and existing.isVisible():
+        existing.raise_()
+        existing.activateWindow()
+        return
+    service = window.server.app.state.service
+    dialog = FirstUseDialog(window, service.context()["store"])
+    dialog.open()
 
 
 class FirstUseDialog(QDialog):
@@ -42,48 +44,72 @@ class FirstUseDialog(QDialog):
         font = QFont(self.font())
         font.setFamilies(["Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", font.family()])
         self.setFont(font)
-        if getattr(window, "workbench_theme", "dark") != "light":
-            self.setStyleSheet("""
-                QDialog, QTabWidget::pane, QTabWidget QWidget { background: #1a2027; color: #e5eaf0; }
-                QTabBar::tab, QPushButton { background: #262e38; color: #e5eaf0; padding: 6px 12px; }
-                QTabBar::tab:selected { border-bottom: 2px solid #78c9bc; }
-                QPushButton:focus { border: 1px solid #78c9bc; }
-                QPushButton:disabled { color: #89949e; }
-                QLineEdit, QListWidget, QPlainTextEdit { background: #14191f; padding: 5px; }
-            """)
-        self.resize(780, 580)
+        light = getattr(window, "workbench_theme", "dark") == "light"
+        self.setStyleSheet(settings_style(light))
+        screen = window.screen().availableGeometry()
+        self.resize(min(720, int(screen.width() * .88)), min(520, int(screen.height() * .88)))
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         layout = QVBoxLayout(self)
-        path = QLineEdit(str(self.project))
-        path.setReadOnly(True)
-        self.tabs = QTabWidget()
-        layout.addWidget(self.tabs)
+        path = ElidedLabel(str(self.project), middle=True, copy_label="复制完整路径")
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        self.navigation = QListWidget()
+        self.navigation.setObjectName("SettingsNav")
+        self.navigation.setAccessibleName("设置分类")
+        self.navigation.setFixedWidth(144)
+        body.addWidget(self.navigation)
+        self.tabs = QStackedWidget()
+        body.addWidget(self.tabs, 1)
+        layout.addLayout(body, 1)
+        self.navigation.currentRowChanged.connect(self.tabs.setCurrentIndex)
         guide = self.tab("首次使用")
-        guide.addWidget(QLabel("当前项目"))
-        guide.addWidget(path)
-        guide.addWidget(QLabel("1. 核对下列程序和当前项目。"))
-        self.programs = QListWidget()
-        guide.addWidget(self.programs)
-        self.workbuddy_item = QListWidgetItem(self.programs)
-        self.workbuddy_item.setData(Qt.ItemDataRole.AccessibleTextRole, "WorkBuddy 型号")
-        self.workbuddy_row = WorkBuddyModelRow(self.workbuddy_item, self.programs)
-        self.programs.setItemWidget(self.workbuddy_item, self.workbuddy_row)
+        project_line = QHBoxLayout()
+        project_line.addWidget(QLabel("当前接入项目"))
+        project_line.addWidget(path, 1)
+        guide.addLayout(project_line)
+        program_title = QLabel("本机程序")
+        program_title.setObjectName("SectionTitle")
+        guide.addWidget(program_title)
+        self.programs = QScrollArea()
+        self.programs.setObjectName("ProgramScroll")
+        self.programs.setFrameShape(QFrame.Shape.NoFrame)
+        self.programs.setWidgetResizable(True)
+        self.programs.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        stack = QWidget()
+        stack.setObjectName("ProgramStack")
+        self.program_list = QVBoxLayout(stack)
+        self.program_list.setContentsMargins(0, 0, 4, 0)
+        self.program_list.setSpacing(5)
+        self.program_list.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.workbuddy_row = WorkBuddyModelRow()
+        self.program_list.addWidget(self.workbuddy_row)
+        self.programs.setWidget(stack)
+        guide.addWidget(self.programs, 3)
         self.finished.connect(self.workbuddy_row.stop)
-        guide.addWidget(QLabel("2. 复制配置指令，交给你平时使用的本机 AI 执行。"))
+        prompt_title = QLabel("接入指令")
+        prompt_title.setObjectName("SectionTitle")
+        guide.addWidget(prompt_title)
         self.prompt = QPlainTextEdit()
         self.prompt.setReadOnly(True)
-        guide.addWidget(self.prompt)
+        self.prompt.setAccessibleName('交给本机 AI 的项目接入指令')
+        guide.addWidget(self.prompt, 1)
         self.copy = QPushButton("复制给我的 AI")
+        self.copy.setObjectName("CopySetup")
         self.copy.clicked.connect(lambda: QApplication.clipboard().setText(self.prompt.toPlainText()))
         self.copy.setEnabled(False)
         refresh = QPushButton("重新发现并检查接入回执")
         refresh.clicked.connect(self.scan)
         other = QPushButton("登记其他 AI")
         other.clicked.connect(self.add_tool)
-        row(guide, self.copy, refresh, other)
-        self.reads = QLabel()
-        self.reads.setWordWrap(True)
+        row(guide, self.copy, refresh)
+        self.reads = ElidedLabel()
         guide.addWidget(self.reads)
+        connections = self.tab("登记与连接")
+        tools_title = QLabel("执行程序")
+        tools_title.setObjectName("SectionTitle")
+        connections.addWidget(tools_title)
+        connections.addWidget(other, 0, Qt.AlignmentFlag.AlignLeft)
         memory = self.tab("记忆来源")
         memory_path = QLineEdit(str(self.project))
         memory_path.setReadOnly(True)
@@ -102,14 +128,29 @@ class FirstUseDialog(QDialog):
             if getattr(window, "connection_settings", None):
                 window.connection_settings.dialog.close()
         network_link.clicked.connect(open_network)
-        guide.addWidget(network_link)
+        links = QVBoxLayout()
+        links.addWidget(network_link)
+        network_title = QLabel("本机网络与诊断")
+        network_title.setObjectName("SectionTitle")
+        connections.addSpacing(12)
+        connections.addWidget(network_title)
+        connections.addLayout(links)
+        connections.addStretch()
         if getattr(window, "connection_settings", None):
             diagnostics = QPushButton("本机连接检测与最近报错")
             def open_diagnostics():
                 self.accept()
                 window.connection_settings.show()
             diagnostics.clicked.connect(open_diagnostics)
-            guide.addWidget(diagnostics)
+            links.addWidget(diagnostics)
+        links.addStretch()
+        reader = getattr(window, "reading_size", None)
+        if reader is not None:
+            self.add_reading_settings(reader, light)
+        if getattr(window, "server", None) is not None:
+            from history_settings import HistorySettings
+            self.history_settings = HistorySettings(window.server.app.state.service, self.project)
+            self.tab("历史与缓存").addWidget(self.history_settings)
         feedback = self.tab("关于与反馈")
         feedback.setSpacing(12)
         title = QLabel("Model Desk Workbench")
@@ -139,10 +180,102 @@ class FirstUseDialog(QDialog):
         self.status = QLabel()
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
-        layout.addWidget(self.status)
-        self.tabs.currentChanged.connect(lambda index: self.status.setVisible(index in (0, 1)))
+        footer = QHBoxLayout()
+        footer.addWidget(self.status, 1)
+        close = QPushButton("关闭")
+        close.clicked.connect(self.accept)
+        footer.addStretch()
+        footer.addWidget(close)
+        layout.addLayout(footer)
+        self.tabs.currentChanged.connect(lambda index: self.status.setVisible(index in (0, 2)))
+        self.navigation.setCurrentRow(0)
         self.finished_job.connect(self.complete, Qt.ConnectionType.QueuedConnection)
+        for label in self.findChildren(QLabel):
+            if type(label) is QLabel and len(label.text()) > 16:
+                label.setWordWrap(True)
+        self.reader = reader
+        if reader is not None:
+            reader.appearance_changed.connect(self.refresh_display)
+            self.refresh_display()
         self.scan()
+
+    def refresh_display(self):
+        reader = self.reader
+        translate_widgets(self, reader.language)
+        if hasattr(self, "history_settings"):
+            self.history_settings.set_language(reader.language)
+        self.update_sample(reader.value)
+
+    def add_reading_settings(self, reader, light):
+        from display_preferences import DEFAULT, SIZES, available_fonts
+        panel = self.tab("显示与语言")
+        form = QFormLayout()
+        panel.addLayout(form)
+        language = QComboBox()
+        language.setObjectName("uiLanguage")
+        language.addItem("简体中文", "zh-CN")
+        language.addItem("English", "en")
+        language.setCurrentIndex(language.findData(reader.language))
+        language.currentIndexChanged.connect(lambda i: reader.set_language(language.itemData(i)))
+        form.addRow("界面语言", language)
+        choices = {}
+        for role, label in (("cjk", "中文字体"), ("latin", "英文字体")):
+            combo = QComboBox()
+            combo.setObjectName(role + "Font")
+            combo.addItem("系统默认", "")
+            for name in available_fonts(role):
+                combo.addItem(name, name)
+            combo.setCurrentIndex(combo.findData(reader.fonts[role]))
+            combo.currentIndexChanged.connect(lambda i, r=role, c=combo: reader.set_font(r, c.itemData(i)))
+            form.addRow(label, combo)
+            choices[role] = combo
+        restore = QPushButton("恢复默认字体")
+        def reset_fonts():
+            for combo in choices.values():
+                combo.setCurrentIndex(0)
+        restore.clicked.connect(reset_fonts)
+        form.addRow("", restore)
+        title = QLabel("正文字号")
+        title.setObjectName("SectionTitle")
+        panel.addWidget(title)
+        sizes = QComboBox()
+        sizes.setAccessibleName("正文字号")
+        for size in SIZES:
+            sizes.addItem(f"{size} px" + ("（默认）" if size == DEFAULT else ""), size)
+        reset = QPushButton("恢复默认字号")
+        reset.clicked.connect(lambda: reader.set(DEFAULT))
+        row(panel, sizes, reset)
+        sample = QLabel("项目决定 · Project decisions · 0123456789")
+        sample.setWordWrap(True)
+        sample.setAccessibleName("字号预览")
+        panel.addSpacing(8)
+        panel.addWidget(sample)
+        note = QLabel("字号应用于所有项目，关闭后自动保留。主界面可用 Ctrl + 加号、Ctrl + 减号调节，Ctrl + 0 恢复默认。")
+        note.setWordWrap(True)
+        panel.addWidget(note)
+        panel.addStretch()
+
+        def update(size):
+            sizes.blockSignals(True)
+            sizes.setCurrentIndex(sizes.findData(size))
+            sizes.blockSignals(False)
+            reset.setEnabled(size != DEFAULT)
+            self.setStyleSheet(settings_style(light, size))
+            families = [reader.fonts["latin"] or "Segoe UI", reader.fonts["cjk"] or "Microsoft YaHei UI"]
+            family_css = ", ".join("'" + name + "'" for name in families)
+            if any(reader.fonts.values()):
+                self.setStyleSheet(settings_style(light, size) + " QWidget {font-family: " + family_css + ";}")
+            sample.setStyleSheet(f"font-family: {family_css}; font-size: {size}px;")
+            restore.setEnabled(any(reader.fonts.values()))
+            self.navigation.ensurePolished()
+            text_width = max(self.navigation.fontMetrics().horizontalAdvance(self.navigation.item(i).text())
+                             for i in range(self.navigation.count()))
+            self.navigation.setFixedWidth(max(144, text_width + 45))
+        self.update_sample = update
+
+        sizes.currentIndexChanged.connect(lambda index: reader.set(sizes.itemData(index)))
+        reader.changed.connect(update)
+        update(reader.value)
 
     def open_feedback(self, address):
         if QDesktopServices.openUrl(QUrl(address)):
@@ -153,11 +286,16 @@ class FirstUseDialog(QDialog):
 
     def tab(self, label):
         page = QWidget()
-        self.tabs.addTab(page, label)
-        return QVBoxLayout(page)
+        page.setObjectName('SettingsPage')
+        self.tabs.addWidget(page)
+        self.navigation.addItem(label)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(7)
+        return layout
 
     def run(self, description, fn, done):
-        for index in (0, 1):
+        for index in (0, 1, 2):
             self.tabs.widget(index).setEnabled(False)
         self.status.setText(description)
         def worker():
@@ -172,12 +310,14 @@ class FirstUseDialog(QDialog):
         threading.Thread(target=worker, daemon=True).start()
 
     def complete(self, result, done):
-        for index in (0, 1):
+        for index in (0, 1, 2):
             self.tabs.widget(index).setEnabled(True)
         if isinstance(result, Exception):
             self.status.setText("操作失败：" + str(result))
         else:
             done(result)
+        if self.reader is not None:
+            self.refresh_display()
 
     def scan(self):
         def read():
@@ -187,18 +327,21 @@ class FirstUseDialog(QDialog):
         self.run("正在查找程序与记忆文件…", read, self.display)
 
     def display(self, report):
-        while self.programs.count() > 1:
-            self.programs.takeItem(1)
+        while self.program_list.count() > 1:
+            item = self.program_list.takeAt(1)
+            widget = item.widget()
+            widget.hide()
+            widget.deleteLater()
         self.sources.clear()
         programs = report["programs"]
         for name, path in programs.items():
             if name == "WorkBuddy":
-                self.workbuddy_row.name.setText("WorkBuddy" if path else "WorkBuddy · 未发现程序")
+                self.workbuddy_row.availability.setText("已发现" if path else "未发现")
                 self.workbuddy_row.setToolTip(path or "未发现程序")
             else:
-                self.programs.addItem(f"{name}  ·  {path or '未发现程序'}")
+                self.program_list.addWidget(program_card(name, path))
         for item in report["custom"].values():
-            self.programs.addItem(f"{item['name']}  ·  手动登记  ·  {item['executable'] or item['folder']}")
+            self.program_list.addWidget(program_card(item["name"], item["executable"] or item["folder"], registered=True))
         names = [name for name, path in programs.items() if path] + [r["name"] for r in report["custom"].values()]
         self.prompt.setPlainText(first_use.guidance(self.project, names))
         self.copy.setEnabled(True)
@@ -206,7 +349,7 @@ class FirstUseDialog(QDialog):
             item = QListWidgetItem(f"{src['client']}  ·  {src['scope']}  ·  {src['location']}", self.sources)
             item.setData(Qt.ItemDataRole.UserRole, src["path"])
             item.setCheckState(Qt.CheckState.Unchecked)
-        self.reads.setText("3. 最近成功读取项目记忆：" + ("；".join(
+        self.reads.set_value("项目记忆读取回执：" + ("；".join(
             f"{name} · {record['at']}" for name, record in report["reads"].items()) or "尚未收到客户端回执"))
         self.status.setText(f"发现 {len(report['sources'])} 个记忆来源。")
 
@@ -225,6 +368,9 @@ class FirstUseDialog(QDialog):
         dialog = QDialog(self)
         dialog.setWindowTitle("登记其他 AI")
         form = QFormLayout(dialog)
+        form.setContentsMargins(16, 16, 16, 16)
+        form.setVerticalSpacing(12)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         name, exe, folder = QLineEdit(), QLineEdit(), QLineEdit()
         form.addRow("名称", name)
         for label, field, directory in (("程序（可选）", exe, False), ("记忆目录（可选）", folder, True)):
@@ -243,6 +389,8 @@ class FirstUseDialog(QDialog):
         form.addRow(buttons)
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
+        if self.reader is not None:
+            translate_widgets(dialog, self.reader.language)
         if dialog.exec():
             try:
                 first_use.register(self.project, name.text(), exe.text().strip(), folder.text().strip())

@@ -442,6 +442,9 @@ def export_to_pool(entry, pool_root, folder):
         "exported_at": _iso(),
         "source_entry_id": entry.get("entry_id") or entry.get("id"),
     }
+    if entry.get("harness_sources"):
+        data["harness_sources"] = sorted({s for s in entry["harness_sources"]
+                                         if isinstance(s,str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9 -]{0,40}",s)})
     raw = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     digest = hashlib.sha256(raw).hexdigest()
     temporary = target.with_name(f".{filename}.{uuid.uuid4().hex}.tmp")

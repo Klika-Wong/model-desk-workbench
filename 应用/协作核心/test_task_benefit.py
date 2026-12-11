@@ -103,6 +103,7 @@ class TaskBenefitTest(unittest.TestCase):
         import re
         chat = AntigravityChat(self.root, self.store)
         chat.session = "session-1"
+        chat.topic = task["id"]
         chat.state.update(phase="ready", model="fixture", models=[dict(id="fixture")])
         with patch("antigravity_acp.check_personal_route"), patch.object(chat, "call") as send:
             args = dict(text="review", session="session-1", model="fixture")

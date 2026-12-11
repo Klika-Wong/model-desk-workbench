@@ -51,7 +51,8 @@ if __name__ == "__main__":
     dist = Path(sys.argv[1]).resolve()
     assert (dist / "index.html").is_file()
     with tempfile.TemporaryDirectory(prefix="workbench-nav-") as directory:
-        roots = [Path(directory) / name for name in ("Alpha", "Beta", "Gamma")]
+        roots = [Path(directory) / 'Alpha', Path(directory) / 'Beta']
+        roots.append(roots[1] / 'Gamma')
         for root in roots:
             root.mkdir()
         add_workspace_root(roots[0], roots[1])
@@ -73,9 +74,13 @@ if __name__ == "__main__":
         original = service.dispatch
         routes = []
         cli_projects = []
+        opened_directories = []
         faults = set()
         def dispatch(method, path, query, data):
             routes.append(path)
+            if path == "projects/open" and method == "POST":
+                opened_directories.append(data["path"])
+                return {"path": data["path"]}
             if path == "gemini/open" and method == "POST":
                 cli_projects.append(data["project"])
                 return {"project": data["project"], "pid": 123}
@@ -93,10 +98,25 @@ if __name__ == "__main__":
         handle.start()
         view.load(QUrl(f"http://127.0.0.1:{handle.port}/?" + urlencode({"nonce":handle.auth_nonce})))
         try:
-            until("document.querySelectorAll('.rail-projects button').length===3 && !!document.querySelector('.hub-path')")
+            until("document.querySelectorAll('.rail-projects .directory-select').length===3 && !!document.querySelector('.hub-path')")
             wait(250)
             assert routes.count("bootstrap")==1
-            js("""window.buttons=Array.from(document.querySelectorAll('.rail-projects button'));
+            from unittest.mock import patch
+            other_chat = service.context(roots[1])["agy"]
+            other_chat.session = "fixture-native"
+            with other_chat.lock:
+                other_chat.state["permissions"] = [dict(id=5, title="Read fixture", detail="git status --short",
+                    options=[dict(id="one", name="Allow", kind="allow_once")])]
+            until("!!document.querySelector('.permission-notice button')")
+            js("document.querySelector('.permission-notice button').click()")
+            until("document.querySelector('.pending-list')?.textContent.includes('git status --short')")
+            assert js("document.querySelector('.pending-list').textContent.includes('Beta')")
+            with patch.object(other_chat, "send") as send:
+                js("document.querySelector('.pending-list button').click()")
+                until("!document.querySelector('.permission-notice')")
+                assert send.call_args.kwargs["result"]["outcome"]["optionId"] == "one"
+            assert service.active_project == roots[0] and not other_chat.state["permissions"]
+            js("""window.buttons=Array.from(document.querySelectorAll('.rail-projects .directory-select'));
                 window.hub=document.querySelector('.workspace-hub');window.empty=0;
                 new MutationObserver(()=>{if(!document.querySelector('.rail-projects button'))empty++})
                   .observe(document.querySelector('.rail-projects'),{childList:true});
@@ -168,12 +188,35 @@ if __name__ == "__main__":
             print("One project list; missing and duplicate paths skipped; task and memory archives accessible", flush=True)
             js("document.querySelector('button[aria-label=模型用量与网关]').click()")
             until("!!document.querySelector('nav[aria-label=全局模型用量与网关]')")
-            js("document.querySelector('nav[aria-label=全局模型用量与网关] button:nth-child(2)').click()")
+            js("[...document.querySelectorAll('nav[aria-label=全局模型用量与网关] button')].find(b=>b.textContent==='网关与代理').click()")
             until("!!document.querySelector('.gateway-settings select')")
             js("window.gatewayPanel=document.querySelector('.gateway-settings'); buttons[1].click()")
             until("!document.querySelector('.main-stack').inert && buttons[1].getAttribute('aria-current')==='true'")
             assert js("gatewayPanel===document.querySelector('.gateway-settings') && !document.querySelector('.hub-path')")
             print("Global gateway tab survived project switch.", flush=True)
+            view.resize(680, 760)
+            until("document.querySelector('.directory-compact-toggle').offsetWidth>0")
+            js("document.querySelector('.directory-compact-toggle').click()")
+            until("document.querySelector('.rail-projects').offsetWidth>0")
+            js("document.querySelector('[aria-label=\"打开文件夹 Gamma\"]').click()")
+            until("document.querySelector('.toast-stack').textContent.includes('已在资源管理器中打开')")
+            assert opened_directories == [str(roots[2])] and service.active_project == roots[1]
+            view.resize(1100, 760)
+            assert js("buttons[2].closest('ul').parentElement.querySelector('.directory-select')===buttons[1]")
+            js("document.querySelector('[aria-label=\"折叠 Beta\"]').click()")
+            until("document.querySelectorAll('.directory-select').length===2")
+            js("document.querySelector('[aria-label=\"展开 Beta\"]').click()")
+            until("document.querySelectorAll('.directory-select').length===3")
+            js("document.querySelector('[aria-label=\"移除目录 Beta\"]').click()")
+            assert js("document.querySelector('.directory-actions p').textContent.includes('1 个已登记子目录')")
+            js("Array.from(document.querySelectorAll('.directory-actions button')).find(b=>b.textContent==='取消').click()")
+            assert service.active_project == roots[1] and len(service.roots()) == 3
+            js("document.querySelector('[aria-label=\"移除目录 Beta\"]').click()")
+            js("Array.from(document.querySelectorAll('.directory-actions button')).find(b=>b.textContent==='确认移除').click()")
+            until("nameNow()==='Alpha' && document.querySelectorAll('.directory-select').length===2")
+            assert roots[1].is_dir() and roots[2].is_dir()
+            assert js("document.querySelectorAll('.rail-projects > ul > li').length===2")
+            print("Nested project retained after parent unmount; active project returned to primary.", flush=True)
         finally:
             view.close()
             view.setUrl(QUrl("about:blank"))

@@ -1,5 +1,5 @@
 export type Config = { host: string; model: string; effort: string };
-export type Project = { name: string; path: string; primary?: boolean };
+export type Project = { name: string; path: string; primary?: boolean; parent_path?: string | null; relative_label?: string; available?: boolean };
 export type PoolEntry = { id: string; host: string; model: string; tier: string; default_effort: string; efforts?: string[]; account_ref: string; priority: number; enabled: boolean; host_installed?: boolean; dispatch_allowed?: boolean; reason?: string; quota_status: string; quota_source?: string; quota_updated_at?: string };
 export type Workflow = { enabled: boolean; paid_allowed: boolean; enforce_paid_budget: boolean; enforce_model_call_limit: boolean; task_budget_cny: number; daily_budget_cny: number; max_model_calls: number; model_scope: string; today_calls_actual?: number; today_tokens_actual?: number };
 export type EvidenceFailure = { at:string; operation:string; process_id:number; path:string; errno:number|null; winerror:number|null };
@@ -10,7 +10,7 @@ export type FileEntry = { path: string; name: string; kind: string; status: stri
 export type FileTree = { entries: FileEntry[]; rules: { directory: string; values: Record<string, unknown>; sources: Record<string, unknown> }; env: { strategy: string; python_executable: string } };
 export type Block = { id: string; tier: number; content: string; chars: number; task_id?: string | null; created_at?: string };
 export type MemoryEntry = { pool_source?: { scope?: string } | null; id: string; stage: string; kind: string; title: string; text: string; actor: string; updated_at: string; pinned: boolean };
-export type StreamEvent = { id: number; type: string; run_id?: string; stage_id?: string; attempt?: number; stream?: string; text?: string; ts?: string; session_id?: string; cwd?: string; exit_code?: number; run?: Run };
+export type StreamEvent = { id: number; type: string; run_id?: string; stage_id?: string; attempt?: number; stream?: string; text?: string; ts?: string; session_id?: string; cwd?: string; exit_code?: number; running?: boolean; run?: Run };
 export type Hour = { hour: number; key: string; model: string; agent: string; value: number | null; quality: string };
 export type UsageDay = { date: string; state: string; actual_total: number | null; has_unknown: boolean; has_estimated: boolean; intensity: number; badge: string; is_today: boolean; shares: { key: string; color: string; fraction: number; value: number }[]; hours: Hour[] };
 export type UsageCalendar = { days: UsageDay[]; groups: { key: string; host: string; model: string; color: string }[]; calls: { id: string; recorded_at: string; agent: string; model: string; outcome: string; duration_ms: number | null; route: unknown; observations: unknown[]; review: unknown }[]; total_records: number };

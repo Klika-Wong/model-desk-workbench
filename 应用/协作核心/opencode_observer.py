@@ -57,3 +57,14 @@ def observe(project, get=api_get):
         result.update(stats=None, sessions=[], usage_status="unavailable")
         result["errors"].append("用量接口读取失败，已有快照保留")
     return result
+
+
+def require_session(project, session, get=api_get):
+    """The native CLI creates absent IDs. Verify the exact session and cwd before resume."""
+    import re
+    if not re.fullmatch(r"ses_[a-zA-Z0-9_-]{1,140}",session):
+        raise ValueError("OpenCode 原生会话 ID 无效")
+    item = get("/api/session/" + session, project).get("data") or {}
+    directory = (item.get("location") or {}).get("directory")
+    if item.get("id") != session or not directory or Path(directory).resolve() != Path(project).resolve():
+        raise ValueError("OpenCode 无法确认此项目的原会话，未发送消息")

@@ -60,6 +60,11 @@ class IndependentAcceptance(unittest.TestCase):
                         names = {tool.name for tool in (await session.list_tools()).tools}
                         self.assertEqual(names, {
                             "workbench_status", "workbench_get",
+                            "workbench_connection", "workbench_handbook", "workbench_task_handoff",
+                            "workbench_invocations", "workbench_skill_catalog", "workbench_shared_catalog",
+                            "workbench_workbuddy_models", "workbench_workbuddy_ask",
+                            "workbench_magpie_skills", "workbench_magpie_set_skill",
+                            "workbench_magpie_image_status", "workbench_magpie_draw", "workbench_magpie_image_result",
                             "workbench_claim", "workbench_submit", "workbench_project_brief",
                             "workbench_context_plan", "workbench_context_read",
                             "workbench_memory_search", "workbench_memory_propose", "workbench_memory_feed",

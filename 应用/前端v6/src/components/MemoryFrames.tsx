@@ -1,9 +1,13 @@
+import { uiText } from '../i18n';
 import { Handle, Position, NodeResizer, type Node, type NodeProps } from '@xyflow/react';
 import { Folder } from 'lucide-react';
 import type { MemoryEntry } from '../types/v6';
 
-export function Frame({data,selected}:NodeProps) {
-  return <div className="studio-frame"><NodeResizer isVisible={selected} minWidth={180} minHeight={90}/><Handle type="target" position={Position.Left}/><Handle type="source" position={Position.Right}/><strong><Folder size={13}/>{String(data.label)}</strong></div>;
+export function frameLabel(id:string,label:string) {
+  return ['frame-parent','frame-public','frame-local','frame-project'].includes(id) ? uiText(label) : label;
+}
+export function Frame({id,data,selected}:NodeProps) {
+  return <div className="studio-frame"><NodeResizer isVisible={selected} minWidth={180} minHeight={90}/><Handle type="target" position={Position.Left}/><Handle type="source" position={Position.Right}/><strong><Folder size={13}/>{frameLabel(id,String(data.label))}</strong></div>;
 }
 export function chain(node:Node,nodes:Node[]) {
   const path:Node[] = [], seen = new Set([node.id]);

@@ -168,6 +168,10 @@ class ShellAlignmentTests(unittest.TestCase):
                 return 0
 
         seen = {"web": False, "native": False}
+        # Each case owns its fake window; a running desktop must not intercept its startup.
+        if sys.platform == "win32":
+            self.enterContext(patch("win32event.CreateEvent", return_value=None))
+            self.enterContext(patch("win32api.GetLastError", return_value=0))
         real_import = builtins.__import__
 
         def fake_import(name, *args, **kwargs):

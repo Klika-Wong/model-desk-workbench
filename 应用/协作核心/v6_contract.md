@@ -95,8 +95,10 @@ Claude Code 的网页设计预览使用 Vite 的 design 模式，在 127.0.0.1:5
 - `POST /api/v6/projects/select`
   请求：`{ "path"?: "...", "pick_dialog"?: true }`
   返回：`{ "ok": true, "active_project": { "name": "...", "path": "..." }, "projects": [...] }`（若用户取消弹窗则返回 `{ "ok": false, "cancelled": true, "error": "已取消选择" }`）
-- `POST /api/v6/projects/remove`
-  请求：`{ "path": "..." }` -> `{ "ok": true, "projects": [...] }`
+- `bootstrap.projects` 为已登记路径的平面列表，附 `parent_path`（最近已登记祖先）、`relative_label`、`primary`、`available`。失效登记可移除。主工作台置顶。
+- `POST /api/v6/projects/open` 接收 `path`，在资源管理器打开已登记目录，返回 `path`。
+- `POST /api/v6/projects/remove` 接收 `path`，仅移除该登记，返回 `active_project` 和 `projects`。移除当前项回到最近可用的已登记祖先或主工作台；子项保留，主工作台不可移除。
+- 当前项目的文件树规则与任务派发按主工作台、已登记祖先、当前项目及项目内目录逐字段覆盖并记录来源。环境在所属顶层登记范围内就近查找。任务与记忆仍按当前项目路径读写。
 
 ### 2.2 统一任务与多阶段 DAG 流水线（Mission Control）
 桌面端的任务写请求（创建、取消和各阶段操作）携带 `expected_project`，值为点击时所属项目的完整路径。服务在调用执行器前核对路径，项目已切换时返回 HTTP 409。旧客户端可省略此字段。
@@ -202,6 +204,8 @@ Claude Code 的网页设计预览使用 Vite 的 design 模式，在 127.0.0.1:5
   - `run_chunk`: `{ "run_id": "...", "stage_id": "...", "attempt": 1, "stream": "stdout" | "stderr" | "thinking" | "tool", "text": "...", "ts": "..." }`
   - `run_updated`: `{ "run": RunItem }`
   - `terminal_chunk`: `{ "session_id": "default", "stream": "stdout" | "stderr" | "system", "text": "...", "cwd": "..." }`
+  - `terminal_started`: 新命令开始时发送 `session_id` 与 `cwd`。
+  - `stream_reset`: 单个订阅者积压超过 512 条或重连游标超出保留范围时，服务端发送当前项目的 `runs` 列表及默认终端的 `terminal`（含 `session_id`、`cwd`、`running`）。客户端替换任务快照，提示跳过的实时输出，随后继续接收事件。事件 ID 标记快照边界；此边界及更早的实时片段均已跳过。读取期间若任务状态变化或终端命令开始、退出，服务端重新取快照。其他订阅者独立消费。
   - `terminal_exit`: `{ "session_id": "default", "exit_code": 0, "cwd": "..." }`
 
 ### 2.4 文件树与目录规则继承
@@ -327,3 +331,43 @@ GET usage/companies/today 按 UTC+8 返回可读取的本机调用。companies �
 ## 本机连接检测
 
 V6 桌面设置按当前 Windows 用户保存开关。开启时后台读取本机诊断，工作台 Codex 阶段在新进程启动前核对冷却期。桌面按需启动用户选择的 Antigravity 程序并核对窗口。检测启用时，底栏提供最近报错入口，合并 Codex 最近 24 小时的 429 和本次桌面会话检测到的异常，按时间倒序展示最多 20 条。
+
+### 项目模型与本机运行
+模型池写操作可传 project 校验项目；catalog-refresh 加 preview=true 仅返回 host 和 models，不启用候选。原调用保持兼容。
+GET machine/resources 返回 cpu_percent、memory_total 和 memory_used（字节），首次 CPU 采样为空。GET machine/harness 返回 installed、running、enabled；POST machine/harness 接收布尔 enabled，仅保存启动偏好。
+GET network/antigravity 返回 gateway、managed、external、available；GET network/antigravity/models 返回本机 Magpie 可选型号。POST network/antigravity 接收 model（目录内型号或 null 恢复原生），返回重新读取的线路状态。
+
+GET network/client-routes 查询各客户端的接口接管记录；GET network/client-models?client= 查询可选兼容型号；POST network/client-routes 接收 client、model（null 表示恢复）。GET/POST network/compatible 读写回环转发目标。密钥只写入，读取返回 authenticated。
+
+GET machine/resources 返回 CPU、物理内存、活动网卡上下行字节/秒、代理模式与端口、最近错误。POST machine/proxy-check 手工测试一个不带用户数据的 HTTPS CONNECT。
+
+GET memory/merge-public?project= 返回只读来源对照 review（文件、相同条目、同题差异、共同引用）并生成预览，POST memory/merge-public 接收 project 和选中 ids，重新校验后写入公共池并返回写入与已存在数量。
+
+项目记忆优先开关：POST memory/priority，字段 project、enabled，回执 enabled。配置读取见 memory/setup 的 priority。
+
+## 项目任务对话
+在 /api/v6/workspace/task-dialogue 下，GET 按 project、task_id 和 host 返回最近 60 轮持久回执；POST 接收 project、task_id、host、model、text 发起任务对话。host 可选 codex（默认）、workbuddy、opencode、claude、gemini。Claude Code 和 Gemini CLI 首轮使用新 UUID，续轮传 --resume 和同一个 UUID，并核对初始化回执。Claude Code 的可写轮次允许在当前工作目录使用文件编辑工具，只读轮次关闭工具。Claude Code 的 ollama/ 前缀仅指向回环 Ollama。未获得有效回复时不录入对比表。OpenCode 续聊前验证会话所属目录，WorkBuddy 使用原生 ACP 的 session/load 并忽略历史回放。Antigravity 沿用 agy/connect 与 agy/prompt。任务和当前项目须一致。首个正文事件记为 first_ms；usage 记录该轮的原生计数。replay 和推理事件不计入首字。恢复同一会话时发送变更块和移除键。相同任务的在途或未知轮次不自动重放。
+
+桌面端 GET agy/pending 汇总已打开会话的待授权操作。POST agy/pending 需携带原项目、会话、请求 ID、标题、详情及本次选择，沿用宿主的有效选项。
+
+GET usage/account-limits 按当前项目返回 Codex 原生窗口读数和 OpenCode 最近同步的预算；实测来源附观测时间。
+
+GET agy/workdirs 列出当前项目及经 Git 确认的工作树。连接时可显式传 workdir；会话恢复按目录与主题匹配。宿主以 --sandbox 启动。未启用系统隔离时，原生文件工具可读取工作树以外的文件。按项目和执行目录登记的 Windows AppContainer 模式使用独立宿主身份、配置目录与会话绑定，禁用通用 MCP。启动或认证失败时不回退。当前工作树内的普通文本读取以宿主隔离令牌打开并校验同一文件句柄。已明确范围的原生文件读取和编辑自动选择 allow_once；混合路径、命令和不明确的工具请求仍须审核。沙箱会话可通过 ACP fs/read_text_file 申请单个非隐藏、单链接的 UTF-8 文件。工作台核对原请求、会话、项目、路径及文件身份后仅回传一次，大小上限为 64 KiB。此操作不修改 ACL，拒绝、取消与重启均不保留许可。scoped 表示当前选择的管线，模型可用性另取决于握手和真实回复。
+
+GET agy/workdirs 只返回允许连接的执行目录。agy/state 的可选 connection_step 区分 authentication、session、catalog 和 ready。桌面同源链接 /desktop/antigravity-login 仅为当前项目、工作树和主题开启原生授权窗口。授权码直接写入此隔离进程的标准输入。 配置无凭据的本机 HTTP 代理后，已隔离目录的主按钮为「通过本地中转连接」（network_route=local-relay），需要可运行的 Node.js。工作台仅为本次会话转发允许的 Google TLS 连接。 已启用系统透明中转时，在隔离目录点击「通过系统路由连接（TUN）」。该连接使用 network_route=system，跳过进程代理，由操作系统决定出口。按钮本身不启停虚拟网卡。
+
+### 历史与缓存
+
+在当前项目调用 `GET history/retention` 或 `GET history/tasks`，可传 query.project。后者按任务/宿主汇总最近 100 组续聊回执，返回 turns、updated_at、消息及增量上下文载荷 bytes、原生 cache_read_tokens 与 cache_write_tokens（缺失为 null）。`POST history/retention` 需 project、mode（manual / quarterly / custom / never）和 days（1–3650）。quarterly 每 3 个自然月运行，保留期为 90 天。自定义的间隔与保留期均为 days。never 取消排期并禁止预览与清理；策略变更后需重新预览。工作台运行中每小时检查已登记项目，重开会补查到期策略。
+
+`POST history/preview` 需 project、days，返回 cutoff、token、eligible、total_bytes 与分类 groups。bytes 是主要记录的载荷大小，不等于释放的磁盘空间。15 分钟内以相同 project、days 和 token 调用 `POST history/cleanup`；过期或候选变化须重做预览。清理已结束 V6 运行及连接器任务、子记录、对话、计量、已关闭反馈、原生统计特征和到期上下文。保留未结束/待审任务、结果未明的轮次、开放工作树、仍引用的原文与采集去重游标。保留外部客户端文件、公开报告、手工归档和持久记忆。
+
+### 客户端密钥绑定
+
+GET / POST network/harness-keys 返回 hosts 列表，各项含 id、label、mode、source、sources（来源的 id 与 label）。POST 接收 host（claude 或 gemini）、mode。auto 指定 source，manual 提交 key，off 清除该绑定。来源按供应商限制，手动密钥使用当前用户的 Windows DPAPI 存放。响应只包含绑定状态和来源标识。工作台沿用已配置的网络代理，密钥只传到相应宿主的新进程，Claude 的 Ollama 模型使用本机认证。云端绑定可能产生供应商费用。
+
+POST workspace/task-dialogue 可传 project、task_id、host、action=reconcile、turn_id，人工确认原生会话已结束后解除最后一轮 pending/unknown。执行仍占用该任务和宿主时返回冲突；保留原文与用量，状态为 reconciled，不触发模型调用。后续相同配置复用已绑定会话并重新提供任务上下文。
+
+Gemini 的 POST workspace/task-dialogue 成功回执包含 requested_model、actual_model 和 model_source。native_session 表示当前项目和完整原生会话 ID 匹配，本次启动后追加的助手记录与可见回复一致。仅有初始化型号时 model_source 为 request_only，actual_model 为空。
+
+history/tasks 的 cache_write_tokens 是本组所有留存轮次的宿主写缓存总量。Claude 的 cache_creation_input_tokens、OpenCode 的 tokens.cache.write 和 WorkBuddy 的 cachedWriteTokens 或原生助手回执可提供该字段，缺失用 null，明确零值保留 0。独立历史补记仅接受相同项目、会话、提示摘要、助手回复和既有计数一致的已完成轮次。清理所属任务时一并清理补充回执。

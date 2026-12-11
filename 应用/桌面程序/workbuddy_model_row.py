@@ -4,14 +4,16 @@ from pathlib import Path
 import sys
 
 from PySide6.QtCore import QProcess, QSettings, QTimer, Qt
-from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QInputDialog, QLabel, QPushButton,
-                               QSizePolicy, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QInputDialog, QLabel, QPushButton,
+                               QVBoxLayout)
+
+from first_use_widgets import ElidedLabel
 
 
-class WorkBuddyModelRow(QWidget):
-    def __init__(self, item, parent):
+class WorkBuddyModelRow(QFrame):
+    def __init__(self, parent=None):
         super().__init__(parent)
-        self.item = item
+        self.setObjectName('ProgramCard')
         self.settings = QSettings("PersonalWorkbench", "DesktopV6")
         self.action = None
         self.picker = None
@@ -24,15 +26,16 @@ class WorkBuddyModelRow(QWidget):
         self.timeout.timeout.connect(self.expire)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(6, 2, 6, 2)
-        layout.setSpacing(2)
+        layout.setContentsMargins(12, 8, 12, 8)
+        layout.setSpacing(5)
         line = QHBoxLayout()
         self.name = QLabel("WorkBuddy")
+        self.name.setObjectName("ProgramName")
         line.addWidget(self.name)
-        self.model = QLabel()
-        self.model.setTextFormat(Qt.TextFormat.PlainText)
-        self.model.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        line.addWidget(self.model, 1)
+        self.availability = QLabel()
+        self.availability.setObjectName("Detail")
+        line.addWidget(self.availability)
+        line.addStretch()
         self.open_button = QPushButton("打开 WorkBuddy")
         self.open_button.clicked.connect(lambda: self.start("open"))
         self.open_button.hide()
@@ -42,28 +45,25 @@ class WorkBuddyModelRow(QWidget):
         self.button.clicked.connect(lambda: self.start("list"))
         line.addWidget(self.button)
         layout.addLayout(line)
+        self.model = ElidedLabel()
+        layout.addWidget(self.model)
         self.notice = QLabel()
+        self.notice.setObjectName("Notice")
         self.notice.setTextFormat(Qt.TextFormat.PlainText)
         self.notice.setWordWrap(True)
         self.notice.hide()
         layout.addWidget(self.notice)
         previous = self.settings.value("workbuddy/lastReadModel", "", type=str)
-        self.model.setText("上次读取：" + previous if previous else "当前型号：未读取")
-        self.model.setToolTip(self.model.text())
-        self.resize_item()
-
-    def resize_item(self):
-        self.layout().invalidate()
-        self.item.setSizeHint(self.sizeHint())
+        self.model.set_value("上次读取：" + previous if previous else "当前型号：未读取")
 
     def message(self, text):
         self.notice.setText(text)
         self.notice.setVisible(bool(text))
-        self.resize_item()
+        self.notice.setToolTip(text)
+        self.updateGeometry()
 
     def record_model(self, name):
-        self.model.setText("当前型号：" + name)
-        self.model.setToolTip(self.model.text())
+        self.model.set_value("当前型号：" + name)
         self.settings.setValue("workbuddy/lastReadModel", name)
 
     def idle(self):

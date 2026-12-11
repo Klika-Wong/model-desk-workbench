@@ -24,7 +24,7 @@ from model_pool import ModelPoolStore
 ZONE = timezone(timedelta(hours=8))
 EFFORTS = {"codex": ["low", "medium", "high", "xhigh"],
            "opencode": ["low", "medium", "high", "xhigh", "max"],
-           "gemini": ["default"], "workbuddy": ["default", "high", "enabled"],
+           "gemini": ["default"], "claude": ["default"], "workbuddy": ["default", "high", "enabled"],
            "local": ["default"]}
 METRICS = ["output_tokens", "input_tokens", "reasoning_tokens",
            "cache_read_tokens", "requests", "duration_ms"]
@@ -86,6 +86,21 @@ class V6Store:
                     PRIMARY KEY(run_id,stage_id));
                 CREATE TABLE IF NOT EXISTS v6_kv (key TEXT PRIMARY KEY, data TEXT NOT NULL);
             """)
+            from task_dialogue import SCHEMA
+            db.execute(SCHEMA)
+        with self.connect(write=True) as db:
+            if 'activity_at' not in {r[1] for r in db.execute('PRAGMA table_info(task_dialogue_turns)')}:
+                db.execute("ALTER TABLE task_dialogue_turns ADD COLUMN activity_at TEXT")
+                db.execute("UPDATE task_dialogue_turns SET activity_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')")
+            db.execute("CREATE TRIGGER IF NOT EXISTS history_dialogue_insert AFTER INSERT ON task_dialogue_turns BEGIN "
+                       "UPDATE task_dialogue_turns SET activity_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=new.id; END")
+            db.execute("CREATE TRIGGER IF NOT EXISTS history_dialogue_finish AFTER UPDATE OF status ON task_dialogue_turns BEGIN "
+                       "UPDATE task_dialogue_turns SET activity_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=new.id; END")
+            db.execute("CREATE TABLE IF NOT EXISTS history_pruned_profiles(key TEXT PRIMARY KEY,ended TEXT NOT NULL)")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS history_skip_expired_profile BEFORE INSERT ON v6_kv
+                WHEN new.key GLOB 'benefit_native_v1:*' AND julianday(json_extract(new.data,'$.end'))<=
+                (SELECT julianday(ended) FROM history_pruned_profiles WHERE key=new.key)
+                BEGIN SELECT raise(IGNORE); END""")
         with self.pool_guard():
             self._recover_projection()
             for name in ("models.json", "workflow.json", "workbuddy.json", "model_pool.json"):
@@ -251,10 +266,11 @@ class V6Store:
         except (OSError, ValueError):
             wb_installed = False
         installed = {"codex": bool(shutil.which("codex.cmd") or shutil.which("codex")),
+                     "claude": bool(shutil.which("claude.exe") or shutil.which("claude.cmd") or shutil.which("claude")),
                      "opencode": oc, "gemini": bool(shutil.which("gemini.cmd") or shutil.which("gemini")),
                      "workbuddy": wb_installed,
                      "local": bool(shutil.which("ollama"))}
-        labels = {"codex": "Codex CLI", "opencode": "OpenCode CLI", "gemini": "Gemini CLI",
+        labels = {"codex": "Codex CLI", "opencode": "OpenCode CLI", "claude": "Claude Code", "gemini": "Gemini CLI",
                   "workbuddy": "WorkBuddy ACP", "local": "Local 7B (Ollama)"}
         return {h: dict(installed=installed[h], label=labels[h], efforts=e) for h, e in EFFORTS.items()}
 

@@ -26,6 +26,13 @@ _COUNTERS = {"input_tokens": "input_tokens", "output_tokens": "output_tokens",
              "cached_input_tokens": "cache_read_tokens"}
 
 
+def _project_key(path):
+    value = os.path.normcase(os.path.abspath(path))
+    if value.startswith("\\\\?\\unc\\"):
+        return "\\\\" + value[8:]
+    return value.removeprefix("\\\\?\\")
+
+
 def _counter(value):
     return value if type(value) is int and value >= 0 else None
 
@@ -107,14 +114,15 @@ class NativeCollector:
         return imported
 
     def _file(self, path):
-        key = "native_scope_cursor_v1:" + digest(str(path))
+        key = "native_scope_cursor_v2:" + digest(str(path))
         state = self.store.get_value(key, {})
         stat = path.stat()
         if not state:
-            old = self.store.get_value("native_cursor:" + digest(str(path)), {})
-            if (old.get("matched") is False and old.get("identity") == [stat.st_dev, stat.st_ino]
-                    and old.get("offset") == stat.st_size):
-                return 0
+            # Retain successful imports; recheck negative matches from older path rules.
+            old = self.store.get_value("native_scope_cursor_v1:" + digest(str(path)), {})
+            if old.get("matched"):
+                state = old
+                self.store.set_value(key, state)
         identity = [stat.st_dev, stat.st_ino]
         if state.get("identity") != identity or stat.st_size < state.get("offset", 0):
             state = dict(offset=0, identity=identity, matched=False, totals={})
@@ -150,8 +158,7 @@ class NativeCollector:
                 payload = event.get("payload") or {}
                 if kind == b"session_meta":
                     cwd = payload.get("cwd")
-                    state["matched"] = bool(cwd and os.path.normcase(os.path.abspath(cwd)) ==
-                                            os.path.normcase(str(self.store.project)))
+                    state["matched"] = bool(cwd and _project_key(cwd) == _project_key(self.store.project))
                     state["session_id"] = str(payload.get("id") or digest(str(path)))[:128]
                     state["model"] = payload.get("model") or "unknown"
                     profile.update(sid=state["session_id"], agent="codex",
@@ -292,6 +299,8 @@ class NativeCollector:
             return 0
         added = 0
         profile = dict(agent=agent)
+        owner_session = None
+        workbench_owned = False
         with path.open(encoding="utf-8-sig") as stream, self.store.ledger.exchange.connect() as db:
             turns = set()
             turn = None
@@ -311,6 +320,9 @@ class NativeCollector:
                 if agent == "gemini":
                     if row.get("sessionId"):
                         session_id = row["sessionId"]
+                    if session_id and session_id != owner_session:
+                        owner_session = session_id
+                        workbench_owned = bool(self.store.get_value("native_owner:" + session_id))
                     records = (row.get("$set") or {}).get("messages", [row])
                 else:
                     records = [row]
@@ -366,10 +378,15 @@ class NativeCollector:
                     if datetime.fromisoformat(ts.replace("Z", "+00:00")).tzinfo is None:
                         continue
                     event_id = agent + "-native-" + digest([session_id, ident])[:48]
+                    if workbench_owned:
+                        profile["exclude"] = True
+                        continue
                     inserted = self._record(event_id, msg.get("model"), ts, values, session_id, agent, db)
                     added += inserted
                     if turn and not inserted and not missing:
                         row = db.execute("SELECT result FROM call_records WHERE id=?", (event_id,)).fetchone()
+                        if row is None:  # expired native observation
+                            continue
                         previous = json.loads(row[0])
                         changed = False
                         for observation in previous["observations"]:
@@ -379,7 +396,7 @@ class NativeCollector:
                                 changed = True
                         if changed:
                             db.execute("UPDATE call_records SET result=? WHERE id=?", (dumps(previous), event_id))
-                    if turn:
+                    if turn and db.execute("SELECT 1 FROM call_records WHERE id=?",(event_id,)).fetchone():
                         db.execute("INSERT OR IGNORE INTO agy_turn_calls VALUES(?,?)", (event_id, turn))
         if session_id and not owned_only:
             self.store.set_value(PREFIX + agent + ":" + session_id, dict(profile, sid=session_id))

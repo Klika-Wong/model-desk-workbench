@@ -25,7 +25,7 @@ from workspace_tree import resolve_effective_rules
 from v6_store import V6Store, dependencies, digest, dumps, now, safe_relative
 
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-TOKEN_FIELDS = ("input_tokens", "output_tokens", "reasoning_tokens", "cache_read_tokens")
+TOKEN_FIELDS = ("input_tokens", "output_tokens", "reasoning_tokens", "cache_read_tokens", "cache_write_tokens")
 
 
 class EventBus:
@@ -33,8 +33,9 @@ class EventBus:
     def __init__(self, history_size=512):
         self.lock = threading.RLock()
         self.clients = set()
-        self.history = deque(maxlen=history_size)
+        self.history = deque(maxlen=max(1, history_size))
         self.serial = 0
+        self.state_serial = 0
         self.closed = threading.Event()
 
     def close(self):
@@ -43,16 +44,48 @@ class EventBus:
     def publish(self, event, data):
         with self.lock:
             self.serial += 1
+            if event in ("run_updated", "terminal_started", "terminal_exit"):
+                self.state_serial = self.serial
             message = {"event": event, "data": data, "id": str(self.serial)}
             self.history.append(message)
             for target in tuple(self.clients):
-                target.put_nowait(message)
+                try:
+                    target.put_nowait(message)
+                except queue.Full:
+                    self._reset(target)
             return message
 
-    def subscribe(self, last_id=None):
-        target = queue.Queue()
+    @staticmethod
+    def _drain(target):
+        while True:
+            try:
+                target.get_nowait()
+            except queue.Empty:
+                break
+
+    def _reset(self, target):
+        self._drain(target)
+        target.put_nowait({"event": "stream_reset", "data": {}, "id": str(self.serial)})
+
+    def _recover(self, target, snapshot):
         with self.lock:
-            if last_id is not None:
+            version = self.state_serial
+        data = snapshot()
+        with self.lock:
+            if version != self.state_serial:
+                # A durable update crossed the read. Retry without blocking publishers.
+                self._reset(target)
+                return None
+            self._drain(target)
+            return {"event": "stream_reset", "data": data, "id": str(self.serial)}
+
+    def subscribe(self, last_id=None):
+        target = queue.Queue(maxsize=self.history.maxlen)
+        with self.lock:
+            oldest = int(self.history[0]["id"]) if self.history else self.serial + 1
+            if last_id and not oldest - 1 <= int(last_id) <= self.serial:
+                self._reset(target)
+            elif last_id:
                 for event in self.history:
                     if int(event["id"]) > int(last_id):
                         target.put_nowait(event)
@@ -63,7 +96,7 @@ class EventBus:
         with self.lock:
             self.clients.discard(target)
 
-    async def events(self, request):
+    async def events(self, request, snapshot):
         target = self.subscribe(request.headers.get("last-event-id"))
         last_ping = time.monotonic()
         try:
@@ -71,6 +104,10 @@ class EventBus:
             while not self.closed.is_set() and not await request.is_disconnected():
                 try:
                     item = target.get_nowait()
+                    if item["event"] == "stream_reset":
+                        item = await asyncio.to_thread(self._recover, target, snapshot)
+                        if item is None:
+                            continue
                     yield dict(item, data=dumps(item["data"]))
                 except queue.Empty:
                     if time.monotonic() - last_ping >= 15:
@@ -100,6 +137,9 @@ def kill_process_tree(proc):
 
 
 def _spawn(command, cwd, env=None):
+    if env is None:
+        from harness_keys import isolate_environment
+        env = isolate_environment(os.environ)
     return subprocess.Popen(command, cwd=str(cwd), env=env, stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                             encoding="utf-8", errors="replace", bufsize=1, creationflags=FLAGS,
@@ -123,6 +163,51 @@ def _readers(proc):
     return events, threads
 
 
+def codex_usage_before_resume(session, home=None):
+    """Read the last native total before dispatch, including any intervening native turns."""
+    from datetime import datetime, timezone
+    location = Path(home or os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    try:
+        ident = uuid.UUID(session)
+        if str(ident) != session:
+            return {}
+        born = datetime.fromtimestamp((ident.int >> 80) / 1000, tz=timezone.utc)
+        folders = {location / "sessions" / d.strftime("%Y/%m/%d") for d in (born, born.astimezone())}
+        pattern = "*-" + session + ".jsonl"
+        file = next((p for folder in folders for p in folder.glob(pattern)), None)
+        if file is None:
+            file = next((location / "sessions").glob("*/*/*/" + pattern), None)
+        if file is None:
+            return {}
+        with file.open("rb") as source:
+            source.seek(0, 2)
+            start = max(0, source.tell() - 1024 * 1024)
+            source.seek(start)
+            if start:
+                source.readline(1024 * 1024)
+            lines = source.read(1024 * 1024).splitlines()
+        for raw in reversed(lines):
+            if b'"token_count"' not in raw:
+                continue
+            event = json.loads(raw)
+            payload = event.get("payload") or {}
+            if event.get("type") == "event_msg" and payload.get("type") == "token_count":
+                counters = (payload.get("info") or {}).get("total_token_usage")
+                if isinstance(counters, dict):
+                    result = dict.fromkeys(TOKEN_FIELDS)
+                    StreamingExecutor._usage_add(result, counters)
+                    return result
+    except (OSError, ValueError, OverflowError, TypeError):
+        pass
+    return {}
+
+
+def codex_turn_usage(total, before):
+    return {key: value - before[key] if type(value) is int and
+            type(before.get(key)) is int and value >= before[key] else None
+            for key, value in total.items()}
+
+
 class StreamingExecutor:
     """runner_override uses this signature: (selection, cwd, prompt, emit,
     cancel_event, read_only=False, on_native_session=None) -> result dict.
@@ -132,9 +217,16 @@ class StreamingExecutor:
         self.workbuddy_config = workbuddy_config
 
     def __call__(self, selection, cwd, prompt, emit, cancel_event, *,
-                 read_only=False, on_native_session=None):
+                 read_only=False, on_native_session=None, resume_id="", prepared_context=False, on_dispatch=None):
         host, model, effort = (selection[k] for k in ("host", "model", "effort"))
-        if read_only:
+        from project_memory_priority import GUIDE, enabled
+        if not prepared_context and host != "local" and enabled(Path(cwd)):
+            prompt = GUIDE + "\n\n" + prompt
+        if host=="claude" or (host=="gemini" and prepared_context):
+            from cli_dialogue import run
+            return run(selection,cwd,prompt,emit,cancel_event,read_only=read_only,resume_id=resume_id,
+                       bind=on_native_session,on_dispatch=on_dispatch)
+        if read_only and not (prepared_context and (resume_id or host=="opencode")):
             prompt = "只读独立审查：不得修改任何文件、不得运行写入命令。\n" + prompt
         if host == "workbuddy":
             return self._workbuddy(selection, cwd, prompt, emit, cancel_event)
@@ -150,6 +242,7 @@ class StreamingExecutor:
             return dict(ok=not cancel_event.is_set(), output=output, usage={
                 "input_tokens": data.get("prompt_eval_count"), "output_tokens": data.get("eval_count")})
         env = stage_executors._opencode_proxy_env()
+        bound_output = None
         if host == "codex":
             from workbench_health import guard_codex
             guard_codex()
@@ -160,25 +253,48 @@ class StreamingExecutor:
                        "read-only" if read_only else "workspace-write", "-C", str(cwd),
                        "-m", model, "-c", "mcp_servers={}", "-c",
                        f'model_reasoning_effort="{effort}"', "-"]
+            if resume_id:
+                if not re.fullmatch(r"[a-fA-F0-9-]{32,36}",resume_id):
+                    raise ValueError("Codex 会话标识无效")
+                command = [executable,"exec","-s","read-only" if read_only else "workspace-write",
+                           "-C",str(cwd),"resume","--json","--skip-git-repo-check","-m",model,
+                           "-c","mcp_servers={}","-c",f'model_reasoning_effort="{effort}"',resume_id,"-"]
         elif host == "opencode":
+            if resume_id:
+                from opencode_observer import require_session
+                require_session(cwd, resume_id)
             switch = stage_executors.mss.build_switch_spec("opencode", "worker", model, effort)
             command = [stage_executors.resolve_opencode_cli(), "run", "--format", "json",
-                       *switch["cli_args"], prompt]
+                       *switch["cli_args"], *(["--session", resume_id] if resume_id else []), "--", prompt]
             if read_only:
                 env["OPENCODE_PERMISSION"] = dumps({"*": "deny", "read": "allow", "glob": "allow", "grep": "allow"})
         elif host == "gemini":
-            executable = shutil.which("gemini.cmd") or shutil.which("gemini")
-            if not executable:
-                raise FileNotFoundError("Gemini CLI 未安装")
-            command = [executable, "--model", model, "--output-format", "stream-json",
-                       "--approval-mode", "default", "--prompt", prompt]
+            from harness_keys import BoundOutput, launch_env
+            base = env
+            env = launch_env(host, base)
+            bound_output = BoundOutput(host, base, env)
+            from cli_dialogue import executable as host_command
+            gemini_command = host_command("gemini")
+            # Claim the fresh session before the CLI can publish its first native usage row.
+            gemini_session = str(uuid.uuid4())
+            if on_native_session:
+                on_native_session(gemini_session)
+            command = [*gemini_command, "--session-id", gemini_session, "--model", model, "--output-format", "stream-json",
+                       "--approval-mode", "default"]
         else:
             raise ValueError("不支持的执行宿主")
+        before = codex_usage_before_resume(resume_id) if host == "codex" and resume_id else None
+        native_confirmed = False
+        turn_completed = False
         proc = _spawn(command, cwd, env)
         events, readers = _readers(proc)
-        if host == "codex":
+        if on_dispatch:
+            on_dispatch()
+        if host in ("codex", "gemini"):
             def write_prompt():
                 try:
+                    if host == "gemini":
+                        proc.stdin.reconfigure(newline="")
                     proc.stdin.write(prompt)
                     proc.stdin.close()
                 except (OSError, ValueError):
@@ -189,11 +305,13 @@ class StreamingExecutor:
         output, errors = [], []
         usage = {k: None for k in TOKEN_FIELDS}
         seen_usage = set()
+        open_code_missing_write = False
         item_lengths = {}
         ended = set()
         started = time.monotonic()
         failure = ""
         reconnect_error = ""
+        unavailable = ""
         try:
             while len(ended) < 2:
                 if cancel_event.is_set():
@@ -210,20 +328,36 @@ class StreamingExecutor:
                     ended.add(stream)
                     continue
                 if stream == "stderr":
+                    if bound_output:
+                        line = bound_output.clean(line)
                     errors.append(line)
                     emit("stderr", line)
                     continue
                 try:
                     event = json.loads(line)
                 except ValueError:
-                    emit("tool", line)
+                    emit("tool", bound_output.clean(line) if bound_output else line)
                     continue
                 kind = event.get("type", "")
-                if kind == "thread.started" and on_native_session:
-                    on_native_session(event.get("thread_id", ""))
+                if host == "gemini" and kind == "init" and event.get("session_id") != gemini_session:
+                    raise ValueError("Gemini 初始化了不同的原生会话")
+                if kind == "thread.started" and host == "codex":
+                    sid = event.get("thread_id", "")
+                    if resume_id and sid != resume_id:
+                        raise ValueError("Codex 恢复了不同的原生会话")
+                    if on_native_session:
+                        on_native_session(sid)
+                    native_confirmed = bool(sid)
                 if kind in ("error", "turn.failed"):
                     detail = event.get("error") or event.get("message") or event
                     message = dumps(detail) if isinstance(detail, dict) else str(detail)
+                    if bound_output:
+                        message = bound_output.clean(message)
+                    if host=="opencode" and not output:
+                        if "provider.no-route" in message or "Model unavailable" in message or "Variant unavailable" in message:
+                            unavailable = "OpenCode 无法使用所选模型或强度。"
+                        elif "Workspace access denied" in message:
+                            unavailable = "OpenCode 服务拒绝此工作区访问所选模型。"
                     if host == "codex" and kind == "error" and message.startswith("Reconnecting..."):
                         reconnect_error = message
                     else:
@@ -244,26 +378,38 @@ class StreamingExecutor:
                     elif item:
                         channel, text = "tool", dumps(item) + "\n"
                     if kind == "turn.completed":
+                        turn_completed = True
                         reconnect_error = ""
                     raw_usage = event.get("usage")
                     if isinstance(raw_usage, dict) and kind == "turn.completed":
                         self._usage_add(usage, raw_usage)
                 elif host == "opencode":
                     part = event.get("part") or {}
+                    ident = event.get("sessionID") or part.get("sessionID")
+                    if ident and on_native_session and not native_confirmed:
+                        on_native_session(ident)
+                        native_confirmed = ident
+                    if native_confirmed and ident and ident != native_confirmed:
+                        raise ValueError("OpenCode 事件属于其他会话")
                     if kind in ("text", "reasoning"):
                         text = str(part.get("text") or event.get("text") or "")
                         channel = "thinking" if kind == "reasoning" else "stdout"
                     elif kind in ("tool_use", "tool", "step_start"):
                         channel, text = "tool", dumps(part) + "\n"
                     if kind == "step_finish":
+                        turn_completed = True
                         identity = part.get("id") or digest(event)
                         if identity not in seen_usage:
                             seen_usage.add(identity)
                             tokens = part.get("tokens") or {}
+                            cache = tokens.get("cache") or {}
+                            if type(cache.get("write")) is not int or cache["write"] < 0:
+                                open_code_missing_write = True
                             self._usage_add(usage, dict(input_tokens=tokens.get("input"),
                                                        output_tokens=tokens.get("output"),
                                                        reasoning_tokens=tokens.get("reasoning"),
-                                                       cache_read_tokens=(tokens.get("cache") or {}).get("read")))
+                                                       cache_read_tokens=cache.get("read"),
+                                                       cache_write_tokens=cache.get("write")))
                 else:
                     if kind == "message" and event.get("role") == "assistant":
                         text = str(event.get("content") or "")
@@ -274,25 +420,42 @@ class StreamingExecutor:
                         self._usage_add(usage, dict(input_tokens=stats.get("input_tokens"),
                                                    output_tokens=stats.get("output_tokens")))
                         if event.get("error"):
-                            failure = dumps(event["error"])
+                            failure = bound_output.clean(dumps(event["error"]))
+                if text and bound_output:
+                    text = bound_output.feed(text) if channel == "stdout" else bound_output.clean(text)
                 if text:
                     emit(channel, text)
                     if channel == "stdout":
                         output.append(text)
+            if bound_output:
+                tail = bound_output.finish()
+                if tail:
+                    emit("stdout", tail)
+                    output.append(tail)
             code = proc.wait(timeout=5)
         finally:
             kill_process_tree(proc)
             for worker in readers:
                 worker.join(2)
+        if open_code_missing_write:
+            usage["cache_write_tokens"] = None
+        if host == "codex" and prepared_context and not (native_confirmed and turn_completed):
+            failure = failure or "Codex 原生会话或完成事件未确认，结果未知"
+        if host == "opencode" and prepared_context and not (native_confirmed and turn_completed):
+            failure = failure or "OpenCode 未确认本轮完成，需检查原生会话"
+        if before is not None:
+            usage = codex_turn_usage(usage, before)
         failure = failure or reconnect_error
         return dict(ok=code == 0 and not failure and not cancel_event.is_set(), output="".join(output),
                     stderr="".join(errors), error=failure or ("" if code == 0 else "".join(errors) or f"{host} exit={code}"),
-                    usage=usage, cancelled=cancel_event.is_set(), result_unknown=bool(reconnect_error) or "结果未知" in failure)
+                    unavailable=unavailable, usage=usage, cancelled=cancel_event.is_set(), result_unknown=bool(reconnect_error) or "结果未知" in failure)
 
     @staticmethod
     def _usage_add(target, source):
         for key in TOKEN_FIELDS:
             value = source.get(key)
+            if key == "cache_read_tokens" and value is None:
+                value = source.get("cached_input_tokens")
             if key == "reasoning_tokens" and value is None:
                 value = source.get("reasoning_output_tokens")
             if type(value) is int and value >= 0:
@@ -352,7 +515,8 @@ def review_payload(stage, evidence):
 
 
 class RunManager:
-    def __init__(self, store, bus=None, *, runner_override=None):
+    def __init__(self, store, bus=None, *, runner_override=None, inherited_roots=None):
+        self.inherited_roots = inherited_roots
         self.store = store
         self.bus = bus or EventBus()
         self.executor = runner_override or StreamingExecutor(store.cards.get_workbuddy_config)
@@ -570,7 +734,7 @@ class RunManager:
                 self._derive(r)
             self._update(run_id, fail)
 
-    def _call(self, run, stage, prompt, cancel, *, read_only=False):
+    def _call(self, run, stage, prompt, cancel, *, read_only=False, context_blocks=None, followup=""):
         logical_id = "call-" + uuid.uuid4().hex
         attempts = []
         chunks, errors = [], []
@@ -587,25 +751,54 @@ class RunManager:
             cid = logical_id + "-" + str(len(attempts) + 1)
             # Gate and ledger reservation share the project lock; concurrent V6
             # starts see the in-progress invocation before they can pass a limit.
+            turn = None
+            forwarded = prompt
+            options = {}
+            cwd = Path(run["worktree_path"] or self.store.project)
             with self.store.pool_guard():
-                with self.store.connect(write=True):
-                    if cancel.is_set():
-                        return dict(ok=False, cancelled=True, error="用户取消运行")
-                    decision = self.store.gate(**{k: selection[k] for k in ("host", "model", "effort", "account_ref")})
-                    if not decision["allow"]:
-                        return dict(ok=False, error=decision["reason"])
-                    self.store.ledger.begin(cid, dict(task_id=f"{rid}:{sid}", phase="review" if read_only else "implement",
+                if cancel.is_set():
+                    return dict(ok=False, cancelled=True, error="用户取消运行")
+                gate = self.store.gate(**{k:selection[k] for k in ("host","model","effort","account_ref")})
+                if not gate["allow"]:
+                    return dict(ok=False, error=gate["reason"])
+                if context_blocks is not None and selection["host"] == "codex" and isinstance(self.executor, StreamingExecutor):
+                    from task_dialogue import Turn
+                    from project_memory_priority import GUIDE, enabled
+                    blocks = dict(context_blocks)
+                    if enabled(cwd):
+                        blocks["memory-route"] = GUIDE
+                    try:
+                        turn = Turn(self.store, f"{rid}:{sid}", "codex", selection["model"], followup, blocks,
+                                    role="implement", scope=dumps([str(cwd.resolve()),selection["account_ref"],"workspace-write"]))
+                    except ValueError as exc:
+                        return dict(ok=False, error=str(exc), result_unknown=True)
+                    forwarded = turn.prompt
+                    options = dict(resume_id=turn.native, prepared_context=True)
+                self.store.ledger.begin(cid, dict(task_id=f"{rid}:{sid}", phase="review" if read_only else "implement",
                         attempt=len(attempts) + 1, agent=selection["host"], model=selection["model"],
-                        usage_profile="v6-native-stream", record_origin="instrumented", prompt_digest=digest(prompt)))
+                        usage_profile="v6-native-stream", record_origin="instrumented", prompt_digest=digest(forwarded)))
             started = time.monotonic()
             try:
-                result = self.executor(selection, Path(run["worktree_path"] or self.store.project), prompt, emit, cancel,
-                                       read_only=read_only,
-                                       on_native_session=lambda ident: self.store.set_value("native_owner:" + ident, cid))
+                def bind(ident):
+                    if turn:
+                        turn.bind(ident)
+                    self.store.set_value("native_owner:" + ident, cid)
+
+                def publish(stream, chunk):
+                    if turn and stream == "stdout":
+                        turn.visible(chunk)
+                    emit(stream, chunk)
+
+                result = self.executor(selection, cwd, forwarded, publish, cancel,
+                                       read_only=read_only, on_native_session=bind, **options)
                 if not isinstance(result, dict):
                     raise ValueError("执行器返回值不是对象")
             except Exception as exc:
                 result = dict(ok=False, output="", error=f"{type(exc).__name__}: {exc}")
+            if turn:
+                if not result.get("ok"):
+                    result["result_unknown"] = True
+                turn.finish("completed" if result.get("ok") else "unknown", result.get("usage"))
             duration = round((time.monotonic() - started) * 1000)
             attempts.append((cid, result, duration, dict(selection)))
             return result
@@ -656,29 +849,42 @@ class RunManager:
                 folder = folder.parent
             folders.add(folder)
         rules = []
+        ancestors = self.inherited_roots(self.store.project) if self.inherited_roots else ()
         for folder in sorted(folders):
-            effective = resolve_effective_rules(self.store.project, folder.as_posix())
+            effective = resolve_effective_rules(self.store.project, folder.as_posix(), inherited_roots=ancestors)
             rules.append({key: effective[key] for key in ("directory", "sources", "values")})
         prompt += "\n[工作区配置与来源]\n" + dumps(rules)
+        blocks = {"goal": stage["prompt"], "expected-artifacts": dumps(stage["expected_artifacts"])}
+        blocks.update({"rules/"+rule["directory"]: dumps(rule) for rule in rules})
         audit = dict(at=now(), blocks=[], rules=rules, upstream=dependencies(stage))
         from shared_memory import pinned_context
         shared = pinned_context(self.store.memory)
         if shared:
+            blocks.update({"memory/"+entry["id"]: dumps(entry) for entry in shared})
             audit["shared_memory"] = shared
             prompt += "\n[项目已确认的常驻记忆]\n" + dumps(shared)
         for bid in stage["context_block_ids"]:
             block = self.store.archive.expand(bid)
+            blocks["context/"+bid] = block["content"]
             audit["blocks"].append(dict(id=bid, tier=block["tier"], source_ids=block["source_ids"],
                                         label=self.store.get_value("context_source:" + bid, ""),
                                         chars=len(block["content"]), sha256=digest(block["content"])))
             prompt += f"\n[context {bid} tier={block['tier']}]\n{block['content']}"
         for upstream in run["stages"]:
             if upstream["stage_id"] in dependencies(stage):
-                prompt += "\n[上游已人工验收通过]\n" + dumps({
+                content = dumps({
                     "stage_id": upstream["stage_id"], "handoff_sha256": upstream["handoff_sha256"],
                     "changed_files": upstream["changed_files"], "output": upstream["output"]})
+                blocks["upstream/"+upstream["stage_id"]] = content
+                prompt += "\n[上游已人工验收通过]\n" + content
         self._update(rid, lambda r: self._stage(r, sid).update(input_audit=audit))
-        result = self._call(run, stage, prompt, cancel)
+        followup = ("请先检查已有产物并按本轮要求修正。\n" + dumps(stage["retry_context"])
+                    if stage.get("retry_context") else "请按阶段目标和验收要求执行。")
+        result = self._call(run, stage, prompt, cancel, context_blocks=blocks, followup=followup)
+        if not result.get("ok") and not cancel.is_set():
+            from network_monitor import execution_failure
+            execution_failure(stage["host"] if stage["host"] in ("workbuddy","codex","gemini","opencode","local") else "task",
+                              result.get("error") or result.get("stderr"))
         evidence_error = ""
         failure = None
         try:
@@ -1020,8 +1226,16 @@ class TerminalManager:
                 self.bus.publish("terminal_exit", dict(session_id=session_id, exit_code=code, cwd=state["cwd"]))
             worker = threading.Thread(target=collect, daemon=True)
             state["thread"] = worker
+            self.bus.publish("terminal_started", dict(session_id=session_id, cwd=starting_cwd))
             worker.start()
             return dict(started=True, cwd=starting_cwd)
+
+    def status(self, session_id):
+        with self.lock:
+            state = self.sessions.get(session_id, {})
+            proc = state.get("proc")
+            return dict(session_id=session_id, cwd=state.get("cwd", str(self.project)),
+                        running=proc is not None and proc.poll() is None)
 
     def _chunk(self, sid, state, stream, text):
         self.bus.publish("terminal_chunk", dict(session_id=sid, stream=stream, text=text, cwd=state["cwd"]))

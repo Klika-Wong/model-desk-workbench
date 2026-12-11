@@ -36,15 +36,14 @@ def validated_network(mode=None, port=None, gateway=None):
 
 def network_state():
     root = settings_dir()
-    defaults = dict(mode="system", port=7890, gateway=False)
+    defaults = dict(mode="local", port=7897, gateway=False)
     try:
         record = json.loads((root / "network.json").read_text(encoding="utf-8-sig"))
         return validated_network(**record), ""
     except FileNotFoundError:
-        defaults["gateway"] = (root / "magpie-key.dpapi").is_file()
         return defaults, ""
     except (OSError, ValueError, TypeError):
-        return defaults, "网络配置无法读取，已临时使用系统代理并关闭桌面网关。请核对后保存设置。"
+        return defaults, "网络配置无法读取，已临时使用本地代理并关闭桌面网关。请核对后保存设置。"
 
 
 def network():
@@ -85,13 +84,14 @@ def windows_proxy_bypass():
 def proxy_env():
     from urllib.request import getproxies
     config = network()
-    env = os.environ.copy()
+    from harness_keys import isolate_environment
+    env = isolate_environment(os.environ)
     values = getproxies() if config["mode"] == "system" else {}
     if os.name == "nt" and values.get("no") and not any(values.get(k) for k in ("http", "https", "all")):
         from urllib.request import getproxies_registry
         values = {**getproxies_registry(), **values}
     if config["mode"] == "local":
-        values = dict.fromkeys(("http", "https"), "http://127.0.0.1:" + str(config["port"]))
+        values = dict.fromkeys(("http", "https", "all"), "http://127.0.0.1:" + str(config["port"]))
     for key in list(env):
         if key.lower() in ("http_proxy", "https_proxy", "all_proxy", "no_proxy"):
             del env[key]
