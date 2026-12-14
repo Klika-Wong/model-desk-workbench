@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFrame, QHB
                                QVBoxLayout)
 
 from first_use_widgets import ElidedLabel
+from interface_language import english
 
 
 class WorkBuddyModelRow(QFrame):
@@ -53,22 +54,40 @@ class WorkBuddyModelRow(QFrame):
         self.notice.setWordWrap(True)
         self.notice.hide()
         layout.addWidget(self.notice)
-        previous = self.settings.value("workbuddy/lastReadModel", "", type=str)
-        self.model.set_value("上次读取：" + previous if previous else "当前型号：未读取")
+        self.model_name = self.settings.value("workbuddy/lastReadModel", "", type=str)
+        self.model_prefix = "上次读取："
+        self.notice_text = ""
+        self.set_language("zh-CN")
+
+    def text(self, phrase):
+        return english().get(phrase, phrase) if self.language == "en" else phrase
+
+    def set_language(self, language):
+        self.language = language
+        self.model.set_value(self.text(self.model_prefix) + self.model_name if self.model_name else self.text("当前型号：未读取"))
+        self.button.setText(self.text("正在同步…" if self.action else "切换型号"))
+        self.message(self.notice_text)
+        if self.picker is not None:
+            self.picker.setWindowTitle(self.text("切换 WorkBuddy 型号"))
+            self.picker.setLabelText(self.text("当前型号：") + self.model_name)
 
     def message(self, text):
+        self.notice_text = text
+        text = self.text(text)
         self.notice.setText(text)
         self.notice.setVisible(bool(text))
         self.notice.setToolTip(text)
         self.updateGeometry()
 
     def record_model(self, name):
-        self.model.set_value("当前型号：" + name)
+        self.model_name = name
+        self.model_prefix = "当前型号："
+        self.model.set_value(self.text(self.model_prefix) + name)
         self.settings.setValue("workbuddy/lastReadModel", name)
 
     def idle(self):
         self.action = None
-        self.button.setText("切换型号")
+        self.button.setText(self.text("切换型号"))
         self.button.setEnabled(True)
 
     def start(self, action, choice=None):
@@ -77,7 +96,7 @@ class WorkBuddyModelRow(QFrame):
         self.action = action
         self.timed_out = False
         self.button.setEnabled(False)
-        self.button.setText("正在同步…")
+        self.button.setText(self.text("正在同步…"))
         self.open_button.hide()
         self.message("")
         script = Path(__file__).resolve().parents[1] / "协作核心" / "workbuddy_gui.py"
@@ -133,13 +152,13 @@ class WorkBuddyModelRow(QFrame):
                 self.message("WorkBuddy 未列出可选型号。")
                 return
             self.action = "choose"
-            self.button.setText("正在同步…")
+            self.button.setText(self.text("正在同步…"))
             self.button.setEnabled(False)
             picker = QInputDialog(self)
             self.picker = picker
             picker.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-            picker.setWindowTitle("切换 WorkBuddy 型号")
-            picker.setLabelText("当前型号：" + current)
+            picker.setWindowTitle(self.text("切换 WorkBuddy 型号"))
+            picker.setLabelText(self.text("当前型号：") + current)
             picker.setComboBoxItems(options)
             selected = result.get("selected") if result.get("selected") in options else current
             combo = picker.findChild(QComboBox)

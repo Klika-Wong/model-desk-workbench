@@ -316,6 +316,13 @@ class CallLedger:
                     coverage="instrumented entries only", total=total, limit=limit, offset=offset, calls=calls)
 
 
+def executed_candidates(attempts):
+    if not isinstance(attempts, list):
+        return []
+    return [a for a in attempts if isinstance(a, dict) and a.get("outcome") != "blocked"
+            and all(isinstance(a.get(k), str) and a[k] for k in ("host", "model"))]
+
+
 def comparison_key(record, *, usage=False):
     """Unknown controls cannot form a controlled A/B cohort. No winner inference."""
     metadata = record["metadata"]
@@ -323,6 +330,11 @@ def comparison_key(record, *, usage=False):
         return None
     key = tuple(metadata[k] for k in CONTROLS)
     if usage:
+        attempts = executed_candidates(record["result"].get("failover_attempts"))
+        if metadata.get("record_origin") == "single_run" and any(
+            (a["host"], a["model"]) != (metadata["agent"], metadata["model"]) for a in attempts
+        ):
+            return None
         if not metadata.get("version"):
             return None
         return key + (metadata["usage_profile"], metadata["model"], metadata["version"])

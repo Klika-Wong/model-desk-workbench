@@ -323,7 +323,7 @@ html[data-theme="light"] .mission { --amber:#805617; --green:#186949; --muted:#5
 .project-detail-row[data-state=failed] span{color:var(--danger,#cf5353)}
 
 .atlas-filters{max-width:100%}
-.atlas-filters select[aria-label="项目范围"]{width:16rem;max-width:100%;text-overflow:ellipsis}
+.atlas-filters select.atlas-project-scope{width:16rem;max-width:100%;text-overflow:ellipsis}
 .atlas-year-buttons button{inline-size:6.3em}
 .atlas-inactive-models summary,.atlas-count-note,.chart-peak{font-size:0.75rem;color:var(--muted)}
 .atlas-inactive-models summary{padding:4px 0;cursor:pointer}

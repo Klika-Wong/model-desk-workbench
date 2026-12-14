@@ -12,7 +12,7 @@ for p in (str(APP_DIR), str(CORE_DIR)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from PySide6.QtCore import QEvent, QSettings, Qt  # noqa: E402
+from PySide6.QtCore import QEvent, QSettings, Qt, QThread, QTimer  # noqa: E402
 from PySide6.QtGui import QIcon, QKeySequence, QShortcut  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
@@ -35,8 +35,8 @@ from PySide6.QtWidgets import (  # noqa: E402
     QWidget,
 )
 
-from panels_files import FilesAndRulesPanel  # noqa: E402
-from panels_memory_clean import MemoryCleanPanel  # noqa: E402
+from panels_files import FilesAndRulesPanel, WorkspaceScanJob  # noqa: E402
+from panels_memory_clean import MemoryCleanPanel, MemoryQueryJob  # noqa: E402
 from panels_settings import SettingsAndMorePanel  # noqa: E402
 from panels_stages import StagesPanel  # noqa: E402
 from panels_tasks_clean import TasksCleanPanel  # noqa: E402
@@ -108,6 +108,9 @@ class WorkbenchMainWindow(QMainWindow):
     def __init__(self, initial_root: Path | None = None):
         super().__init__()
         self.setObjectName("WorkbenchWindow")
+        self._close_retry = QTimer(self)
+        self._close_retry.setInterval(150)
+        self._close_retry.timeout.connect(self.close)
         self.workbench_root = (initial_root or WORKBENCH_ROOT).resolve()
         self.active_project = str(self.workbench_root)
         self.settings = QSettings("PersonalWorkbench", "DesktopV5")
@@ -813,18 +816,22 @@ class WorkbenchMainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         if self.stages_panel.job is not None:
+            self._close_retry.stop()
             QMessageBox.information(self, "阶段仍在运行", "请等待当前阶段结束后关闭工作台。")
             event.ignore()
             return
-        for attr in ("_query_job", "_scan_job"):
-            for panel in (self.memory_panel, self.files_panel):
-                job = getattr(panel, attr, None)
-                if job is not None:
-                    try:
-                        if job.isRunning():
-                            job.wait(3000)
-                    except RuntimeError:
-                        pass
+        jobs = self.findChildren(QThread)
+        if not self._close_retry.isActive():
+            for job in jobs:
+                if isinstance(job, (MemoryQueryJob, WorkspaceScanJob)) and job.isRunning():
+                    job.wait(3000)
+        if any(job.isRunning() for job in jobs):
+            self.statusBar().showMessage("正在等待后台任务结束后关闭")
+            if not self._close_retry.isActive():
+                self._close_retry.start()
+            event.ignore()
+            return
+        self._close_retry.stop()
         super().closeEvent(event)
 
 

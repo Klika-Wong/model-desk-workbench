@@ -319,7 +319,7 @@ class GatewayBoundaryTests(unittest.TestCase):
         profile.mkdir()
         for effort in ("off", "low"):
             with self.subTest(effort=effort), \
-                    patch.object(stage_executors.subprocess, "Popen") as popen:
+                    patch.object(stage_executors, "TaskProcess") as popen:
                 result = stage_executors.run_workbuddy_acp_stage(
                     self.root, gateway_stage(effort=effort), None,
                     wb_home=str(home), wb_profile=str(profile),
@@ -350,7 +350,7 @@ class GatewayBoundaryTests(unittest.TestCase):
             {"id": 5, "result": {"stopReason": "end_turn"}},
         ]
         proc = FakeProcess([json.dumps(message) for message in messages])
-        with patch.object(stage_executors.subprocess, "Popen", return_value=proc):
+        with patch.object(stage_executors, "TaskProcess", return_value=proc):
             result = stage_executors.run_workbuddy_acp_stage(
                 self.root, gateway_stage(effort="high"), None,
                 wb_home=str(home), wb_profile=str(profile),
@@ -365,7 +365,7 @@ class GatewayBoundaryTests(unittest.TestCase):
     def test_opencode_effort_is_forwarded_on_the_real_cli_arguments(self):
         proc = FakeProcess([json.dumps({"type": "text", "part": {"text": "opencode done"}})])
         with patch.object(stage_executors, "resolve_opencode_cli", return_value="opencode"), \
-                patch.object(stage_executors.subprocess, "Popen", return_value=proc) as popen:
+                patch.object(stage_executors, "TaskProcess", return_value=proc) as popen:
             result = stage_executors.run_opencode_stage(
                 self.root, gateway_stage(model="opencode-go/deepseek-v4.1-flash", effort="high"), None,
             )

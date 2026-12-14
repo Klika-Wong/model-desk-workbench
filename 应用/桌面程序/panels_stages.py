@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import os
+from threading import Event
 from uuid import uuid4
 
 from PySide6.QtCore import Qt, QThread
@@ -116,6 +117,7 @@ class StageJob(QThread):
         self.controller = controller
         self.goal_id = goal_id
         self.stage_id = stage_id
+        self.cancel_event = Event()
         self.result = {}
         self.error = ""
 
@@ -151,15 +153,15 @@ class StageJob(QThread):
                 selected = dict(stage)
                 if context_spec:
                     selected["context"] = context_spec
-                if stage["executor"].casefold() == "workbuddy":
+                host = stage["executor"].casefold()
+                options = {"cancel_event": self.cancel_event}
+                if host == "workbuddy":
                     config = store.get_workbuddy_config()
-                    result = runners["workbuddy"](
-                        root, selected, handoff,
+                    options.update(
                         wb_home=config.get("home") or stage_executors.DEFAULT_WB_HOME,
                         wb_profile=config.get("profile") or stage_executors.DEFAULT_WB_PROFILE,
                     )
-                else:
-                    result = runners[stage["executor"].casefold()](root, selected, handoff)
+                result = runners[host](root, selected, handoff, **options)
                 if isinstance(result, dict) and isinstance(result.get("context_audit"), dict):
                     context_audit = result["context_audit"]
                 return result
@@ -644,7 +646,16 @@ class StagesPanel(QWidget):
             return
         reason, ok = QInputDialog.getMultiLineText(self, "取消阶段", "取消原因")
         if ok:
-            self._apply(lambda: self._controller().cancel_stage(goal, stage["stage_id"], reason), "阶段已取消")
+            controller = self._controller()
+            def cancel():
+                result = controller.cancel_stage(goal, stage["stage_id"], reason)
+                job = self.job
+                if (job is not None and job.controller.project_root == controller.project_root
+                        and (job.goal_id, job.stage_id) == (goal, stage["stage_id"])):
+                    job.cancel_event.set()
+                return result
+
+            self._apply(cancel, "阶段已取消")
 
     def _recover(self):
         self._apply(lambda: self._controller().recover_after_restart(), "已检查；未知运行需要手工确认")

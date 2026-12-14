@@ -622,7 +622,8 @@ class WebStageRunJob(QThread):
                     return {"ok": False, "output": "", "error": f"不支持在 Web 后台直接运行执行端：{stage['executor']}"}
                 return fn(self.project, stage, handoff)
 
-            res = StageController(self.project).run_stage(self.goal_id, self.stage_id, runner)
+            res = StageController(self.project).run_stage_with_runner(
+                self.goal_id, self.stage_id, uuid4().hex, runner)
             payload = {"ok": True, "goal_id": self.goal_id, "stage_id": self.stage_id, "result": res}
         except Exception as exc:
             payload = {"ok": False, "goal_id": self.goal_id, "stage_id": self.stage_id, "error": str(exc)}
@@ -637,11 +638,12 @@ class LocalPage(QWebEnginePage):
         self.allowed_root = allowed_root.resolve()
 
     def _is_allowed_local_url(self, url: QUrl) -> bool:
-        if not url.isLocalFile():
+        root = getattr(self, "allowed_root", None)
+        if root is None or not url.isLocalFile():
             return False
         try:
             target = Path(url.toLocalFile()).resolve()
-            target.relative_to(self.allowed_root)
+            target.relative_to(root)
         except (OSError, RuntimeError, ValueError):
             return False
         return True
@@ -678,6 +680,7 @@ class WorkbenchBridge(QObject):
     singleRunCompleted = Signal(str)
     stageRunCompleted = Signal(str)
     projectChanged = Signal(str)
+    jobsDrained = Signal()
 
     def __init__(self, project: Path, open_native: Callable[[], None], parent=None):
         super().__init__(parent)
@@ -687,6 +690,7 @@ class WorkbenchBridge(QObject):
         self.project = resolved
         self._binding_id = uuid4().hex
         self._open_native = open_native
+        self.closing = False
         self._single_job: WebSingleRunJob | None = None
         self._stage_job: WebStageRunJob | None = None
         self._desktop_prompts: dict[tuple[str, str, str, str], str] = {}
@@ -948,12 +952,14 @@ class WorkbenchBridge(QObject):
 
     @Slot(str, str, str, str, result=str)
     def dispatchSingleTask(self, host: str, model: str, effort: str, prompt: str) -> str:
+        if self.closing:
+            return json.dumps({"accepted": False, "error": "窗口正在关闭"})
         if str(host or "").strip().casefold() == "gemini-desktop":
             return json.dumps({"accepted": False, "error": "Gemini Desktop 请新建协作阶段，使用人工交接"})
         clean_prompt = str(prompt or "").strip()
         if not clean_prompt:
             return json.dumps({"accepted": False, "error": "请输入指令内容"}, ensure_ascii=False)
-        if self._single_job is not None and self._single_job.isRunning():
+        if self._single_job is not None:
             return json.dumps({"accepted": False, "error": "已有单次运行正在进行中"}, ensure_ascii=False)
         host_key = str(host or "").strip().casefold()
         model_key = str(model or "").strip()
@@ -976,12 +982,12 @@ class WorkbenchBridge(QObject):
         job = WebSingleRunJob(self.project, host_key, model_key, effort_key, clean_prompt, self)
         self._single_job = job
         job.completed.connect(self._on_single_done)
+        job.finished.connect(self._job_finished)
         job.finished.connect(job.deleteLater)
         job.start()
         return json.dumps({"accepted": True, "host": host_key, "model": model_key, "effort": effort_key}, ensure_ascii=False)
 
     def _on_single_done(self, payload: str) -> None:
-        self._single_job = None
         result = json.loads(payload)
         result["binding_id"] = self._binding_id
         self.singleRunCompleted.emit(json.dumps(result, ensure_ascii=False))
@@ -1019,7 +1025,9 @@ class WorkbenchBridge(QObject):
 
     @Slot(str, str, result=str)
     def runStage(self, goal_id: str, stage_id: str) -> str:
-        if self._stage_job is not None and self._stage_job.isRunning():
+        if self.closing:
+            return json.dumps({"accepted": False, "error": "窗口正在关闭"})
+        if self._stage_job is not None:
             return json.dumps({"accepted": False, "error": "已有协作阶段正在运行"}, ensure_ascii=False)
         try:
             from dispatch_policy import evaluate_dispatch
@@ -1043,6 +1051,7 @@ class WorkbenchBridge(QObject):
         job = WebStageRunJob(self.project, goal_id, stage_id, self)
         self._stage_job = job
         job.completed.connect(self._on_stage_done)
+        job.finished.connect(self._job_finished)
         job.finished.connect(job.deleteLater)
         job.start()
         return json.dumps({"accepted": True, "goal_id": goal_id, "stage_id": stage_id}, ensure_ascii=False)
@@ -1103,10 +1112,20 @@ class WorkbenchBridge(QObject):
             return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
 
     def _on_stage_done(self, payload: str) -> None:
-        self._stage_job = None
         result = json.loads(payload)
         result["binding_id"] = self._binding_id
         self.stageRunCompleted.emit(json.dumps(result, ensure_ascii=False))
+
+    @Slot()
+    def _job_finished(self) -> None:
+        job = self.sender()
+        job.wait()
+        if job is self._single_job:
+            self._single_job = None
+        if job is self._stage_job:
+            self._stage_job = None
+        if self.closing and self._single_job is None and self._stage_job is None:
+            self.jobsDrained.emit()
 
     @Slot(str, str, str, result=str)
     def acceptStage(self, goal_id: str, stage_id: str, artifact_paths_text: str) -> str:
@@ -1213,6 +1232,7 @@ class WebShellWindow(QMainWindow):
         self.channel = QWebChannel(self.page)
         self.bridge = WorkbenchBridge(self.project, self.open_native_workbench, self)
         self.bridge.projectChanged.connect(self._on_project_changed)
+        self.bridge.jobsDrained.connect(self.close, Qt.ConnectionType.QueuedConnection)
         self.channel.registerObject("workbench", self.bridge)
         self.page.setWebChannel(self.channel)
         self.page.setBackgroundColor(QColor("#f5f6f8"))
@@ -1332,4 +1352,10 @@ class WebShellWindow(QMainWindow):
                 if native.isVisible():
                     event.ignore()
                     return
+        if self.bridge._single_job is not None or self.bridge._stage_job is not None:
+            self.bridge.closing = True
+            self.setWindowTitle("正在等待后台任务完成后关闭")
+            self.setEnabled(False)
+            event.ignore()
+            return
         super().closeEvent(event)

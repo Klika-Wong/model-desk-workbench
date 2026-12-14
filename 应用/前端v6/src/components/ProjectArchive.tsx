@@ -1,4 +1,4 @@
-import { uiText } from '../i18n';
+import { uiError, uiText } from '../i18n';
 import { useEffect, useState } from 'react';
 import { enc, request } from '../api/client';
 
@@ -32,7 +32,7 @@ export default function ProjectArchive({ kind, project }: { kind: 'tasks' | 'mem
 
   return <details className="project-archive settings-section" onToggle={e => setOpen(e.currentTarget.open)}>
     <summary>{kind === 'tasks' ? uiText('归档任务') : uiText('归档记忆')}{records && `（${records.length}）`}</summary>
-    {error ? <p role="alert">{error}</p> : !records ? <p className="small muted">{uiText("正在读取…")}</p>
+    {error ? <p role="alert">{uiError(error)}</p> : !records ? <p className="small muted">{uiText("正在读取…")}</p>
       : !records.length ? <p className="small muted">{uiText("此项目暂无归档记录")}</p>
       : records.map((row, i) => <details key={i}>
         <summary>{row.label}</summary><pre className="source-preview scroll select-text">{row.content}</pre>

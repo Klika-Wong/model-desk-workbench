@@ -2,6 +2,7 @@
 from datetime import datetime
 import hashlib
 import os
+import re
 import threading
 import time
 
@@ -10,6 +11,7 @@ from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QLabel, QPlainTex
 
 import workbench_health as health
 from first_use_widgets import settings_style
+from interface_language import english, translate_widgets
 
 
 class ConnectionSettings(QObject):
@@ -19,6 +21,9 @@ class ConnectionSettings(QObject):
     def __init__(self, window):
         super().__init__(window)
         self.window = window
+        self.language = getattr(getattr(window, "reading_size", None), "language", "zh-CN")
+        self.snapshot_lines = []
+        self.status_message = ""
         self.dialog = QDialog(window)
         self.dialog.setWindowTitle("设置 · 本机连接检测")
         self.dialog.setMinimumWidth(470)
@@ -79,12 +84,48 @@ class ConnectionSettings(QObject):
         self.dialog.setStyleSheet(settings_style(getattr(self.window, "workbench_theme", "dark") == "light",
                                                  reader.value if reader is not None else 13))
         if reader is not None:
-            from interface_language import translate_widgets
-            translate_widgets(self.dialog, reader.language)
+            self.set_language(reader.language)
         self.dialog.show()
         self.dialog.raise_()
         self.dialog.activateWindow()
         self.check()
+
+    def set_language(self, language):
+        self.language = language
+        translate_widgets(self.dialog, language)
+        self.render_status()
+
+    def text(self, value):
+        if self.language != "en":
+            return value
+        phrases = english()
+        if value in phrases:
+            return phrases[value]
+        if value.startswith("未找到本机日志 · "):
+            return "Local log not found · " + value.split(" · ", 1)[1]
+        recent = re.fullmatch(r"最近一次 429 为 ([0-9: -]+)，当前无已知等待窗口", value)
+        if recent:
+            return f"Last 429 at {recent[1]}. No known wait time."
+        parts = value.split(" · ")
+        def field(part):
+            if part.startswith("最近记录 "):
+                return "Last record " + part.removeprefix("最近记录 ")
+            if part.endswith(" 后可重试"):
+                return "Retry after " + part.removesuffix(" 后可重试")
+            return phrases.get(part, part)
+        return " · ".join(field(part) for part in parts)
+
+    def render_status(self):
+        if self.snapshot_lines:
+            lines = [f"{self.text(name)}　{self.text(value)}" for name,value in self.snapshot_lines]
+            self.status.setText("\n\n".join(lines) + (f"\n{self.exe}" if self.exe else ""))
+        else:
+            self.status.setText(self.text(self.status_message))
+
+    def set_message(self, value):
+        self.snapshot_lines = []
+        self.status_message = value
+        self.render_status()
 
     def show_errors(self):
         self.show()
@@ -125,7 +166,7 @@ class ConnectionSettings(QObject):
             self.toggle.blockSignals(True)
             self.toggle.setChecked(not enabled)
             self.toggle.blockSignals(False)
-            self.status.setText("无法保存本机设置，请检查当前用户目录的写入权限。")
+            self.set_message("无法保存本机设置，请检查当前用户目录的写入权限。")
             return
         self.activate(enabled)
 
@@ -137,7 +178,7 @@ class ConnectionSettings(QObject):
         self.active_errors.clear()
         self.render_errors()
         self.refresh.setEnabled(enabled)
-        self.status.setText("正在检测…" if enabled else "检测已关闭。开启后每 30 秒检查一次。")
+        self.set_message("正在检测…" if enabled else "检测已关闭。开启后每 30 秒检查一次。")
         if enabled:
             self.timer.start()
             self.check()
@@ -190,8 +231,8 @@ class ConnectionSettings(QObject):
                 self.opened_at = None
             else:
                 agy += " · 正在等待启动"
-        self.status.setText(f"Codex　{codex}\n\nDot　{data['dot']}\n\n系统代理　{data['proxy']}\n\nAntigravity　{agy}"
-                            + (f"\n{self.exe}" if self.exe else ""))
+        self.snapshot_lines = [("Codex",codex), ("Dot",data["dot"]), ("系统代理",data["proxy"]), ("Antigravity",agy)]
+        self.render_status()
         self.launch.setEnabled(bool(self.exe) and self.opened_at is None)
         if deadline and deadline != self.warned_until:
             self.record_error("Codex · 限流保护", codex)
@@ -205,10 +246,10 @@ class ConnectionSettings(QObject):
         except OSError as exc:
             message = f"Windows 错误 {exc.winerror}。请检查程序路径和运行权限。"
             self.record_error("Antigravity · 启动失败", message)
-            self.status.setText(message)
+            self.set_message(message)
             return
         self.opened_at = time.monotonic()
         self.launch.setEnabled(False)
-        self.status.setText("已请求打开 Antigravity，正在等待桌面窗口…")
+        self.set_message("已请求打开 Antigravity，正在等待桌面窗口…")
         QTimer.singleShot(3000, self.check)
         QTimer.singleShot(31000, self.check)

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from collections import deque
+from contextlib import ExitStack, contextmanager
 import difflib
 import json
 import os
@@ -11,6 +12,7 @@ from pathlib import Path
 import queue
 import re
 import shutil
+import sqlite3
 import subprocess
 import threading
 import time
@@ -19,6 +21,7 @@ import uuid
 import httpx
 from pool_router import route_with_failover
 import stage_executors
+from task_process import TaskProcess
 from artifact_acceptance import inspect_artifacts
 import worktree_runner
 from workspace_tree import resolve_effective_rules
@@ -33,13 +36,27 @@ class EventBus:
     def __init__(self, history_size=512):
         self.lock = threading.RLock()
         self.clients = set()
+        self._notifiers = {}
         self.history = deque(maxlen=max(1, history_size))
         self.serial = 0
         self.state_serial = 0
         self.closed = threading.Event()
 
+    def _wake(self, target):
+        entry = self._notifiers.get(target)
+        if not entry:
+            return
+        loop, wake = entry
+        try:
+            loop.call_soon_threadsafe(wake.set)
+        except RuntimeError:
+            pass
+
     def close(self):
         self.closed.set()
+        with self.lock:
+            for target in tuple(self._notifiers):
+                self._wake(target)
 
     def publish(self, event, data):
         with self.lock:
@@ -53,6 +70,7 @@ class EventBus:
                     target.put_nowait(message)
                 except queue.Full:
                     self._reset(target)
+                self._wake(target)
             return message
 
     @staticmethod
@@ -95,10 +113,16 @@ class EventBus:
     def unsubscribe(self, target):
         with self.lock:
             self.clients.discard(target)
+            self._notifiers.pop(target, None)
 
     async def events(self, request, snapshot):
         target = self.subscribe(request.headers.get("last-event-id"))
-        last_ping = time.monotonic()
+        loop = asyncio.get_running_loop()
+        wake = asyncio.Event()
+        with self.lock:
+            self._notifiers[target] = (loop, wake)
+            if not target.empty() or self.closed.is_set():
+                wake.set()
         try:
             yield {"event": "ping", "data": dumps({"ts": now()})}
             while not self.closed.is_set() and not await request.is_disconnected():
@@ -110,20 +134,32 @@ class EventBus:
                             continue
                     yield dict(item, data=dumps(item["data"]))
                 except queue.Empty:
-                    if time.monotonic() - last_ping >= 15:
-                        yield {"event": "ping", "data": dumps({"ts": now()})}
-                        last_ping = time.monotonic()
-                    await asyncio.sleep(0.025)
+                    wake.clear()
+                    if not target.empty() or self.closed.is_set():
+                        continue
+                    try:
+                        await asyncio.wait_for(wake.wait(), timeout=1.0)
+                    except asyncio.TimeoutError:
+                        pass
         finally:
             self.unsubscribe(target)
 
 
 def kill_process_tree(proc):
+    if os.name == "nt" and isinstance(proc, TaskProcess):
+        proc.stop_windows_tree()
+        return
     if proc is None or proc.poll() is not None:
         return
     if os.name == "nt":
-        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True,
-                       timeout=10, creationflags=FLAGS)
+        try:
+            result = subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                                    capture_output=True, timeout=10, creationflags=FLAGS)
+            failed = result.returncode != 0
+        except (OSError, subprocess.TimeoutExpired):
+            failed = True
+        if failed and proc.poll() is None:
+            proc.kill()
     else:
         import signal
         try:
@@ -134,13 +170,14 @@ def kill_process_tree(proc):
         proc.wait(timeout=3)
     except subprocess.TimeoutExpired:
         proc.kill()
+        proc.wait(timeout=3)
 
 
 def _spawn(command, cwd, env=None):
     if env is None:
         from harness_keys import isolate_environment
         env = isolate_environment(os.environ)
-    return subprocess.Popen(command, cwd=str(cwd), env=env, stdin=subprocess.PIPE,
+    return TaskProcess(command, cwd=str(cwd), env=env, stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                             encoding="utf-8", errors="replace", bufsize=1, creationflags=FLAGS,
                             start_new_session=os.name != "nt")
@@ -210,14 +247,14 @@ def codex_turn_usage(total, before):
 
 class StreamingExecutor:
     """runner_override uses this signature: (selection, cwd, prompt, emit,
-    cancel_event, read_only=False, on_native_session=None) -> result dict.
+    cancel_event, read_only=False, on_native_session=None, on_handoff=None) -> result dict.
     The engine, never an executor, owns CallLedger begin/finish.
     """
     def __init__(self, workbuddy_config=None):
         self.workbuddy_config = workbuddy_config
 
     def __call__(self, selection, cwd, prompt, emit, cancel_event, *,
-                 read_only=False, on_native_session=None, resume_id="", prepared_context=False, on_dispatch=None):
+                 read_only=False, on_native_session=None, resume_id="", prepared_context=False, on_dispatch=None, on_handoff=None):
         host, model, effort = (selection[k] for k in ("host", "model", "effort"))
         from project_memory_priority import GUIDE, enabled
         if not prepared_context and host != "local" and enabled(Path(cwd)):
@@ -225,7 +262,7 @@ class StreamingExecutor:
         if host=="claude" or (host=="gemini" and prepared_context):
             from cli_dialogue import run
             return run(selection,cwd,prompt,emit,cancel_event,read_only=read_only,resume_id=resume_id,
-                       bind=on_native_session,on_dispatch=on_dispatch)
+                       bind=on_native_session,on_dispatch=on_dispatch,on_handoff=on_handoff)
         if read_only and not (prepared_context and (resume_id or host=="opencode")):
             prompt = "只读独立审查：不得修改任何文件、不得运行写入命令。\n" + prompt
         if host == "workbuddy":
@@ -298,10 +335,14 @@ class StreamingExecutor:
                     proc.stdin.write(prompt)
                     proc.stdin.close()
                 except (OSError, ValueError):
-                    pass
+                    return
+                if on_handoff:
+                    on_handoff()
             threading.Thread(target=write_prompt, daemon=True).start()
         else:
             proc.stdin.close()
+            if on_handoff:
+                on_handoff()  # OpenCode received the prompt in the launched command.
         output, errors = [], []
         usage = {k: None for k in TOKEN_FIELDS}
         seen_usage = set()
@@ -315,11 +356,11 @@ class StreamingExecutor:
         try:
             while len(ended) < 2:
                 if cancel_event.is_set():
-                    kill_process_tree(proc)
                     failure = "用户取消运行"
+                    break
                 if time.monotonic() - started > 1800:
-                    kill_process_tree(proc)
                     failure = "执行超时，结果未知"
+                    break
                 try:
                     stream, line = events.get(timeout=0.1)
                 except queue.Empty:
@@ -432,7 +473,7 @@ class StreamingExecutor:
                 if tail:
                     emit("stdout", tail)
                     output.append(tail)
-            code = proc.wait(timeout=5)
+            code = proc.wait(timeout=5) if len(ended) == 2 else None
         finally:
             kill_process_tree(proc)
             for worker in readers:
@@ -471,15 +512,18 @@ class StreamingExecutor:
                 emit("stdout", value)
         client = None
         sent = False
+        configuring = False
         try:
+            stage_executors._check_cancel(cancel_event)
             base_url, auth_nonce = stage_executors.discover_gateway()
-            client = stage_executors.WorkbuddyGatewayAcp(base_url, auth_nonce)
+            client = stage_executors.WorkbuddyGatewayAcp(base_url, auth_nonce, cancel_event=cancel_event)
             client.chunks = Chunks()
             deadline = time.monotonic() + 180
             client.wait_until_idle(deadline=deadline)
             client.connect(deadline=deadline)
             client.initialize(deadline=deadline)
             sid = client.new_session(str(cwd), deadline=deadline)
+            configuring = True
             client.set_config(sid, "model", selection["model"], 3, deadline=deadline)
             client.set_config(sid, "thought_level", stage_executors.mss.workbuddy_thought_level(selection["effort"]),
                               4, deadline=deadline)
@@ -490,23 +534,37 @@ class StreamingExecutor:
             ok, error = stage_executors._classify_workbuddy_result(result.get("stopReason"), result.get("_meta"), client.chunks)
             return dict(ok=ok, output="".join(client.chunks), error=error, usage={}, cancelled=cancel_event.is_set())
         except Exception as exc:
+            if cancel_event.is_set():
+                return dict(ok=False, cancelled=True, output="".join(client.chunks) if client else "",
+                            error="用户取消运行", result_unknown=sent)
             if sent:
                 return dict(ok=False, output="".join(client.chunks), error=str(exc), result_unknown=True)
-            emit("tool", "Gateway 不可用，转为宿主原生适配器\n")
-            config = self.workbuddy_config() if self.workbuddy_config else {}
-            result = stage_executors.run_workbuddy_stage(cwd, dict(selection, prompt=prompt, stage_id="v6", goal_id="v6"),
-                                                        None, ledger=object(), call_id=uuid.uuid4().hex,
-                                                        wb_home=config.get("home") or stage_executors.DEFAULT_WB_HOME,
-                                                        wb_profile=config.get("profile") or stage_executors.DEFAULT_WB_PROFILE,
-                                                        cancel_event=cancel_event)
-            if result.get("output"):
-                emit("stdout", result["output"])
-            if result.get("error"):
-                emit("stderr", result["error"])
-            return result
+            if configuring:
+                return dict(ok=False, output="", error=str(exc))
+            reason = type(exc).__name__
         finally:
             if client:
                 client.close()
+
+        if cancel_event.is_set():
+            return dict(ok=False, cancelled=True, output="", error="用户取消运行")
+        emit("tool", "Gateway 不可用，转为宿主原生适配器\n")
+        config = self.workbuddy_config() if self.workbuddy_config else {}
+        try:
+            result = stage_executors.run_workbuddy_fallback(
+                cwd, dict(selection, prompt=prompt, stage_id="v6", goal_id="v6"), None,
+                reason=reason, ledger=object(), call_id=uuid.uuid4().hex,
+                wb_home=config.get("home") or stage_executors.DEFAULT_WB_HOME,
+                wb_profile=config.get("profile") or stage_executors.DEFAULT_WB_PROFILE,
+                cancel_event=cancel_event,
+            )
+        except stage_executors.StageInterrupted:
+            return dict(ok=False, cancelled=True, output="", error="用户取消运行")
+        if result.get("output"):
+            emit("stdout", result["output"])
+        if result.get("error"):
+            emit("stderr", result["error"])
+        return result
 
 
 def review_payload(stage, evidence):
@@ -523,18 +581,90 @@ class RunManager:
         self.lock = threading.RLock()
         self.threads = {}
         self.cancel_events = {}
+        self._cancel_lock = threading.Lock()
+        self._cancel_watcher = None
         for run in store.list_runs():
+            if run.get("pending_acceptance"):
+                try:
+                    with worktree_runner.acceptance_lock(store.project):
+                        self._settle_acceptance(run["run_id"])
+                except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError):
+                    # Keep the durable intent. One unavailable branch or database
+                    # must not prevent opening other runs; verdict can retry it.
+                    pass
+                continue
             if any(s["state"] in ("running", "reviewing") for s in run["stages"]):
-                def recover(r):
-                    r["state"] = "pending_recovery"
-                    for s in r["stages"]:
-                        if s["state"] in ("running", "reviewing"):
-                            s.update(interrupted_from=s["state"], state="pending_recovery",
-                                     error="上次进程中断，等待人工核对")
-                store.mutate_run(run["run_id"], recover)
+                self._recover_if_unowned(run["run_id"])
 
-    def _update(self, run_id, change):
-        run = self.store.mutate_run(run_id, change)
+    def _worker_lock(self, run_id):
+        path = self.store.directory / ("worker-" + digest(run_id) + ".lock")
+        return worktree_runner._workbench_file_lock(path, "任务执行", wait=False)
+
+    def _recover_if_unowned(self, run_id):
+        with self._worker_lock(run_id) as acquired:
+            if acquired:
+                self.store.mark_interrupted(run_id)
+
+    def reopen(self):
+        for run_id in self.store.active_run_ids():
+            self._recover_if_unowned(run_id)
+
+    def _watch_cancellations(self):
+        while True:
+            with self._cancel_lock:
+                active = {rid: event for rid, event in self.cancel_events.items() if not event.is_set()}
+                if not active:
+                    self._cancel_watcher = None
+                    return
+            try:
+                for rid in self.store.cancelled_run_ids(active):
+                    # Keep the event from this snapshot; a retry gets a different event.
+                    active[rid].set()
+            except sqlite3.OperationalError:
+                # The committed request remains in SQLite for the next read.
+                pass
+            time.sleep(.2)
+
+    @contextmanager
+    def _execution_slot(self, run_id):
+        # Check existence before creating a persistent lock file for a caller-supplied ID.
+        self.store.get_run(run_id)
+        held = ExitStack()
+        with ExitStack() as on_error:
+            on_error.callback(held.close)
+            if not held.enter_context(self._worker_lock(run_id)):
+                raise ValueError("该任务已有阶段正在执行或复审")
+
+            def launch(target, *args):
+                cancel = threading.Event()
+                def execute():
+                    with held:
+                        try:
+                            target(*args, cancel)
+                        finally:
+                            with self._cancel_lock:
+                                del self.cancel_events[run_id]
+                worker = threading.Thread(target=execute, daemon=True)
+                with self._cancel_lock:
+                    self.cancel_events[run_id] = cancel
+                    self.threads[run_id] = worker
+                    try:
+                        if self._cancel_watcher is None:
+                            watcher = threading.Thread(target=self._watch_cancellations, daemon=True)
+                            watcher.start()
+                            self._cancel_watcher = watcher
+                        worker.start()
+                    except RuntimeError:
+                        del self.threads[run_id]
+                        del self.cancel_events[run_id]
+                        raise
+                # The worker now owns the handle, including while it saves the outcome.
+                on_error.pop_all()
+
+            yield launch
+
+    def _update(self, run_id, change, **options):
+        run = self.store.mutate_run(run_id, change, **options)
         self.bus.publish("run_updated", {"run": run})
         return run
 
@@ -581,7 +711,7 @@ class RunManager:
         return self.store.get_run(run["run_id"])
 
     def start(self, run_id, stage_id=None, allow_failover=None):
-        with self.lock:
+        with self.lock, self._execution_slot(run_id) as launch:
             if run_id in self.threads and self.threads[run_id].is_alive():
                 raise ValueError("该任务已有阶段正在执行")
             run = self.store.get_run(run_id)
@@ -598,11 +728,7 @@ class RunManager:
                     raise ValueError("上游阶段尚未验收通过")
             if allow_failover is not None:
                 self._update(run_id, lambda r: r.update(allow_failover=bool(allow_failover)))
-            cancel = threading.Event()
-            self.cancel_events[run_id] = cancel
-            worker = threading.Thread(target=self._run, args=(run_id, stage_id, cancel), daemon=True)
-            self.threads[run_id] = worker
-            worker.start()
+            launch(self._run, run_id, stage_id)
         return self.store.get_run(run_id)
 
     def wait(self, run_id, timeout=30):
@@ -613,6 +739,16 @@ class RunManager:
                 raise TimeoutError("任务仍在运行")
         return self.store.get_run(run_id)
 
+    def _implementation_call(self, run_id, stage_id, call_id):
+        if not call_id:
+            return None
+        try:
+            call = self.store.ledger.get(call_id)
+        except ValueError:
+            return None
+        meta = call["metadata"]
+        return call if meta["task_id"] == f"{run_id}:{stage_id}" and meta["phase"] == "implement" else None
+
     def recover(self, run_id, stage_id, data):
         """Explicit replay or evidence recovery, retaining the previous attempt."""
         action, notes = data.get("action"), data.get("notes", "")
@@ -620,9 +756,7 @@ class RunManager:
             raise ValueError("恢复操作须为 retry 或 submit")
         if not isinstance(notes, str) or not notes.strip() or len(notes) > 32768:
             raise ValueError("请填写重做要求或产物核对说明（不超过 32K）")
-        with self.lock:
-            if run_id in self.threads and self.threads[run_id].is_alive():
-                raise ValueError("请等待执行端停止后再恢复")
+        with self.lock, self._execution_slot(run_id) as launch:
             run = self.store.get_run(run_id)
             stage = self._stage(run, stage_id)
             if stage["state"] not in ("failed", "rejected", "pending_recovery", "cancelled") and not (
@@ -637,6 +771,9 @@ class RunManager:
             accepted = {s["stage_id"] for s in run["stages"] if s["state"] == "accepted"}
             if not set(dependencies(stage)) <= accepted:
                 raise ValueError("上游阶段尚未验收通过")
+            if (action == "submit" and stage["state"] == "cancelled"
+                    and stage.get("interrupted_from") in ("ready", "waiting")):
+                raise ValueError("此阶段尚未执行，不能恢复为待验收，请选择重新执行")
             downstream = {stage_id}
             while True:
                 more = {s["stage_id"] for s in run["stages"] if set(dependencies(s)) & downstream}
@@ -646,13 +783,36 @@ class RunManager:
             if any(s["stage_id"] != stage_id and s["stage_id"] in downstream and
                    s["state"] not in ("waiting", "ready", "cancelled") for s in run["stages"]):
                 raise ValueError("下游已有执行结果，请新建任务重做以保留已有验收记录")
-            failed_manifest = {item["path"]: item.get("sha256") for item in stage.get("changed_files", [])}
-            if action == "submit" and stage["state"] == "failed":
-                if not (stage.get("call_id") and stage["expected_artifacts"] and
-                        all(failed_manifest.get(p) for p in stage["expected_artifacts"])):
-                    raise ValueError("失败阶段缺少原调用的产物证据，须重新执行")
-            elif action == "submit" and stage["state"] not in ("pending_recovery", "cancelled", "submitted"):
-                raise ValueError("退回阶段须重新执行")
+            receipt = stage.get("dispatch_receipt") or {}
+            reopened = stage["state"] == "submitted" or stage.get("interrupted_from") == "reviewing"
+            call_id = stage.get("call_id", "")
+            original = {item["path"]: item.get("sha256") for item in stage.get("changed_files", [])}
+            if action == "submit":
+                if stage["state"] not in ("failed", "pending_recovery", "cancelled", "submitted"):
+                    raise ValueError("退回阶段须重新执行")
+                if reopened:
+                    # Legacy completed submissions and previously verified recoveries can reopen.
+                    call = self._implementation_call(run_id, stage_id, call_id)
+                    recovered = (receipt.get("call_id") == call_id and receipt.get("handed_off") and
+                                 receipt.get("attempt") == stage.get("attempt", 1) and
+                                 any(log.get("action") == "submit" and log.get("call_id") == call_id and
+                                     log.get("attempt") == stage.get("attempt", 1)
+                                     for log in stage.get("recovery_log", [])))
+                    if (not call or not stage.get("handoff_sha256") or
+                            ((call.get("result") or {}).get("outcome") != "completed" and not recovered)):
+                        raise ValueError("缺少已完成的原调用回执，不能恢复为待验收")
+                else:
+                    before = receipt.get("before")
+                    if (not receipt.get("handed_off") or receipt.get("attempt") != stage.get("attempt", 1) or
+                            not receipt.get("call_id") or (call_id and call_id != receipt["call_id"]) or
+                            not isinstance(before, dict) or not stage["expected_artifacts"] or
+                            set(before) != set(stage["expected_artifacts"])):
+                        raise ValueError("未确认本轮派发或缺少产物基线，不能恢复为待验收，请选择重新执行")
+                    call_id = receipt["call_id"]
+                    if not self._implementation_call(run_id, stage_id, call_id):
+                        raise ValueError("找不到本轮派发回执对应的调用，须重新执行")
+                    if stage["state"] == "failed" and not all(original.get(p) for p in stage["expected_artifacts"]):
+                        raise ValueError("失败阶段缺少原调用的产物证据，须重新执行")
             try:
                 evidence = self.diff(run_id)
                 artifacts = inspect_artifacts(Path(run["worktree_path"] or self.store.project),
@@ -661,12 +821,18 @@ class RunManager:
                 failure = self._read_failure(exc)
                 self._update(run_id, lambda r: self._stage(r, stage_id).update(evidence_failure=failure))
                 raise ValueError("当前进程无法读取产物，请解除文件占用或恢复读权后重试") from exc
-            if action == "submit" and stage["state"] == "failed" and any(
-                    sha != failed_manifest.get(rel) for rel, sha in artifacts.items()):
-                raise ValueError("现有产物与原调用记录的哈希不一致")
+            if action == "submit":
+                if reopened:
+                    if stage["handoff_sha256"] != digest({"files": evidence["files"], "diff": evidence["diff"]}):
+                        raise ValueError("现有产物与原提交记录的哈希不一致")
+                else:
+                    if not any(sha != before[rel] for rel, sha in artifacts.items()):
+                        raise ValueError("本轮未产生可核验的产物变化，须重新执行")
+                    if any(original.get(rel) and sha != original[rel] for rel, sha in artifacts.items()):
+                        raise ValueError("现有产物与原调用记录的哈希不一致")
             record = dict(action=action, notes=notes.strip(), from_state=stage["state"],
                           previous_error=stage.get("error", ""), at=now(), attempt=stage.get("attempt", 1),
-                          call_id=stage.get("call_id", ""))
+                          call_id=call_id)
             if action == "submit":
                 record["artifacts"] = artifacts
                 if stage.get("evidence_failure"):
@@ -682,12 +848,12 @@ class RunManager:
                              usage={**{k: None for k in TOKEN_FIELDS}, "quality": "unknown"},
                              handoff_sha256="", changed_files=[], review=None, verdict_notes="",
                              accepted_evidence_sha256="", interrupted_from="", input_audit=None,
-                             evidence_failure=None, acceptance_receipt=None,
+                             evidence_failure=None, acceptance_receipt=None, dispatch_receipt=None,
                              retry_context=dict(notes=notes.strip(), verdict_notes=snapshot.get("verdict_notes", ""),
                                                 previous_error=snapshot.get("error", ""),
                                                 previous_output=snapshot.get("output", "")[-8000:]))
                 else:
-                    s.update(state="submitted", error="", review=None, changed_files=evidence["files"],
+                    s.update(state="submitted", error="", review=None, call_id=call_id, changed_files=evidence["files"],
                              handoff_sha256=digest({"files": evidence["files"], "diff": evidence["diff"]}))
                 s.setdefault("recovery_log", []).append(record)
                 r["evidence"] = evidence
@@ -699,7 +865,7 @@ class RunManager:
                 self._derive(r)
             self._update(run_id, change)
             if action == "retry":
-                self.start(run_id, stage_id)
+                launch(self._run, run_id, stage_id)
             return self.store.get_run(run_id)
 
     def _run(self, run_id, stage_id, cancel):
@@ -755,10 +921,13 @@ class RunManager:
             forwarded = prompt
             options = {}
             cwd = Path(run["worktree_path"] or self.store.project)
+            if cancel.is_set():
+                return dict(ok=False, cancelled=True, error="用户取消运行")
+            hosts = self.store.hosts()
             with self.store.pool_guard():
                 if cancel.is_set():
                     return dict(ok=False, cancelled=True, error="用户取消运行")
-                gate = self.store.gate(**{k:selection[k] for k in ("host","model","effort","account_ref")})
+                gate = self.store.gate_with_hosts(hosts, **{k:selection[k] for k in ("host","model","effort","account_ref")})
                 if not gate["allow"]:
                     return dict(ok=False, error=gate["reason"])
                 if context_blocks is not None and selection["host"] == "codex" and isinstance(self.executor, StreamingExecutor):
@@ -777,6 +946,24 @@ class RunManager:
                 self.store.ledger.begin(cid, dict(task_id=f"{rid}:{sid}", phase="review" if read_only else "implement",
                         attempt=len(attempts) + 1, agent=selection["host"], model=selection["model"],
                         usage_profile="v6-native-stream", record_origin="instrumented", prompt_digest=digest(forwarded)))
+            if not read_only:
+                # Keep a reservation separate from proof that the executor got the prompt.
+                try:
+                    before = self._artifacts_before(cwd, stage["expected_artifacts"])
+                except (OSError, ValueError):
+                    before = None  # Dispatch can proceed, but recovery must not guess.
+                reservation = dict(call_id=cid, attempt=stage.get("attempt", 1), handed_off=False, before=before)
+                self._update(rid, lambda r: self._stage(r, sid).update(dispatch_receipt=reservation))
+
+            def handoff():
+                if read_only:
+                    return
+                def confirm(r):
+                    receipt = self._stage(r, sid).get("dispatch_receipt") or {}
+                    if receipt.get("call_id") == cid and receipt.get("attempt") == stage.get("attempt", 1):
+                        receipt["handed_off"] = True
+                self._update(rid, confirm)
+
             started = time.monotonic()
             try:
                 def bind(ident):
@@ -790,11 +977,16 @@ class RunManager:
                     emit(stream, chunk)
 
                 result = self.executor(selection, cwd, forwarded, publish, cancel,
-                                       read_only=read_only, on_native_session=bind, **options)
+                                       read_only=read_only, on_native_session=bind, on_handoff=handoff, **options)
                 if not isinstance(result, dict):
                     raise ValueError("执行器返回值不是对象")
+                if result.get("ok") is True:
+                    handoff()
             except Exception as exc:
                 result = dict(ok=False, output="", error=f"{type(exc).__name__}: {exc}")
+            if cancel.is_set() or self.store.cancelled_run_ids([rid]):
+                cancel.set()
+                result = dict(result, ok=False, cancelled=True, error="用户取消运行")
             if turn:
                 if not result.get("ok"):
                     result["result_unknown"] = True
@@ -820,6 +1012,19 @@ class RunManager:
         result = dict(result, route=route, ok=route["ok"], call_id=attempts[-1][0] if attempts else "",
                       duration_ms=sum(a[2] for a in attempts), stderr="".join(errors) or result.get("stderr", ""),
                       output=result.get("output") or "".join(chunks), error="" if route["ok"] else route["reason"])
+        return result
+
+    @staticmethod
+    def _artifacts_before(root, paths):
+        result = {}
+        for rel in dict.fromkeys(paths):
+            target = safe_relative(root, rel)
+            try:
+                target.stat()
+            except FileNotFoundError:
+                result[rel] = None
+            else:
+                result.update(inspect_artifacts(root, [rel]))
         return result
 
     @staticmethod
@@ -906,7 +1111,8 @@ class RunManager:
             if evidence_error and state == "submitted":
                 state = "pending_recovery"
             s.update(state=state, evidence_failure=failure, call_id=result["call_id"], duration_ms=result["duration_ms"],
-                     output=result["output"], stderr=result["stderr"], error=evidence_error or result["error"],
+                     output=result["output"], stderr=result["stderr"],
+                     error=(s.get("error") if state == "cancelled" else "") or evidence_error or result["error"],
                      requested_config=route["requested_config"], applied_config=route["applied_config"],
                      failover_attempts=route["failover_attempts"], usage=usage, changed_files=evidence["files"] if evidence else [],
                      handoff_sha256=digest({"files": evidence["files"], "diff": evidence["diff"]}) if evidence else "")
@@ -917,9 +1123,6 @@ class RunManager:
 
     def cancel(self, run_id, reason="用户停止"):
         with self.lock:
-            event = self.cancel_events.get(run_id)
-            if event:
-                event.set()
             def change(r):
                 if r["state"] in ("accepted", "rejected"):
                     raise ValueError("已验收任务不能取消")
@@ -927,18 +1130,20 @@ class RunManager:
                 for stage in r["stages"]:
                     if stage["state"] in ("running", "ready", "waiting", "reviewing"):
                         stage.update(interrupted_from=stage["state"], state="cancelled", error=reason)
-            return self._update(run_id, change)
+            run = self._update(run_id, change)
+            with self._cancel_lock:
+                event = self.cancel_events.get(run_id)
+                if event:
+                    event.set()
+            return run
 
     def diff(self, run_id, path=""):
         run = self.store.get_run(run_id)
         root = Path(run["worktree_path"] or self.store.project)
         if run.get("cleanup_pending") or run.get("worktree_closed") or not root.exists():
             evidence = run.get("evidence", dict(worktree_branch=run["worktree_branch"], files=[], diff="", content=""))
-            result = dict(evidence)
-            if path:
-                target = safe_relative(self.store.project, path)
-                result["content"] = target.read_bytes()[:2_000_000].decode("utf-8", errors="replace") if target.is_file() else ""
-            return result
+            # A cached diff is historical evidence, not a view into the live checkout.
+            return dict(evidence, diff=self._historical_patch(evidence, path), content="")
         content = ""
         if path:
             target = safe_relative(root, path)
@@ -953,7 +1158,8 @@ class RunManager:
             return dict(worktree_branch=run["worktree_branch"], files=files, diff="", content=content)
         tracked = worktree_runner._git(root, "-c", "core.quotepath=false", "diff", "--name-only", "-z", base).stdout.split("\0")
         untracked = worktree_runner._git(root, "ls-files", "--others", "--exclude-standard", "-z").stdout.split("\0")
-        files, patches = [], []
+        files, patches, patch_ranges = [], [], {}
+        offset = 0
         for rel in sorted(set(tracked + untracked) - {""}):
             if rel.split("/")[0] in (".workbench", ".workbench-memory", ".workbench-connector", ".git"):
                 continue
@@ -973,10 +1179,89 @@ class RunManager:
                               additions=sum(l.startswith("+") and not l.startswith("+++") for l in patch.splitlines()),
                               deletions=sum(l.startswith("-") and not l.startswith("---") for l in patch.splitlines())))
             if not path or path.replace("\\", "/") == rel:
+                patch_ranges[rel] = [offset, offset + len(patch)]
+                offset += len(patch) + 1  # The separator in the cached combined diff.
+
                 patches.append(patch)
-        return dict(worktree_branch=run["worktree_branch"], files=files, diff="\n".join(patches), content=content)
+        return dict(worktree_branch=run["worktree_branch"], files=files, diff="\n".join(patches),
+                    content=content, patch_ranges=patch_ranges)
+
+    @staticmethod
+    def _historical_patch(evidence, path):
+        diff = evidence["diff"]
+        if not path:
+            return diff
+        selected = path.replace("\\", "/")
+        files = [item["path"] for item in evidence["files"]]
+        if selected not in files or not diff:
+            return ""
+        ranges = evidence.get("patch_ranges")
+        if isinstance(ranges, dict):
+            bounds = ranges.get(selected)
+            if (isinstance(bounds, list) and len(bounds) == 2 and
+                    all(type(n) is int for n in bounds) and 0 <= bounds[0] <= bounds[1] <= len(diff)):
+                return diff[bounds[0]:bounds[1]]
+            return ""
+        # Older caches store one patch per file in order, without offsets.
+        # An ambiguous old snapshot is not a license to show the whole task diff.
+        starts = []
+        for rel in files:
+            if "\n" in rel or "\r" in rel:
+                return ""
+            marker = re.compile(r"(?:\A|(?<=\n\n))(?:" + re.escape(f"--- a/{rel}\n+++ b/{rel}\n") +
+                                "|" + re.escape(f"Binary files a/{rel} and b/{rel} differ\n") + ")")
+            matches = list(marker.finditer(diff))
+            if len(matches) != 1:
+                return ""
+            starts.append(matches[0].start())
+        if not starts or starts != sorted(set(starts)) or starts[0] != 0:
+            return ""
+        index = files.index(selected)
+        end = starts[index + 1] - 1 if index + 1 < len(starts) else len(diff)
+        return diff[starts[index]:end]
+
+    def _settle_acceptance(self, run_id):
+        """Reconcile the receipt under the project acceptance lock without publishing another merge."""
+        run = self.store.get_run(run_id)
+        pending = run.get("pending_acceptance")
+        if not pending:
+            return run
+        receipt = pending["receipt"]
+        target = receipt["target_branch"]
+        ref = "refs/heads/" + target if target else "HEAD"
+        repo = self.store.project
+        head = worktree_runner._git(repo, "rev-parse", "--verify", ref).stdout.strip()
+        integrated = receipt["merge_commit"]
+        if head == pending["base"] and head != integrated:
+            # A deliberate rewind can also put the branch back at its old tip.
+            # Discard an unpublished intent only if the branch log is available
+            # and has no record of the prepared commit.
+            log = worktree_runner._git(repo, "reflog", "show", "--format=%H", ref).stdout.splitlines()
+            if not log or integrated in log:
+                raise ValueError("目标分支已回退或缺少可核对的历史，请核对 Git 记录；保留待恢复回执")
+            return self._update(run_id, lambda r: r.pop("pending_acceptance"), resolve_acceptance=True)
+        if head != integrated and worktree_runner._git(
+                repo, "merge-base", "--is-ancestor", integrated, head, check=False).returncode != 0:
+            raise ValueError("目标分支未包含待核对的验收提交，请核对分支历史；已保留原回执资料")
+
+        def complete(r):
+            stage = self._stage(r, pending["stage_id"])
+            stage.update(state="accepted", verdict_notes=pending["notes"], acceptance_receipt=receipt,
+                         accepted_evidence_sha256=digest(pending["evidence"]))
+            r.update(evidence=pending["evidence"], cleanup_pending=True, cleanup_error="")
+            del r["pending_acceptance"]
+            self._derive(r)
+        try:
+            self._update(run_id, complete, resolve_acceptance=True)
+        except sqlite3.Error as exc:
+            raise ValueError("Git 已完成合并，验收回执待写入；请重试验收或重新打开工作台") from exc
+        return self._cleanup(run_id)
 
     def cleanup(self, run_id):
+        with self.lock, worktree_runner.acceptance_lock(self.store.project):
+            return self._cleanup(run_id)
+
+    def _cleanup(self, run_id):
         with self.lock:
             run = self.store.get_run(run_id)
             if not run.get("cleanup_pending"):
@@ -984,7 +1269,10 @@ class RunManager:
                     return run
                 raise ValueError("当前任务没有待清理的已合并工作树")
             try:
-                worktree_runner.discard_worktree(self.store.project, run_id, merged=True)
+                source = next((s["acceptance_receipt"]["merged_commit"] for s in run["stages"]
+                               if (s.get("acceptance_receipt") or {}).get("merged_commit")), None)
+                worktree_runner.discard_worktree(self.store.project, run_id, merged=True,
+                                                 merged_into=run.get("original_branch"), expected_commit=source)
             except (OSError, subprocess.SubprocessError, worktree_runner.WorktreeError) as exc:
                 return self._update(run_id, lambda r: r.update(cleanup_error=str(exc)))
             return self._update(run_id, lambda r: r.update(cleanup_pending=False, cleanup_error="",
@@ -994,20 +1282,31 @@ class RunManager:
         action = data.get("action")
         if action not in ("accept", "reject"):
             raise ValueError("验收操作须为 accept 或 reject")
-        with self.lock:
+        with self.lock, worktree_runner.acceptance_lock(self.store.project):
             if run_id in self.threads and self.threads[run_id].is_alive():
                 raise ValueError("请等待执行或复审完成")
             run = self.store.get_run(run_id)
+            had_intent = bool(run.get("pending_acceptance"))
+            if had_intent:
+                run = self._settle_acceptance(run_id)
             stage = self._stage(run, stage_id)
+            previous = stage.get("acceptance_receipt") or {}
+            if (action == "accept" and stage["state"] == "accepted"
+                    and previous.get("merged_commit") and not data.get("discard_worktree")):
+                if data.get("expected_snapshot", previous["snapshot"]) != previous["snapshot"]:
+                    raise ValueError("验收快照与已保存的回执不符")
+                return self._cleanup(run_id) if run.get("cleanup_pending") and not had_intent else run
+            if run.get("worktree_closed"):
+                raise ValueError("隔离工作区已关闭，只能查看历史变更。")
             if run["state"] == "cancelled" or stage["state"] != "submitted":
                 raise ValueError("只能验收已提交阶段")
             if data.get("discard_worktree") and action != "reject":
                 raise ValueError("仅拒绝验收时可以丢弃 Worktree")
-            if run.get("worktree_path") and not Path(run["worktree_path"]).is_dir():
+            if (run.get("worktree_path") and not Path(run["worktree_path"]).is_dir()
+                    and not data.get("discard_worktree")):
                 raise ValueError("隔离工作树不存在，请核对工作目录")
             evidence = self.diff(run_id)
             receipt = None
-            merged = False
             if action == "accept":
                 hashes = inspect_artifacts(Path(run["worktree_path"] or self.store.project),
                                            [*stage["expected_artifacts"], *(data.get("artifact_paths") or [])])
@@ -1040,36 +1339,48 @@ class RunManager:
                     def verify_snapshot():
                         if digest(self.diff(run_id)["files"]) != snapshot:
                             raise ValueError("文件已改变，请刷新变更并重新验收")
-                    receipt["merged_commit"] = worktree_runner.merge_task_branch(
-                        self.store.project, run_id, verify_snapshot=verify_snapshot)
-                    merged = True
-            if data.get("discard_worktree"):
-                if run["worktree_path"]:
-                    worktree_runner.discard_worktree(self.store.project, run_id)
+                    def remember(target, base, source, integrated):
+                        if target != run.get("original_branch"):
+                            raise ValueError("原分支已切换，拒绝合并")
+                        receipt.update(merged_commit=source, merge_commit=integrated)
+                        def prepare(r):
+                            if r != run:
+                                raise ValueError("任务已更新，请刷新后重新验收")
+                            r["pending_acceptance"] = dict(stage_id=stage_id, base=base, receipt=receipt,
+                                                           evidence=evidence, notes=data.get("notes", ""))
+                        try:
+                            self.store.mutate_run(run_id, prepare)
+                        except sqlite3.Error as exc:
+                            raise ValueError("验收资料写入失败，本次未更新目标分支，请重试") from exc
+
+                    worktree_runner.merge_task_branch(self.store.project, run_id, verify_snapshot=verify_snapshot,
+                                                      before_publish=remember)
+                    return self._settle_acceptance(run_id)
+            discarded = bool(data.get("discard_worktree") and run["worktree_path"])
+            if discarded:
+                worktree_runner.discard_worktree(self.store.project, run_id)
             def change(r):
                 self._stage(r, stage_id).update(state="accepted" if action == "accept" else "rejected",
                                                verdict_notes=data.get("notes", ""), acceptance_receipt=receipt, accepted_evidence_sha256=digest(evidence))
                 r["evidence"] = evidence
-                if merged:
-                    r.update(cleanup_pending=True, cleanup_error="")
-                if data.get("discard_worktree"):
+                if discarded:
                     r["worktree_path"] = ""
                     r["worktree_closed"] = True
                 self._derive(r)
             updated = self._update(run_id, change)
-            if merged:
-                return self.cleanup(run_id)
             if action == "accept" and updated["auto_start"] and updated["state"] not in (
                     "pending_recovery", "rejected") and any(s["state"] == "ready" for s in updated["stages"]):
                 self.start(run_id)
             return self.store.get_run(run_id)
 
     def auto_review(self, run_id, stage_id, data):
-        with self.lock:
+        with self.lock, self._execution_slot(run_id) as launch:
             if run_id in self.threads and self.threads[run_id].is_alive():
                 raise ValueError("任务仍在执行")
             run = self.store.get_run(run_id)
             stage = self._stage(run, stage_id)
+            if run.get("worktree_closed"):
+                raise ValueError("隔离工作区已关闭，只能查看历史变更。")
             if run["state"] == "cancelled" or stage["state"] != "submitted":
                 raise ValueError("请先提交阶段产物")
             applied = stage.get("applied_config") or stage
@@ -1083,10 +1394,14 @@ class RunManager:
                 host, model = choices[0]["host"], choices[0]["model"]
             if (host, model) == (applied["host"], applied["model"]):
                 raise ValueError("复审端不能与执行端的 host+model 相同")
-            cancel = threading.Event()
-            self.cancel_events[run_id] = cancel
-            self._update(run_id, lambda r: (self._stage(r, stage_id).update(state="reviewing"), self._derive(r)))
-            def review():
+            def claim_review(r):
+                s = self._stage(r, stage_id)
+                if r["state"] == "cancelled" or s["state"] != "submitted":
+                    raise ValueError("请先提交阶段产物")
+                s["state"] = "reviewing"
+                self._derive(r)
+            self._update(run_id, claim_review)
+            def review(cancel):
                 try:
                     evidence = self.diff(run_id)
                     payload = review_payload(stage, evidence)
@@ -1128,16 +1443,28 @@ class RunManager:
                             s.update(state="submitted", error=f"复审失败：{exc}")
                         self._derive(r)
                     self._update(run_id, failed)
-            worker = threading.Thread(target=review, daemon=True)
-            self.threads[run_id] = worker
-            worker.start()
+            try:
+                launch(review)
+            except RuntimeError:
+                def restore(r):
+                    s = self._stage(r, stage_id)
+                    if s["state"] == "reviewing":
+                        s["state"] = "submitted"
+                        self._derive(r)
+                self._update(run_id, restore)
+                raise
         return self.store.get_run(run_id)
 
     def shutdown(self):
-        for event in self.cancel_events.values():
-            event.set()
-        for worker in list(self.threads.values()):
+        with self._cancel_lock:
+            for event in self.cancel_events.values():
+                event.set()
+            workers = list(self.threads.values())
+            watcher = self._cancel_watcher
+        for worker in workers:
             worker.join(3)
+        if watcher:
+            watcher.join(3)
 
 
 def compress_context(store, data):

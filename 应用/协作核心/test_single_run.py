@@ -256,6 +256,18 @@ class SingleRunCoreTests(unittest.TestCase):
     # ------------------------------------------------------------------ #
     # Idempotency and project binding
     # ------------------------------------------------------------------ #
+    def test_submission_failure_is_visible_even_on_repeated_call_id(self):
+        runner = RecordingRunner({"ok": True, "output": "fixture"})
+        with patch.object(Exchange, "submit", side_effect=OSError("fixture")):
+            first = self._run("codex", "gpt-6-astra", runner, call_id="submit-failed")
+        second = self._run("codex", "gpt-6-astra", runner, call_id="submit-failed")
+        for result in (first, second):
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["outcome"], "completed")
+            self.assertEqual(result["task_state"], "cancelled")
+        self.assertTrue(second["duplicate"])
+        self.assertEqual(len(runner.calls), 1)
+
     def test_same_call_id_is_never_executed_or_finished_twice(self):
         first_runner = RecordingRunner({"ok": True, "output": "first",
                                         "usage": {"input_tokens": None,
@@ -382,6 +394,111 @@ class TasksPanelSingleRunTests(unittest.TestCase):
         self.assertEqual(len(tasks), 1)
         self.assertEqual(tasks[0]["state"], "review")
         self.assertFalse((self.other / ".workbench-connector").exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows job and directory handles")
+    def test_codex_stop_receipt_waits_for_detached_child(self):
+        self.exercise_codex_stop(False)
+
+    @unittest.skipUnless(os.name == "nt", "Windows job and directory handles")
+    def test_codex_stop_when_parent_has_already_exited(self):
+        self.exercise_codex_stop(True)
+
+    def exercise_codex_stop(self, exit_first):
+        import threading
+        import shutil
+        import win32api
+        import win32event
+        import win32job
+        from task_process import TaskProcess
+
+        work = self.root / "held"
+        released = self.root / "released"
+        work.mkdir()
+        marker = self.root / "allow-write"
+        child = self.root / "child.py"
+        child.write_text(
+            "import os,time\nfrom pathlib import Path\n"
+            "Path('ready').write_text(str(os.getpid()))\n"
+            "while not Path('../allow-write').exists(): time.sleep(.01)\n"
+            "Path('late-write').touch()\ntime.sleep(10)\n", encoding="utf-8")
+        parent = self.root / "parent.py"
+        parent.write_text(
+            "import sys,time,subprocess\n"
+            "subprocess.Popen([sys.executable,'../child.py'], stdin=subprocess.DEVNULL,"
+            " stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,"
+            " creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS)\n"
+            "from pathlib import Path\n"
+            "while not Path('../exit-parent').exists(): time.sleep(.01)\n", encoding="utf-8")
+        write_cards(self.root, [card("codex", "gpt-6-astra")])
+        panel = TasksCleanPanel(lambda: self.root)
+        self.addCleanup(panel.close)
+        panel.host_cb.setCurrentText("Codex")
+        panel.model_cb.setCurrentText("gpt-6-astra")
+        panel.prompt_input.setText("offline process-tree check")
+        entered, release = threading.Event(), threading.Event()
+        original_init, original_stop, which = TaskProcess.__init__, win32job.TerminateJobObject, shutil.which
+        parents = []
+
+        def launch(proc, args, **kwargs):
+            kwargs["cwd"] = str(work)
+            original_init(proc, [sys.executable, str(parent)], **kwargs)
+            parents.append(proc)
+
+        def delayed_stop(job, code):
+            entered.set()
+            release.wait(3)
+            return original_stop(job, code)
+
+        def wait_for(condition, timeout):
+            deadline = time.monotonic() + timeout
+            while not condition() and time.monotonic() < deadline:
+                self.app.processEvents()
+                time.sleep(.005)
+            return bool(condition())
+
+        def reported():
+            return "outcome=interrupted" in panel.link_label.text()
+
+        with patch.object(TaskProcess, "__init__", launch), patch.object(win32job, "TerminateJobObject", delayed_stop), \
+             patch("workbench_health.guard_codex"), patch.object(shutil, "which", side_effect=lambda name,*a,**k:
+                    sys.executable if name == "codex" else which(name,*a,**k)):
+            panel.run_btn.click()
+            try:
+                ready = work / "ready"
+                self.assertTrue(wait_for(lambda: ready.exists() and ready.read_text().isdigit(), 6))
+                handles = []
+                for pid in (parents[0].pid, int(ready.read_text())):
+                    handle = win32api.OpenProcess(0x100000, False, pid)
+                    self.addCleanup(handle.Close)
+                    handles.append(handle)
+                with self.assertRaises(PermissionError):
+                    work.rename(released)
+                if exit_first:
+                    (self.root / "exit-parent").touch()
+                    self.assertTrue(wait_for(entered.is_set, 3))
+                panel.stop_btn.click()
+                self.assertTrue(wait_for(entered.is_set, 3))
+                early = wait_for(reported, .8)
+                if not early:
+                    release.set()
+                self.assertTrue(wait_for(reported, 4))
+                exited = [win32event.WaitForSingleObject(h, 0) == 0 for h in handles]
+                try:
+                    work.rename(released)
+                    renamed = True
+                except PermissionError:
+                    renamed = False
+                marker.touch()
+                late = wait_for(lambda: (work/"late-write").exists() or (released/"late-write").exists(), .35)
+                self.assertEqual((early, exited, renamed, late), (False, [True, True], True, False))
+            finally:
+                release.set()
+                for proc in parents:
+                    proc.stop_windows_tree()
+                wait_for(lambda: panel.run_thread is None, 4)
+        self.assertEqual([t["state"] for t in Exchange(self.root).list_tasks(limit=None)], ["cancelled"])
+        self.assertEqual([c["result"]["outcome"] for c in CallLedger(self.root).export()["calls"]], ["interrupted"])
+
 
     def test_panel_stop_button_ledgers_an_interrupted_run(self):
         panel = TasksCleanPanel(lambda: self.root)

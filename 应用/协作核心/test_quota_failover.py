@@ -319,6 +319,126 @@ class SingleRunFailoverIntegrationTests(unittest.TestCase):
         self.pool.upsert_entry(pool_entry("e1", "m1", priority=10))
         self.pool.upsert_entry(pool_entry("e2", "m2", priority=5))
 
+    def test_analysis_attributes_failover_to_the_executed_models(self):
+        from datetime import datetime, timedelta, timezone
+        from call_ledger import CallLedger, comparison_key, CONTROLS
+        from ledger_calendar import build_calendar
+        from usage_atlas import usage_atlas
+
+        write_cards(self.root, [card("m1"), card("m2", host="codex")])
+        self.pool.upsert_entry(pool_entry("e2", "m2", host="codex", priority=5))
+        def run(root, stage, handoff, **kwargs):
+            first = stage["model"] == "m1"
+            return dict(ok=not first, error="hit your usage limit" if first else "",
+                        output="" if first else "done",
+                        usage=dict(input_tokens=11 if first else 17, output_tokens=0 if first else 5))
+
+        single_run.run_single(self.root, host="workbuddy", model="m1", runner=run, prompt="offline",
+                              call_id="multi", allow_failover=True, account_ref="acct-1")
+        ledger = CallLedger(self.root)
+        record = ledger.get("multi")
+        export = ledger.export()
+        day = datetime.fromisoformat(record["recorded_at"]).astimezone(timezone(timedelta(hours=8))).date().isoformat()
+        roots = [dict(name="project", path=str(self.root))]
+        def atlas(**options):
+            return usage_atlas(roots, dict(month=day[:7], day=day, project=str(self.root), **options))
+        def by_model(metric, field):
+            graph = atlas(view="contributions", metric=metric)
+            rows = graph["hours"] if field == "hours" else graph["projects"][0]["days"]
+            return {r["model"]: r["value"] for r in rows}
+
+        for field in ("days", "hours"):
+            self.assertEqual(by_model("input_tokens", field), {"m1": 11, "m2": 17})
+            self.assertEqual(by_model("output_tokens", field), {"m1": 0, "m2": 5})
+            self.assertEqual(by_model("requests", field), {"m1 → m2": 1})
+        detail, = atlas()["calls"]
+        self.assertEqual((detail["id"], detail["model"], detail["input"]), ("multi", "m1 → m2", 28))
+        self.assertEqual(build_calendar(export, day, day)["excluded_counts"]["origin_not_instrumented"], 1)
+        meta = dict(record["metadata"], **{k: "a"*64 for k in CONTROLS})
+        self.assertIsNone(comparison_key(dict(record, metadata=meta), usage=True))
+
+        # Older single-run receipts lack per-attempt counters. A V6 receipt, in
+        # contrast, already represents one executed candidate even with a full route.
+        attempts = [{k:v for k,v in a.items() if k != "observations"}
+                    for a in record["result"]["failover_attempts"]]
+        for cid, origin in (("older", "single_run"), ("v6", "instrumented")):
+            ledger.begin(cid, dict(meta, record_origin=origin))
+            ledger.finish(cid, "completed", 20, [
+                dict(id=cid, source="fixture", metric="input_tokens", quality="actual", value=7)
+            ], route=dict(failover_attempts=attempts))
+        self.assertEqual(by_model("input_tokens", "days"), {"m1": 18, "m2": 17, "m1 → m2": 7})
+        self.assertIsNotNone(comparison_key(ledger.get("v6"), usage=True))
+
+
+
+    def test_failed_and_successful_candidates_both_contribute_usage(self):
+        calls = []
+        def run(root, stage, handoff, **kw):
+            calls.append(kw["call_id"])
+            first = len(calls) == 1
+            return dict(ok=not first, output="" if first else "done",
+                        error="hit your usage limit" if first else "",
+                        usage={"input_tokens": 11 if first else 17,
+                               "output_tokens": 0 if first else 5})
+
+        result = single_run.run_single(self.root, host="workbuddy", model="m1",
+            prompt="offline", runner=run, call_id="sum-test", allow_failover=True, account_ref="acct-1")
+        self.assertTrue(result["ok"])
+        ledger = single_run.CallLedger(self.root)
+        saved = ledger.get("sum-test")["result"]
+        totals = {o["metric"]: o["value"] for o in saved["observations"]}
+        self.assertEqual(totals, {"input_tokens": 28, "output_tokens": 5})
+        self.assertEqual(result["usage"], totals)
+        self.assertEqual(len(ledger.export()["calls"]), 1)
+        self.assertEqual(len(set(calls)), 2)
+        self.assertEqual([a["call_id"] for a in saved["failover_attempts"]], calls)
+        self.assertEqual([[o["value"] for o in a["observations"]] for a in saved["failover_attempts"]],
+                         [[11, 0], [17, 5]])
+
+    def test_blocked_candidate_and_duplicate_do_not_add_usage(self):
+        write_cards(self.root, [card("m1"), card("m2", enabled=False)])
+        calls = []
+
+        def run(root, stage, handoff, **kw):
+            calls.append(stage["model"])
+            return dict(ok=False, error="hit your usage limit", usage={"input_tokens": 4, "output_tokens": 0})
+
+        options = dict(host="workbuddy", model="m1", runner=run, prompt="offline",
+                       call_id="blocked-check", allow_failover=True, account_ref="acct-1")
+        result = single_run.run_single(self.root, **options)
+        duplicate = single_run.run_single(self.root, **options)
+        self.assertTrue(duplicate["duplicate"])
+        self.assertEqual(calls, ["m1"])
+        self.assertEqual(len(single_run.CallLedger(self.root).export()["calls"]), 1)
+        self.assertEqual(result["usage"], {"input_tokens": 4, "output_tokens": 0})
+        self.assertEqual(duplicate["usage"], result["usage"])
+        self.assertEqual(duplicate["failover_attempts"], result["failover_attempts"])
+        blocked = result["failover_attempts"][1]
+        self.assertEqual(blocked["outcome"], "blocked")
+        self.assertNotIn("observations", blocked)
+
+    def test_cross_host_fallback_preserves_missing_and_estimated_metrics(self):
+        write_cards(self.root, [card("m1"), card("m2", host="codex")])
+        self.pool.upsert_entry(pool_entry("e2", "m2", host="codex", priority=5))
+        hosts = []
+        def run(root, stage, handoff, **kw):
+            hosts.append(stage["executor"])
+            first = len(hosts) == 1
+            return dict(ok=not first, output="" if first else "done",
+                        error="hit your usage limit" if first else "",
+                        observations=[dict(id="same", source="fixture", metric="output_tokens",
+                                           quality="estimated" if first else "actual", value=2 if first else 3)],
+                        usage={"input_tokens": None if first else 7})
+
+        result = single_run.run_single(self.root, host="workbuddy", model="m1", prompt="offline",
+            runner=run, allow_failover=True, account_ref="acct-1")
+        self.assertEqual(hosts, ["workbuddy", "codex"])
+        saved = result["ledger_result"]
+        total = {o["metric"]: (o["value"], o["quality"]) for o in saved["observations"]}
+        self.assertEqual(total, {"input_tokens": (None, "unknown"), "output_tokens": (5, "estimated")})
+        self.assertEqual(result["failover_attempts"][1]["host"], "codex")
+
+
     def test_single_run_switches_candidate_and_keeps_one_logical_call(self):
         calls = []
 

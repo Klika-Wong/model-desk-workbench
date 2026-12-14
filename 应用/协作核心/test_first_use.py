@@ -86,7 +86,7 @@ class FirstUseTests(unittest.TestCase):
             script = ("import sys,workbuddy_gateway as gw; gw.PORT=int(sys.argv[1]); "
                       "gw.relay_key=lambda: None; gw.serve(standalone=sys.argv[2]=='True')")
             proc = subprocess.Popen([sys.executable, "-B", "-c", script, str(port), str(standalone)],
-                                    cwd=Path(__file__).parent, creationflags=subprocess.CREATE_NO_WINDOW)
+                                    cwd=Path(__file__).parent, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             def cleanup():
                 if proc.poll() is None:
                     proc.terminate()

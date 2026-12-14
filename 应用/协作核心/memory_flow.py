@@ -39,7 +39,6 @@ _STAGE_BY_TYPE = {
     "confirm": "active",
     "reject": "rejected",
     "discard": "discarded",
-    "restore": "active",
     "import": "active",
     "supersede": "superseded",
 }
@@ -640,6 +639,7 @@ class MemoryFlow:
 
     def _project_events(self, events):
         entries = {}
+        before_discard = {}
         for event in events:
             event_type = event.get("type")
             if event_type in _INTERNAL_TYPES:
@@ -693,7 +693,11 @@ class MemoryFlow:
             fact_time = event.get("fact_time")
             if fact_time not in (None, "", "unknown"):
                 entry["fact_time"] = str(fact_time)
-            if event_type in _STAGE_BY_TYPE:
+            if event_type == "discard" and entry["stage"] != "discarded":
+                before_discard[entry_id] = entry["stage"]
+            if event_type == "restore" and entry["stage"] == "discarded":
+                entry["stage"] = before_discard.pop(entry_id, "discarded")
+            elif event_type in _STAGE_BY_TYPE:
                 entry["stage"] = _STAGE_BY_TYPE[event_type]
             if event_type == "pin":
                 entry["pinned"] = True
@@ -866,7 +870,8 @@ class MemoryFlow:
         reference = self._now() if reference_now is None else _parse_dt(reference_now)
         self.settings = self._load_settings()
         _unlinked(self.events_dir)
-        stamp = [self.settings["retention_days"]]
+        # Rebuild old projections once without changing the event stream.
+        stamp = ["restore-stage-v2", self.settings["retention_days"]]
         for path in sorted(self.events_dir.glob("*.jsonl")):
             _unlinked(path)
             stat = path.stat()

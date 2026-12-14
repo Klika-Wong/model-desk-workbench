@@ -10,19 +10,28 @@ import sys
 import threading
 from time import monotonic
 
-from PySide6.QtCore import QEvent, QObject, QTimer, QUrl, Signal, Slot, Qt
+from PySide6.QtCore import QEvent, QEventLoop, QFile, QIODevice, QObject, QTimer, QUrl, Signal, Slot, Qt
 from PySide6.QtGui import QColor, QDesktopServices, QIcon
 from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow, QMenu, QMessageBox, QPushButton
-from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
+from PySide6.QtWebChannel import QWebChannel
+from PySide6.QtWebEngineCore import QWebEngineScript, QWebEnginePage, QWebEngineProfile, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 
 CORE = Path(__file__).resolve().parents[1] / "协作核心"
 if str(CORE) not in sys.path:
     sys.path.insert(0, str(CORE))
-from interface_language import english, translate_widgets
+from interface_language import english
 from v6_server import ServerHandle
-from desktop_chat_bridge import publish as publish_chat_bridge
 from claude_connection import desktop_gateway, register_projects
+
+
+class _ThemeBridge(QObject):
+    changed = Signal(str)
+
+    @Slot(str)
+    def report(self, theme):
+        if theme in ("light", "dark"):
+            self.changed.emit(theme)
 
 
 class _DialogBridge(QObject):
@@ -65,7 +74,7 @@ class _Page(QWebEnginePage):
             if url.path() == "/desktop/diagnostics":
                 self.diagnostics_requested.emit()
                 return False
-        if url.scheme() in ("http", "https") and url.host() == "127.0.0.1":
+        if url.scheme() == "http" and url.host() == "127.0.0.1" and url.port() == self.server_port:
             return True
         if url.scheme() in ("http", "https") and kind == QWebEnginePage.NavigationType.NavigationTypeLinkClicked:
             QDesktopServices.openUrl(url)
@@ -83,15 +92,20 @@ class WorkbenchV6Window(QMainWindow):
         self.resize(1440, 920)
         self.setMinimumSize(980, 680)
         self._closing = False
+        self._saving_page = False
+        self._page_saved_for_close = False
+        self._close_timer = QTimer(self)
+        self._close_timer.timeout.connect(self._finish_close)
         self._usage_page_ready = False
         self._usage_pending = False
         self._pending_dialogs = []
         self._dialog_lock = threading.Lock()
         self.dialog_bridge = _DialogBridge(self)
         self.dialog_bridge.requested.connect(self._pick_directory, Qt.ConnectionType.QueuedConnection)
-        self.server = ServerHandle(self.project, pick_directory=self.pick_directory)
+        self.server = ServerHandle(self.project, pick_directory=self.pick_directory, desktop_chat=True)
         self.server.start()
-        publish_chat_bridge(self.server.port, self.server.app.state.chat_key)
+        QApplication.instance().aboutToQuit.connect(self._app_quitting)
+        QApplication.instance().commitDataRequest.connect(self._commit_session, Qt.ConnectionType.DirectConnection)
         from connection_settings import ConnectionSettings
         self.connection_settings = ConnectionSettings(self)
         self.dialog_bridge.connection_checked.connect(self.connection_settings.project_connections.setText)
@@ -105,6 +119,7 @@ class WorkbenchV6Window(QMainWindow):
         self.profile = QWebEngineProfile(self)
         self.view = QWebEngineView(self)
         self.page = _Page(self.profile, self.view)
+        self.page.server_port = self.server.port
         self.page.setBackgroundColor(QColor("#11151c"))
         self.view.setPage(self.page)
         self._last_renderer_restart = float("-inf")
@@ -123,10 +138,7 @@ class WorkbenchV6Window(QMainWindow):
         self._load_timer = QTimer(self)
         self._load_timer.timeout.connect(self._load_ready)
         self._load_timer.start(25)
-        self._theme_timer = QTimer(self)
-        self._theme_timer.timeout.connect(self._sync_theme)
-        self._theme_timer.start(1500)
-        self.view.loadFinished.connect(lambda ok: self._sync_theme())
+        self._install_theme_listener()
         from first_use_settings import open_settings
         self.page.agy_login_requested.connect(self._agy_login)
         self.page.settings_requested.connect(lambda: self._open_themed(lambda: open_settings(self)))
@@ -191,6 +203,8 @@ class WorkbenchV6Window(QMainWindow):
         self._usage_page_ready = False
 
     def _usage_loaded(self, ok):
+        if self._closing:
+            return
         if not ok:
             # Qt reports a rejected native link as a failed load even though the app stays mounted.
             self.page.runJavaScript("!!document.querySelector('.workspace-shell')", self._page_available)
@@ -217,18 +231,16 @@ class WorkbenchV6Window(QMainWindow):
     def _apply_labels(self):
         language = self.reading_size.language
         self.setWindowTitle("Personal Workbench · V6" if language == "en" else "个人中台 · V6")
-        translate_widgets(self.connection_settings.dialog, language)
-        translate_widgets(self.usage_tray, language)
-        menu = self.usage_tray.icon.contextMenu()
-        if menu is not None:
-            translate_widgets(menu, language)
+        self.connection_settings.set_language(language)
+        self.usage_tray.set_language(language)
 
     def _open_usage_details(self):
+        if self._closing:
+            return
         self._usage_pending = not self._usage_page_ready
         if self._usage_pending:
             return
-        path = json.dumps(str(self.server.app.state.service.active_project))
-        self.page.runJavaScript(f"document.documentElement.dataset.trayUsage={path};"
+        self.page.runJavaScript("document.documentElement.dataset.trayUsage='all';"
                                 "window.dispatchEvent(new Event('workbench:usage'))")
 
     def _connect_projects(self, paths):
@@ -260,7 +272,7 @@ class WorkbenchV6Window(QMainWindow):
         menu = make_workbench_context_menu(self.page, self.view)
         for action in menu.actions():
             if action.data() == "reload":
-                action.triggered.connect(self.view.reload)
+                action.triggered.connect(lambda: self._save_page(self.view.reload))
         menu.exec(self.view.mapToGlobal(position))
         menu.deleteLater()
 
@@ -274,8 +286,13 @@ class WorkbenchV6Window(QMainWindow):
                 QMessageBox.StandardButton.Retry | QMessageBox.StandardButton.Close)
             if answer == QMessageBox.StandardButton.Retry:
                 self.server.stop()
-                self.server = ServerHandle(self.project, pick_directory=self.pick_directory).start()
-                publish_chat_bridge(self.server.port, self.server.app.state.chat_key)
+                self.server = ServerHandle(self.project, pick_directory=self.pick_directory, desktop_chat=True).start()
+                self.page.server_port = self.server.port
+                from first_use import network
+                if network()["gateway"]:
+                    from workbuddy_gateway import start_desktop_gateway
+                    start_desktop_gateway()
+                self.usage_tray.service = self.server.app.state.service
                 self.server.app.state.service.connect_claude_projects = self._connect_projects
                 self._url = QUrl(f"http://127.0.0.1:{self.server.port}/?nonce={self.server.auth_nonce}")
                 self._load_timer.start(25)
@@ -308,6 +325,32 @@ class WorkbenchV6Window(QMainWindow):
                 show()
         self.page.runJavaScript("document.documentElement.dataset.theme", open_current)
 
+    def _install_theme_listener(self):
+        world = QWebEngineScript.ScriptWorldId.ApplicationWorld.value
+        channel = QWebChannel(self.page)
+        bridge = _ThemeBridge(channel)
+        bridge.changed.connect(self._title_theme)
+        channel.registerObject("titleTheme", bridge)
+        self.page.setWebChannel(channel, world)
+        resource = QFile(":/qtwebchannel/qwebchannel.js")
+        if not resource.open(QIODevice.OpenModeFlag.ReadOnly):
+            raise RuntimeError("Qt WebChannel script unavailable")
+        client = bytes(resource.readAll()).decode("utf-8")
+        resource.close()
+        script = QWebEngineScript()
+        script.setName("workbench-title-theme")
+        script.setWorldId(world)
+        script.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentReady)
+        script.setSourceCode(client + """
+new QWebChannel(qt.webChannelTransport, channel => {
+    const root = document.documentElement;
+    const sync = () => channel.objects.titleTheme.report(root.dataset.theme || 'dark');
+    new MutationObserver(sync).observe(root, {attributes: true, attributeFilter: ['data-theme']});
+    sync();
+});
+""")
+        self.page.scripts().insert(script)
+
     def _sync_theme(self):
         if self._closing:
             return
@@ -338,22 +381,105 @@ class WorkbenchV6Window(QMainWindow):
                 and hasattr(self, "usage_tray") and self.usage_tray.icon.isSystemTrayAvailable()):
             QTimer.singleShot(0, lambda: self.hide() if self.isMinimized() else None)
 
+    def _begin_close(self):
+        self._closing = True
+        self.usage_tray.stop()
+        self._load_timer.stop()
+        with self._dialog_lock:
+            for item in self._pending_dialogs:
+                item["event"].set()
+        self.view.stop()
+
+    def _commit_session(self, manager):
+        if self._closing:
+            return
+        if self._saving_page:
+            manager.cancel()
+            return
+        result = []
+        loop = QEventLoop()
+        def complete(saved):
+            result.append(saved)
+            loop.quit()
+        self._save_page(lambda: complete(True), on_failure=lambda: complete(False))
+        if not result:
+            loop.exec(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+        if not result or not result[0]:
+            manager.cancel()
+
+    def _app_quitting(self):
+        if not self._closing:
+            self._begin_close()
+        self.server.stop()
+
+    def _finish_close(self):
+        if not self.server.thread.is_alive():
+            self.close()
+
+    def _save_page(self, continuation, on_failure=None):
+        if self._closing or self._saving_page:
+            return
+        self._saving_page = True
+        self.view.setEnabled(False)
+        deadline = monotonic() + 15
+        finished = False
+
+        def checked(state):
+            nonlocal finished
+            if finished or self._closing:
+                return
+            if state == 'pending' and monotonic() < deadline:
+                QTimer.singleShot(50, poll)
+                return
+            finished = True
+            self._saving_page = False
+            self.view.setEnabled(True)
+            if state == 'saved' or (state in (None, '') and not self._usage_page_ready):
+                continuation()
+            elif on_failure is not None:
+                on_failure()
+            else:
+                QMessageBox.warning(self, "画布尚未保存", "保存未完成，请检查连接后重试。")
+
+        def poll():
+            if finished or self._closing:
+                return
+            self.page.runJavaScript("document.documentElement.dataset.desktopSave", checked)
+
+        QTimer.singleShot(15000, lambda: checked("failed"))
+        self.page.runJavaScript("window.dispatchEvent(new Event('workbench:save'))", lambda _: poll())
+
+    def _close_saved_page(self):
+        self._page_saved_for_close = True
+        self.close()
+
     def closeEvent(self, event):
-        if self.server.app.state.service.has_running():
+        if self._saving_page:
+            event.ignore()
+            return
+        if not self._closing and not self._page_saved_for_close and self.server.app.state.service.has_running():
             answer = QMessageBox.question(self, "任务正在运行", "仍有阶段正在运行。停止任务并关闭工作台？",
                                           QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                           QMessageBox.StandardButton.No)
             if answer != QMessageBox.StandardButton.Yes:
                 event.ignore()
                 return
-        self._closing = True
-        self._load_timer.stop()
-        self._theme_timer.stop()
-        with self._dialog_lock:
-            for item in self._pending_dialogs:
-                item["event"].set()
+        if not self._closing and not self._page_saved_for_close:
+            event.ignore()
+            self._save_page(self._close_saved_page)
+            return
+        if not self._closing:
+            self._begin_close()
+            self.setEnabled(False)
+            self.setWindowTitle("个人中台 · 正在关闭")
+            self.server.request_stop()
+            if self.server.thread.is_alive():
+                self._close_timer.start(100)
+        if self.server.thread.is_alive():
+            event.ignore()
+            return
+        self._close_timer.stop()
         self.server.stop()
-        self.view.stop()
         self.page.deleteLater()
         event.accept()
 

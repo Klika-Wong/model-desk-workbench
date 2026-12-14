@@ -34,7 +34,8 @@ def run_workbuddy_native_stage(project_root, stage, handoff, *, ledger_project=N
                                attempt=1, cancel_event=None, home=DEFAULT_HOME,
                                profile=DEFAULT_PROFILE, writable=None, readonly=None):
     """Run one stage in a task-owned native session created by the desktop host."""
-    from pathlib import Path
+    from stage_executors import StageInterrupted, _check_cancel
+    _check_cancel(cancel_event)
     root = Path(project_root).resolve(strict=True)
     cid = call_id or uuid.uuid4().hex
     started = time.monotonic()
@@ -67,6 +68,7 @@ def run_workbuddy_native_stage(project_root, stage, handoff, *, ledger_project=N
     output = ""
     error = ""
     phase = "lease"
+    cancelled = False
     prompt_sent = False
     result_unknown = False
     exception_type = None
@@ -129,6 +131,7 @@ def run_workbuddy_native_stage(project_root, stage, handoff, *, ledger_project=N
                 if isinstance(text, str):
                     chunks.append(text)
 
+        _check_cancel(cancel_event)
         phase = "prompt"
         prompt_sent = True
         response = client.request("session/prompt",
@@ -142,9 +145,10 @@ def run_workbuddy_native_stage(project_root, stage, handoff, *, ledger_project=N
             ok = (stop == "end_turn" and bool(output))
             if not ok:
                 error = f"WorkBuddy native stage incomplete (stopReason={stop})"
-    except BaseException as exc:
+    except Exception as exc:
         exception_type = type(exc).__name__
-        result_unknown = prompt_sent and isinstance(exc, wb.OutcomeUnknown)
+        cancelled = isinstance(exc, StageInterrupted) or (cancel_event is not None and cancel_event.is_set())
+        result_unknown = prompt_sent
         error = f"WorkBuddy native fallback failed at {phase}: {exception_type}"
     finally:
         if client is not None:
@@ -154,8 +158,12 @@ def run_workbuddy_native_stage(project_root, stage, handoff, *, ledger_project=N
                 pass
 
     duration = round((time.monotonic() - started) * 1000)
+    cancelled = cancelled or (cancel_event is not None and cancel_event.is_set())
+    if cancelled:
+        ok = False
+        error = "用户取消运行"
     if managed:
-        store.finish(cid, "completed" if ok else "failed", duration, observations,
+        store.finish(cid, "interrupted" if cancelled else "completed" if ok else "failed", duration, observations,
                      route={"logical_call_id": cid,
                             "requested_config": {"host": "workbuddy", "model": model, "effort": effort},
                             "applied_config": {"host": "workbuddy", "model": model if ok else None,
@@ -164,7 +172,7 @@ def run_workbuddy_native_stage(project_root, stage, handoff, *, ledger_project=N
     return {
         "ok": ok, "output": output, "error": error, "call_id": cid,
         "duration_ms": duration, "prompt_sent": prompt_sent,
-        "result_unknown": result_unknown, "transport": "native_pipe",
+        "result_unknown": result_unknown, "cancelled": cancelled, "transport": "native_pipe",
         "lease": lease_info,
         "diagnostics": {"exception_type": exception_type, "phase": phase},
         "usage": {"input_tokens": None, "output_tokens": None},

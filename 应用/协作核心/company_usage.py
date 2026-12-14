@@ -34,6 +34,12 @@ def counter(value):
     return value if type(value) is int and value >= 0 else None
 
 
+def inclusive_input(value, *separate_cache):
+    """Only use for hosts whose input excludes the listed cache buckets."""
+    base = counter(value)
+    return None if base is None else base + sum(counter(part) or 0 for part in separate_cache)
+
+
 def timestamp(value):
     if type(value) in (float, int):
         return datetime.fromtimestamp(value / 1000, ZONE)
@@ -136,13 +142,20 @@ def read_file(path, host):
                         kind == "PLANNER_RESPONSE" or counter(row.get("input_tokens")) is not None
                         or counter(row.get("output_tokens")) is not None):
                     add(row.get("step_index"), row.get("created_at"), row.get("model"),
-                        row.get("input_tokens"), row.get("output_tokens"), row.get("cache_read_tokens"), row.get("reasoning_tokens"))
+                        inclusive_input(row.get("input_tokens"), row.get("cache_read_tokens")),
+                        row.get("output_tokens"), row.get("cache_read_tokens"), row.get("reasoning_tokens"))
             elif host == "Gemini CLI":
                 sid = row.get("sessionId") or sid
                 for msg in (row.get("$set") or {}).get("messages", [row]):
                     if msg.get("type") == "gemini":
                         u = msg.get("tokens") or {}
-                        add(msg.get("id"), msg.get("timestamp"), msg.get("model"), u.get("input"), u.get("output"), u.get("cached"), u.get("thoughts"))
+                        inp, out, thoughts, tool, total = (counter(u.get(key)) for key in
+                                                          ("input", "output", "thoughts", "tool", "total"))
+                        if inp is not None and out is not None and total == inp + out + (thoughts or 0) + (tool or 0):
+                            # Gemini's tool prompt and hidden output may be separate; reconcile with the host total.
+                            inp += tool or 0
+                            out += thoughts or 0
+                        add(msg.get("id"), msg.get("timestamp"), msg.get("model"), inp, out, u.get("cached"), thoughts)
             elif host == "Claude Code" and kind == "api-request":
                 session = row.get("sessionId") or sid
                 if row.get("id") and stamp:
@@ -154,7 +167,8 @@ def read_file(path, host):
                     sid = row.get("sessionId") or sid
                     claude_with_responses.add(sid)
                     u = msg.get("usage") or {}
-                    add(msg["id"], stamp, msg.get("model"), u.get("input_tokens"), u.get("output_tokens"), u.get("cache_read_input_tokens"))
+                    inp = inclusive_input(u.get("input_tokens"), u.get("cache_read_input_tokens"), u.get("cache_creation_input_tokens"))
+                    add(msg["id"], stamp, msg.get("model"), inp, u.get("output_tokens"), u.get("cache_read_input_tokens"))
             elif host == "WorkBuddy":
                 data = row.get("providerData") or {}
                 u = data.get("usage") or {}
@@ -170,25 +184,54 @@ def read_file(path, host):
     return rows
 
 
+def opencode_paths(home):
+    default = home / ".local/share/opencode"
+    data = Path(os.environ["XDG_DATA_HOME"]) / "opencode" if os.environ.get("XDG_DATA_HOME") else default
+    override = os.environ.get("OPENCODE_DB")
+    paths = [data / override] if override and override != ":memory:" else []
+    return dict.fromkeys([*paths, data / "opencode.db", default / "opencode.db"])
+
+
 def opencode_rows(path, start, end):
+    """Use OpenCode's normalized TokenUsage fields; a message ID survives schema migrations."""
+    records = {}
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-        current = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_message'").fetchone()
-        table, condition = ("session_message", "type IN ('assistant','compaction')") if current else (
-            "message", "json_extract(data,'$.role')='assistant'")
-        session_table = "session_v2" if current else "session"
-        session_columns = {c[1] for c in db.execute(f"pragma table_info({session_table})")}
-        directory = (f"(SELECT directory FROM {session_table} s WHERE s.id=m.session_id)"
-                     if "directory" in session_columns else "NULL")
-        query = f"""SELECT id, coalesce(json_extract(data,'$.model.id'), json_extract(data,'$.modelID')),
-                    json_extract(data,'$.tokens.input'), json_extract(data,'$.tokens.output'), time_created,
-                    {directory},json_extract(data,'$.tokens.cache.read'),json_extract(data,'$.tokens.reasoning'),
-                    json_extract(data,'$.cost')
-                    FROM {table} m WHERE {condition} AND time_created>=? AND time_created<?
-                    AND (json_type(data,'$.time.completed')='integer' OR json_type(data,'$.finish')='text')"""
-        return {("OpenCode", "", rid): Reading(timestamp(ts), cwd or "", label or "未知型号", counter(inp),
-                     counter(out), counter(cache), counter(reason), amount=amount(cost), unit="USD（OpenCode 记录）")
-                for rid,label,inp,out,ts,cwd,cache,reason,cost in db.execute(query,
-                        (int(start.timestamp()*1000),int(end.timestamp()*1000)))}
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not tables.intersection({"session_message", "message"}):
+            raise ValueError("未找到 OpenCode 消息表")
+        for table, session in (("session_message", "session_v2"), ("message", "session")):
+            if table not in tables:
+                continue
+            modern = table == "session_message"
+            role = "type" if modern else "json_extract(data,'$.role')"
+            session_columns = {c[1] for c in db.execute(f"pragma table_info({session})")}
+            directory = (f"(SELECT directory FROM {session} s WHERE s.id=m.session_id)"
+                         if "directory" in session_columns else "NULL")
+            query = f"""SELECT id, coalesce(json_extract(data,'$.model.id'), json_extract(data,'$.modelID')),
+                time_created, {directory}, json_extract(data,'$.tokens'), json_extract(data,'$.cost'),
+                (json_type(data,'$.time.completed')='integer' OR json_type(data,'$.finish')='text'
+                 OR ({role}='compaction' AND json_extract(data,'$.status')='completed')) AS finished
+                FROM {table} m WHERE {role} IN ('assistant','compaction') AND time_created>=? AND time_created<?"""
+            for rid, model, ts, cwd, raw, cost, finished in db.execute(query,
+                    (int(start.timestamp()*1000), int(end.timestamp()*1000))):
+                tokens = json.loads(raw) if raw is not None else {}
+                cache = tokens.get("cache") or {}
+                inp, out, reasoning = (counter(tokens.get(key)) for key in ("input", "output", "reasoning"))
+                read, write = counter(cache.get("read")), counter(cache.get("write"))
+                reported_total = counter(tokens.get("total"))
+                if not finished and not any((inp, out, reasoning, read, write, reported_total)):
+                    continue
+                inp = inclusive_input(inp, read, write)
+                if out is not None and reasoning:
+                    # V2 records visible output separately. Older V1 records may already include reasoning;
+                    # a matching API total disambiguates those rows without double counting.
+                    if modern or (inp is not None and reported_total == inp + out + reasoning):
+                        out += reasoning
+                key = ("OpenCode", "", rid)
+                if key not in records:
+                    records[key] = Reading(timestamp(ts), cwd or "", model or "未知型号", inp, out, read, reasoning,
+                                           amount=amount(cost), unit="USD（OpenCode 记录）")
+    return records
 
 
 def agy_projects(root):
@@ -252,7 +295,7 @@ class CompanyUsage:
                 for rid, stamp, project, model, inp, out, cache, reasoning, duration, status in events:
                     if stamp is not None:
                         parsed[rid] = Reading(timestamp(stamp), project or "", model or "未知型号",
-                            counter(inp), counter(out), counter(cache), counter(reasoning), counter(duration),
+                            inclusive_input(inp, cache), counter(out), counter(cache), counter(reasoning), counter(duration),
                             outcome={"success":"完成","error":"失败"}.get(status,"已记录"))
                 self.agy_files[path] = (databases[path], parsed)
         return {p: self.agy_files[p][1] for p in databases if p in self.agy_files}
@@ -308,7 +351,8 @@ class CompanyUsage:
                         if not e.get("id") or not e.get("conversationId") or e.get("timestampMs") is None:
                             continue
                         readings[(e["conversationId"], e["id"])] = Reading(timestamp(e["timestampMs"]),
-                            e.get("projectPath") or "", e.get("model") or "未知型号", counter(e.get("inputTokens")),
+                            e.get("projectPath") or "", e.get("model") or "未知型号",
+                            inclusive_input(e.get("inputTokens"), e.get("cacheReadTokens")),
                             counter(e.get("outputTokens")), counter(e.get("cacheReadTokens")),
                             counter(e.get("thinkingTokens")), counter(e.get("durationMs")),
                             outcome={"success":"完成","error":"失败"}.get(e.get("status"),"已记录"))
@@ -355,13 +399,14 @@ class CompanyUsage:
                         errors.add(host)
             except (OSError, sqlite3.Error, ValueError):
                 errors.add(host)
-        db = home/".local/share/opencode/opencode.db"
-        try:
-            if db.is_file():
-                _unlinked(db)
-                rows.update(opencode_rows(db, start, end))
-        except (sqlite3.Error, OSError, ValueError):
-            errors.add("OpenCode")
+        for db in opencode_paths(home):
+            try:
+                if db.is_file():
+                    _unlinked(db)
+                    for key, reading in opencode_rows(db, start, end).items():
+                        rows.setdefault(key, reading)
+            except (sqlite3.Error, OSError, ValueError, TypeError, AttributeError):
+                errors.add("OpenCode")
         # Local runners without a host log are measured by the workbench itself.
         # For the other hosts the native log is authoritative; never also add its imported copy.
         for root in self.roots() if self.roots else ():

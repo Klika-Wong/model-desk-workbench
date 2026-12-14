@@ -1,44 +1,62 @@
 import os, runpy
 from pathlib import Path
-import socket
 import subprocess
 import sys
 home = Path(__file__).resolve().parent
 os.environ["WORKBENCH_HOME"] = str(home)
 
-def start_local(port, command):
-    with socket.socket() as probe:
-        probe.settimeout(.2)
-        if probe.connect_ex(("127.0.0.1", port)):
-            subprocess.Popen(command, cwd=home, creationflags=subprocess.CREATE_NO_WINDOW,
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+_fault_log = None
+
+def enable_desktop_fault_log():
+    """Keep a process-specific traceback file open for native desktop failures."""
+    global _fault_log
+    if _fault_log is not None:
+        return Path(_fault_log.name)
+    import faulthandler
+    from first_use import settings_dir
+    path = settings_dir() / "logs" / f"desktop-fault-{os.getpid()}.log"
+    stream = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.open("a", encoding="utf-8")
+        faulthandler.enable(file=stream, all_threads=True)
+    except OSError:
+        if stream is not None:
+            stream.close()
+        return None
+    _fault_log = stream
+    return path
 
 
-def start_services():
+def start_services(*, detached=False):
     from first_use import network
-    if not network()["gateway"]:
-        return
-    start_local(18779, [str(home / ".runtime/venv/Scripts/pythonw.exe"),
-                        str(home / "应用/协作核心/workbuddy_gateway.py"), "serve"])
+    from workbuddy_gateway import start_desktop_gateway, wait_for_gateway_binding
+    if network()["gateway"]:
+        if detached:
+            process = subprocess.Popen([sys.executable, str(home / "应用/协作核心/workbuddy_gateway.py"), "serve"],
+                             cwd=home, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            notice = wait_for_gateway_binding(process)
+            if notice:
+                raise SystemExit(notice)
+        else:
+            start_desktop_gateway()
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--start-services"]:
         sys.path.insert(0, str(home / "应用/协作核心"))
-        start_services()
+        start_services(detached=True)
         sys.exit(0)
     if sys.argv[1:] == ["--gateway"]:
         core = home / "应用" / "协作核心"
         sys.path.insert(0, str(core))
         import workbuddy_gateway
-        with socket.socket() as probe:
-            probe.settimeout(.4)
-            if probe.connect_ex(("127.0.0.1", workbuddy_gateway.PORT)) == 0:
-                sys.exit("本机网关端口已被占用。请检查已开的网关或占用端口的程序。")
         print("独立模型网关：" + workbuddy_gateway.BASE + "。按 Ctrl+C 停止。", flush=True)
         workbuddy_gateway.serve(standalone=True)
         sys.exit(0)
     sys.path.insert(0, str(home / "应用/协作核心"))
+    enable_desktop_fault_log()
     from first_use import proxy_env
     configured_env = proxy_env()
     for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):

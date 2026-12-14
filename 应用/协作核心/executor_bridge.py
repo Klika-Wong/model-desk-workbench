@@ -58,14 +58,18 @@ def _decode_row(row) -> dict:
     return item
 
 
+def _read_lease(db, task_id):
+    row = db.execute("SELECT * FROM brain_leases WHERE task_id=?", (task_id,)).fetchone()
+    if row is None:
+        raise BridgeError("lease not found for task")
+    return _decode_row(row)
+
+
 def get_lease(project, task_id: str) -> dict:
     ex = Exchange(project)
     _ensure_table(ex)
     with ex.connect() as db:
-        row = db.execute("SELECT * FROM brain_leases WHERE task_id=?", (task_id,)).fetchone()
-    if row is None:
-        raise BridgeError("lease not found for task")
-    return _decode_row(row)
+        return _read_lease(db, task_id)
 
 
 def assign_brains(project, task_id: str, primary_brain: dict, reviewer_brain: dict | None = None) -> dict:
@@ -121,62 +125,63 @@ def record_brain_verdict(project, task_id: str, brain_id: str, verdict: str, evi
     text(evidence, 8000)
 
     ex = Exchange(project)
-    task = ex.get(task_id)
-    if task.get("worker") and task["worker"] == brain_id.strip():
-        raise BridgeError("worker cannot review its own task output")
-
-    lease = get_lease(project, task_id)
-    if lease["status"] in ("accepted", "blocked", "awaiting_user_verdict"):
-        raise BridgeError("lease review is already locked; conflict or terminal verdict cannot be overwritten")
-
-    bid = brain_id.strip()
-    pb_id = lease["primary_brain"]["id"]
-    rb_id = lease["reviewer_brain"]["id"] if lease["reviewer_brain"] else None
-    if bid not in {pb_id, rb_id}:
-        raise BridgeError("brain_id is not assigned to this task")
-
-    now = datetime.now(timezone.utc).isoformat()
-    entry = {"brain_id": bid, "verdict": verdict, "evidence": evidence, "at": now}
-
-    verdict_a = lease["verdict_a"]
-    verdict_b = lease["verdict_b"]
-    if bid == pb_id:
-        if verdict_a is not None:
-            raise BridgeError("primary_brain already recorded a verdict")
-        verdict_a = entry
-    else:
-        if verdict_b is not None:
-            raise BridgeError("reviewer_brain already recorded a verdict")
-        verdict_b = entry
-
-    if lease["mode"] == "single":
-        new_status = verdict_a["verdict"]
-    else:
-        if verdict_a is not None and verdict_b is not None:
-            if verdict_a["verdict"] == verdict_b["verdict"]:
-                new_status = verdict_a["verdict"]
-            else:
-                new_status = "awaiting_user_verdict"
-        else:
-            new_status = "partial_review"
-
+    text(task_id, 64)
+    _ensure_table(ex)
     with ex.connect() as db:
-        changed = db.execute(
+        db.execute("BEGIN IMMEDIATE")
+        task = db.execute("SELECT worker FROM tasks WHERE id=?", (task_id,)).fetchone()
+        if task is None:
+            raise ConnectorError("unknown task")
+        if task["worker"] == brain_id.strip():
+            raise BridgeError("worker cannot review its own task output")
+        lease = _read_lease(db, task_id)
+        if lease["status"] in ("accepted", "blocked", "awaiting_user_verdict"):
+            raise BridgeError("lease review is already locked; conflict or terminal verdict cannot be overwritten")
+
+        bid = brain_id.strip()
+        pb_id = lease["primary_brain"]["id"]
+        rb_id = lease["reviewer_brain"]["id"] if lease["reviewer_brain"] else None
+        if bid not in {pb_id, rb_id}:
+            raise BridgeError("brain_id is not assigned to this task")
+
+        now = datetime.now(timezone.utc).isoformat()
+        entry = {"brain_id": bid, "verdict": verdict, "evidence": evidence, "at": now}
+
+        verdict_a = lease["verdict_a"]
+        verdict_b = lease["verdict_b"]
+        if bid == pb_id:
+            if verdict_a is not None:
+                raise BridgeError("primary_brain already recorded a verdict")
+            verdict_a = entry
+        else:
+            if verdict_b is not None:
+                raise BridgeError("reviewer_brain already recorded a verdict")
+            verdict_b = entry
+
+        if lease["mode"] == "single":
+            new_status = verdict_a["verdict"]
+        else:
+            if verdict_a is not None and verdict_b is not None:
+                if verdict_a["verdict"] == verdict_b["verdict"]:
+                    new_status = verdict_a["verdict"]
+                else:
+                    new_status = "awaiting_user_verdict"
+            else:
+                new_status = "partial_review"
+
+        db.execute(
             """UPDATE brain_leases
                SET verdict_a=?, verdict_b=?, status=?, updated_at=?
-               WHERE task_id=? AND status=?""",
+               WHERE task_id=?""",
             (
                 json.dumps(verdict_a, ensure_ascii=False) if verdict_a else None,
                 json.dumps(verdict_b, ensure_ascii=False) if verdict_b else None,
                 new_status,
                 now,
                 task_id,
-                lease["status"],
             ),
-        ).rowcount
-        if changed != 1:
-            raise BridgeError("concurrent lease state change refused")
-    return get_lease(project, task_id)
+        )
+        return _read_lease(db, task_id)
 
 
 def resolve_user_verdict(project, task_id: str, verdict: str, note: str) -> dict:

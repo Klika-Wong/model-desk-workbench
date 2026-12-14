@@ -1,7 +1,9 @@
+import { pollWhileVisible } from '../pollWhileVisible';
+import { useWorkbench } from '../store';
 import { useEffect, useState } from 'react';
 import { BellRing } from 'lucide-react';
 import { request } from '../api/client';
-import { uiText } from '../i18n';
+import { uiError, uiText } from '../i18n';
 
 type Pending = { receipt?: string; workdir?: string; project: string; session: string; id: string | number; title: string; detail: string;
   options: { id: string; name: string; kind?: string }[] };
@@ -12,22 +14,19 @@ export default function PendingPermissions() {
   const [expanded, setExpanded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const { connected, switching, snapshotUnavailable } = useWorkbench();
+  const [pollError, setPollError] = useState('');
   useEffect(() => {
-    const ctrl = new AbortController();
-    let timer: number;
-    async function poll() {
-      try {
-        const next = await request<{items: Pending[]}>('/agy/pending', undefined, ctrl.signal);
-        if (!ctrl.signal.aborted) {
-          setItems(next.items || []);
-          if (!next.items?.length) setExpanded(false);
-        }
-      } catch { /* Retry when the local service is available. */ }
-      if (!ctrl.signal.aborted) timer = window.setTimeout(poll, 1800);
-    }
-    void poll();
-    return () => { ctrl.abort(); window.clearTimeout(timer); };
-  }, []);
+    if (!connected || switching || snapshotUnavailable) return;
+    return pollWhileVisible(async signal => {
+      const next = await request<{items: Pending[]}>('/agy/pending', undefined, signal);
+      if (signal.aborted) return;
+      setPollError('');
+      setItems(next.items || []);
+      if (!next.items?.length) setExpanded(false);
+      return 1800;
+    }, e => setPollError(e.message), 1800);
+  }, [connected, switching, snapshotUnavailable]);
   async function decide(p: Pending, choice: string | null) {
     setBusy(true); setError('');
     try {
@@ -36,7 +35,7 @@ export default function PendingPermissions() {
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   }
-  if (!items.length && !error) return null;
+  if (!items.length && !error && !pollError) return null;
   return <section className="pending-permissions" aria-label={uiText('待授权')}>
     {!!items.length && <><div className="permission-notice">
       <BellRing size={18} aria-hidden="true"/><strong role="status">{uiText('Antigravity 待授权')} · {items.length}</strong>
@@ -48,6 +47,7 @@ export default function PendingPermissions() {
         onClick={() => void decide(p,o.id)}>{uiText(o.kind === 'allow_once' ? '允许一次' : o.kind === 'reject_once' ? '拒绝一次' : o.name)}</button>)}
         {!p.options.some(o => o.kind === "reject_once") && <button disabled={busy} onClick={() => void decide(p,null)}>{uiText('取消此次操作')}</button>}</div>
     </article>)}</div>}</>}
-    {error && <div role="alert">{error} <button onClick={() => setError('')}>{uiText('关闭')}</button></div>}
+    {pollError && <div role="alert">{uiText("待授权请求读取失败")} · {uiError(pollError)}</div>}
+    {error && <div role="alert">{uiError(error)} <button onClick={() => setError('')}>{uiText('关闭')}</button></div>}
   </section>;
 }

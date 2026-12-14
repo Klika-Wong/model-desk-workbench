@@ -169,13 +169,8 @@ def import_desktop_projects(store):
     rows = catalog.get("projects") if isinstance(catalog, dict) else None
     if not isinstance(rows, list):
         return
-    target = home / ".workbench/roots.json"
-    _unlinked(target)
-    roots = read_json(target, [])
-    if not isinstance(roots, list):
-        raise ValueError("工作目录登记文件格式错误")
-    seen = {home, *(Path(r["path"]) for r in roots if isinstance(r, dict) and isinstance(r.get("path"), str))}
-    added = []
+    from worktree_runner import workspace_roots_lock, load_workspace_roots, _save_roots
+    candidates = {}
     for row in rows:
         raw = row.get("path") if isinstance(row, dict) else None
         if not isinstance(raw, str) or not Path(raw).is_absolute():
@@ -184,20 +179,17 @@ def import_desktop_projects(store):
             path = _validated_project(raw)
         except (OSError, ValueError):
             continue
-        if path in seen:
-            continue
         label = row.get("name")
-        added.append(dict(path=str(path), name=label.strip() if isinstance(label, str) and label.strip() else path.name))
-        seen.add(path)
-    if added:
-        target.parent.mkdir(exist_ok=True)
-        temp = target.with_name(f"roots-{uuid.uuid4().hex}.tmp")
-        try:
-            temp.write_text(json.dumps(roots + added, ensure_ascii=False, indent=2), encoding="utf-8")
-            os.replace(temp, target)
-        finally:
-            temp.unlink(missing_ok=True)
-    store.set_value("desktop_projects_imported", True)
+        candidates.setdefault(path, label.strip() if isinstance(label, str) and label.strip() else path.name)
+    with workspace_roots_lock(home):
+        if store.get_value("desktop_projects_imported"):
+            return
+        roots = load_workspace_roots(home, include_unavailable=True, for_update=True)
+        seen = {Path(row["path"]) for row in roots}
+        added = [dict(path=str(path), name=name) for path, name in candidates.items() if path not in seen]
+        if added:
+            _save_roots(home, roots + added)
+        store.set_value("desktop_projects_imported", True)
 
 
 def overview(home, store):

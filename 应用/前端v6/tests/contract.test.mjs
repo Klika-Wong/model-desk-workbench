@@ -29,6 +29,35 @@ globalThis.window = { innerHeight: 820 };
 globalThis.localStorage = { getItem: () => null, setItem() {} };
 const client = await import('../src/api/client.ts');
 
+test('dynamic collection notes and API errors follow the current language', async () => {
+  const {collectionNote} = await import('../src/components/NativeUsage.tsx');
+  const {uiText,uiError} = await import('../src/i18n.ts');
+  const previous = globalThis.document;
+  try {
+    const report = '匹配 2 份会话记录，1 份待重读；会话.jsonl：第 4 行未结束，等待追加';
+    globalThis.document = {documentElement:{lang:'en'}};
+    assert.equal(collectionNote(report), 'Sessions matched: 2, pending reread: 1; 会话.jsonl: Line 4 is incomplete, waiting for more data');
+    assert.equal(uiText('Error: 请求失败 (503)'), 'Error: Request failed (503)');
+    assert.equal(uiText('Error: My original error'), 'Error: My original error');
+    assert.equal(uiError("缺少已完成的原调用回执，不能恢复为待验收"), "Cannot reopen for review without the completed execution receipt.");
+    assert.equal(uiError("未确认本轮派发或缺少产物基线，不能恢复为待验收，请选择重新执行"), "This attempt has no confirmed handoff or artifact baseline. Choose Run Again to continue.");
+    assert.equal(uiError("找不到本轮派发回执对应的调用，须重新执行"), "The call for this attempt's handoff receipt was not found. Run again to continue.");
+    assert.equal(uiError("现有产物与原提交记录的哈希不一致"), "The current artifacts do not match the original submission.");
+    assert.equal(uiError("本轮未产生可核验的产物变化，须重新执行"), "This attempt produced no verifiable artifact changes. Run again to continue.");
+    assert.equal(uiError("隔离工作区已关闭，只能查看历史变更。"), "The isolated workspace is closed. Only historical changes are available.");
+    assert.equal(uiError("此阶段尚未执行，不能恢复为待验收，请选择重新执行"), "This stage has not run and cannot be restored for review. Choose Run Again.");
+    assert.equal(uiError("请切回记忆所属项目，再重新操作。"), "Switch back to the project that owns this memory entry and try again.");
+    assert.equal(uiError('Error: 预期产物不存在：项目资料/工作台.md'), 'Error: Expected artifact missing: 项目资料/工作台.md');
+    assert.equal(uiError('画布布局格式不正确'), 'Invalid canvas layout format.');
+    globalThis.document.documentElement.lang = 'zh-CN';
+    assert.equal(collectionNote(report), report);
+    assert.equal(uiText('Error: 请求失败 (503)'), 'Error: 请求失败 (503)');
+  } finally {
+    if (previous===undefined) delete globalThis.document;
+    else globalThis.document=previous;
+  }
+});
+
 test('all requests use the runtime bootstrap nonce and preserve the exact POST body', async () => {
   const runtimeNonce = crypto.randomUUID();
   window.__WB_BOOTSTRAP__ = { apiBase: 'http://127.0.0.1:18776', nonce: runtimeNonce };
@@ -57,6 +86,20 @@ test('contract errors and unavailable JSON endpoints produce actionable errors',
   await assert.rejects(client.request('/runs', {}), /工作流已暂停/);
   globalThis.fetch = async () => new Response('<html></html>');
   await assert.rejects(client.request('/bootstrap'), /有效 JSON/);
+});
+test('display numbers and times follow the active UI language', () => {
+  const previous = globalThis.document;
+  try {
+    const stamp = '2026-12-12T06:05:00Z';
+    for (const lang of ['en', 'zh-CN']) {
+      globalThis.document = { documentElement: { lang } };
+      assert.equal(client.number(12345.6), (12345.6).toLocaleString(lang));
+      assert.equal(client.time(stamp), new Date(stamp).toLocaleTimeString(lang, { hour: '2-digit', minute: '2-digit' }));
+    }
+  } finally {
+    if (previous === undefined) delete globalThis.document;
+    else globalThis.document = previous;
+  }
 });
 test('unknown usage remains unknown and measured zero remains zero', () => {
   assert.equal(client.number(null), '未知');
@@ -139,4 +182,65 @@ test('model colors are unique and daily intensity combines the same model across
   assert.equal(maximum,10);
   const lightness=value=>parseFloat(bandColor(hues[0],value,maximum).slice(6));
   assert.ok(lightness(10)>lightness(4));
+});
+
+test('native reports distinguish an empty source list from missing or invalid rows', async () => {
+  const {validateReport} = await import('../src/api/nativeUsage.ts');
+  assert.doesNotThrow(() => validateReport({sources: [], imported_calls: 0, observed_at: '2026-12-11'}));
+  for (const report of [{sources_scanned: []}, {sources: [null]}, {sources: [{}]}]) {
+    assert.throws(() => validateReport(report), /来源列表/);
+  }
+});
+
+test('failed project snapshot permits recovery and blocks stale writes', async () => {
+  await client.pauseProjectWrites();
+  client.resumeProjectWrites(false);
+  globalThis.fetch = async () => Response.json({ ok: true });
+  try {
+    await assert.rejects(client.request('/memory/canvas', {}), /重新连接/);
+    await client.request('/projects/select', { path: 'fixture' });
+    await client.request('/bootstrap');
+  } finally {
+    client.resumeProjectWrites();
+  }
+  await client.request('/memory/canvas', {});
+});
+
+test('visibility cancels reads and retry intervals grow after errors', async () => {
+  const { pollWhileVisible } = await import('../src/pollWhileVisible.ts');
+  const doc = new EventTarget();
+  doc.hidden = true;
+  const scheduled = new Map();
+  let serial = 0;
+  const previousWindow = globalThis.window;
+  const previousDocument = globalThis.document;
+  globalThis.document = doc;
+  globalThis.window = {
+    setTimeout(fn, delay) { scheduled.set(++serial, {fn, delay}); return serial; },
+    clearTimeout(id) { scheduled.delete(id); },
+  };
+  const signals = [];
+  const errors = [];
+  const stop = pollWhileVisible(async signal => {
+    signals.push(signal);
+    throw new Error('offline fixture');
+  }, e => errors.push(e.message), 500);
+  try {
+    assert.equal(signals.length, 0);
+    doc.hidden = false;
+    doc.dispatchEvent(new Event('visibilitychange'));
+    await Promise.resolve();
+    assert.equal(scheduled.get(1).delay, 1000);
+    await scheduled.get(1).fn();
+    assert.equal(scheduled.get(2).delay, 2000);
+    doc.hidden = true;
+    doc.dispatchEvent(new Event('visibilitychange'));
+    assert.ok(signals.at(-1).aborted);
+    assert.equal(scheduled.has(2), false);
+    assert.equal(errors.length, 2);
+  } finally {
+    stop();
+    globalThis.document = previousDocument;
+    globalThis.window = previousWindow;
+  }
 });

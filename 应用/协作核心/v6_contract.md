@@ -35,6 +35,8 @@ Claude Code 的网页设计预览使用 Vite 的 design 模式，在 127.0.0.1:5
 ## 2. REST API 契约（全部返回 UTF-8 JSON，错误统一 `{ "ok": false, "error": "可读中文说明" }`）
 
 ### 2.1 全局引导与项目切换
+项目切换在目标项目初始化、接入配置和目录登记完成后发布。准备期间，任务列表、bootstrap 和新建的事件连接继续使用当前项目；登记失败时保留原选择。选择和移除目录在同一服务内串行。
+
 已登记的目录在 bootstrap 和 projects/select 的 active_project.name 返回登记名称。挂载时创建 .workbench/项目导航.md，已有导航和项目自写摘要保留。项目 MCP 的 workbench_project_brief 在导航存在时返回相对路径 project_map。
 
 项目列表统一使用 bootstrap.projects。首次升级将 desktop/workspace.json 中可访问、尚未登记的绝对路径并入 .workbench/roots.json；之后以工作目录登记为准。
@@ -146,6 +148,7 @@ Claude Code 的网页设计预览使用 Vite 的 design 模式，在 127.0.0.1:5
   }
   ```
   注：`state` 取值集合：
+  同一临时或已登记项目可由多个实例打开。执行、复审和重做按任务互斥。重开时保留仍由其他实例执行的阶段；执行进程退出后，再次进入项目会把遗留的 running 或 reviewing 阶段标为 pending_recovery，并记录 interrupted_from。重开本身不派发任务。
   - Run 级：`queued | running | submitted | reviewing | accepted | rejected | failed | cancelled | pending_recovery`
   - Stage 级：`waiting | ready | running | submitted | reviewing | accepted | rejected | failed | cancelled | pending_recovery`
 - `POST /api/v6/runs`
@@ -178,12 +181,15 @@ Claude Code 的网页设计预览使用 Vite 的 design 模式，在 127.0.0.1:5
   请求：`{ "action": "retry" | "submit", "expected_attempt": 1, "notes": "重做要求或产物核对说明" }`
   返回：`{ "ok": true, "run": RunItem }`
   - `retry`：失败、退回或中断阶段归档旧结果并增加轮次，在原工作区发起一次新执行；退回意见与本次说明注入提示词。重复点击的旧轮次请求被拒绝。
-  - `submit`：待恢复或停止阶段核对产物后回到 submitted，不调用模型，不自动验收。失败/退回阶段不走此路径。
-  - 已停止任务中原本 submitted 的阶段可用 submit 重新打开验收。未执行的已停止阶段恢复依赖等待状态。
+  - `submit`：确认当前轮次的真实派发回执、核验声明的产物且至少一项不同于派发前基线后，可恢复到 submitted。不调用模型，不自动验收。调用预留或上一轮产物不能代替本轮证据。
+  - 已提交或复审中断的阶段可以凭原调用和未变更的提交快照重新打开验收。没有可验证回执或产物的旧记录须显式重试；同一产物在人工验收时再次核对哈希。
   - 上游仍须 accepted；已关闭/丢失的隔离工作区、已有执行结果的下游阶段禁止原地重做。
+  - `dispatch_receipt` 记录本轮调用 ID（`call_id`）、轮次（`attempt`）、是否已交给执行端（`handed_off`）和派发前各声明文件的 SHA-256（`before`，新文件对应 null）。重做时清空回执。
   - Stage 增加 `attempt`（初始 1，旧数据缺省为 1）、`attempt_history`（历史阶段快照）、`recovery_log`（操作、说明、原状态、时间、轮次）、`verdict_notes`。
 - `POST /api/v6/runs/{run_id}/cancel`
+  WorkBuddy 本地 ACP 网关等待响应头或流式正文时也响应取消。提示词已发送时，执行器向该会话发送一次停止通知，随后关闭该连接。账本记录中断，宿主侧的执行结果仍可能未知。
   请求：`{ "reason": "用户停止" }` -> `{ "ok": true, "run": RunItem }`
+  取消写入项目 SQLite 后返回；执行该任务的实例会将停止事件送达当前执行器或复审器。响应表示取消请求已提交，执行器的退出还需完成。其他任务和显式重做的新轮次有各自的停止事件。
 - `GET /api/v6/runs/{run_id}/diff?path=`
   返回：`{ "ok": true, "worktree_branch": "...", "files": [{ "path": "...", "status": "M", "additions": 10, "deletions": 2 }], "diff": "...", "content": "..." }`
 - `POST /api/v6/runs/{run_id}/stages/{stage_id}/auto-review`
@@ -194,8 +200,12 @@ Claude Code 的网页设计预览使用 Vite 的 design 模式，在 127.0.0.1:5
   请求：`{ "action": "accept" | "reject", "merge_worktree"?: false, "discard_worktree"?: false, "notes"?: "...", "artifact_paths"?: [], "expected_snapshot"?: "..." }`
   返回：`{ "ok": true, "run": RunItem }`
 
+隔离工作区关闭后只保留历史变更，不再读取工作区源码或接受新的验收与复审。指定 path 时只展示该文件的 Diff；无法可靠区分文件的旧快照返回空 Diff。
 变更接口返回整个文件清单的 `snapshot`，查看单文件与全部变更使用同一摘要。桌面验收携带 `expected_snapshot`；旧客户端省略时按阶段提交的文件清单核对。已变更的复审记录转为 inconclusive，刷新 Diff 后可人工确认或重新复审。无 Git 的项目须明确关闭隔离，变更页只能核对已声明的产物。
+合并前保存本次验收的备注、证据、产物摘要、源提交和目标提交。目标分支更新后，如 SQLite 回执事务失败，重启或再次发送同一阶段的 accept（包括桌面默认未勾选合并的重试） 会按原始验收资料补写回执。重复请求沿用已保存的回执。`acceptance_receipt.merged_commit` 是已验收的任务提交，`merge_commit` 是证明它已合入的目标提交（已包含源提交时为目标分支当时的 HEAD）。恢复核对原目标分支的历史。
 合并成功后若 `cleanup_pending` 为 true，保留工作树路径，`cleanup_error` 记录清理错误。解除占用后可 `POST /api/v6/runs/{run_id}/cleanup`（携带 expected_project）仅重试清理。
+
+工作树原目录已移走时，已合并任务可重试清理；已提交阶段可以显式发送 `action: "reject", discard_worktree: true` 丢弃任务工作树，并沿用已有变更证据。清理按 Git 登记的完整原路径和任务分支定位；锁定或分支不符时返回清理错误。其他工作树的登记和移走的目录保留。
 
 ### 2.3 实时事件流（SSE）
 - `GET /api/v6/events?nonce=...` (`Content-Type: text/event-stream`)
@@ -255,15 +265,21 @@ Claude Code 的网页设计预览使用 Vite 的 design 模式，在 127.0.0.1:5
     ]
   }
   ```
+- `GET /api/v6/usage/native`
+  读取当前项目最近保存的采集结果。返回 `{ "ok": true, "opencode": null, "report": null }`。两个字段分别取最近的 OpenCode 快照和采集报告，尚无对应记录时为 null。读取不会启动采集。
 - `POST /api/v6/usage/collect-native`
-  返回：`{ "ok": true, "imported_calls": 0, "sources_scanned": ["codex_jsonl", "opencode_stats"], "note": "..." }`
+  增量采集当前项目。可传 `{ "project": "当前项目绝对路径" }` 核对项目。成功响应在顶层返回 `ok`、`opencode` 和下列报告字段。GET 返回的 `report` 使用相同字段。
+  - `imported_calls` 为本次新增调用数，`observed_at` 为观测时间。
+  - `sources` 为逐来源列表。每项包含 `name`、`note` 和 `imported`（数值或 null），可选 `input_tokens`、`output_tokens` 为该来源的项目累计值。
+  - `sources_scanned` 为扫描的来源标识列表，`note` 为采集摘要。
 
 ### 2.6 记忆画布、上下文归档与本地 7B 自动摘要（Context Studio）
 - `GET /api/v6/memory?stage=&q=`
   返回：`{ "ok": true, "counts": {...}, "settings": { "retention_days": 30, "version_control": "git" }, "entries": [{ "id": "...", "stage": "active", "kind": "fact", "title": "...", "text": "...", "actor": "user", "updated_at": "...", "pinned": false }], "canvas_layout": { "version": 1, "nodes": [...], "edges": [...] }, "context_blocks": [{ "id": "...", "tier": 0, "content": "...", "chars": 120, "task_id": null, "created_at": "..." }], "context_status": {...} }`
 - `POST /api/v6/memory/mutate`
-  请求：`{ "action": "propose" | "confirm" | "pin" | "unpin" | "discard" | "restore" | "update_settings", "kind"?: "fact", "text"?: "...", "title"?: "...", "entry_id"?: "...", "retention_days"?: 30, "version_control"?: "git" }`
+  请求：`{ "project": "操作发起时的项目绝对路径", "action": "propose" | "confirm" | "pin" | "unpin" | "discard" | "restore" | "update_settings", "kind"?: "fact", "text"?: "...", "title"?: "...", "entry_id"?: "...", "retention_days"?: 30, "version_control"?: "git" }`
   返回：`{ "ok": true, "counts": {...}, "entries": [...] }`
+  写入若缺少项目或项目已切换，返回 HTTP 409；软废弃的条目恢复到废弃前的状态，不代替确认。
 - `POST /api/v6/memory/canvas`
   请求：`{ "layout": { "version": 1, "nodes": [...], "edges": [...] } }` -> `{ "ok": true }`
 - `GET /api/v6/memory/scan-pool?pool_dir=` -> `{ "ok": true, "pool_dir": "...", "tree": {...} }`
@@ -283,12 +299,13 @@ Claude Code 的网页设计预览使用 Vite 的 design 模式，在 127.0.0.1:5
 界面默认使用 `source=live`，按 UTC+8 自然年、日或小时读取各宿主原生请求及登记项目的本地执行记录。年度响应的 available_projects 包含来源标注的项目，@unassigned 表示缺少目录。年度请求及带 day 的分时请求分别返回全年和选中日期的 billing，按模型公司返回 amounts（按来源单位）、calls 和 missing。errors 标明读取不完整的宿主。未提供的金额与实测零分别处理。
 
 `GET /api/v6/usage/atlas?month=YYYY-MM&source=workbench` 按 UTC+8 汇总登记目录的 SQLite 调用台账。
+`view=token-totals&source=live|native|workbench&month=YYYY-MM&day=YYYY-MM-DD` 返回所选来源截至该日的实测 Token 汇总，可加 `project` 筛选。当日按 UTC+8 计算。`as_of` 是该日，`periods.today/week/month` 分别从当日、当周周一和当月一日开始；每个期间含起止日期 `start/end`（含当日）、`calls`、`input`、`output`、`total` 与 `partial`。合计只累加已知输入和输出，不另加缓存、推理或估算。任何一侧缺失或有源读取失败时标记 `partial=true`；整段完全缺少计量时为 null，成功读取且无调用时为 0。live 另返回 by_host（每项含 host 和同结构的 periods）及 coverage_note；各来源与总计共用同一批去重后的记录。live 按宿主格式合并互斥项：OpenCode V2 的缓存读写计入输入，推理计入输出；Claude 的缓存读写和 AntiGravity 单列的缓存读取计入输入；Gemini 的独立思考量按宿主总量核对。已含缓存、推理的输入输出不再叠加。
 `source=native` 单独查询已导入的宿主日志。月份内每个项目返回逐日调用数、实测输入与输出合计及有计量的条数。
 传入登记项目的完整 `project` 路径后返回该项目逐次记录，支持 `day=YYYY-MM-DD` 和 `offset`，每页 50 条。
 查看明细不会切换工作目录。空台账、读取失败、实测零值和未知 Token 分别返回。
 阶段记录的 `input_audit` 保存派发时的上下文块标识、来源、字符数、摘要哈希、上游阶段及目录规则。重做时连同该轮产物归档。
 
-年度图传入 `view=contributions`、`month=YYYY-01` 和 `metric`，按项目、UTC+8 日期、宿主及型号返回 `days`。分时图使用 `view=hours&month=YYYY-MM&day=YYYY-MM-DD` 返回当日小时组。六个指标为 requests、input_tokens、output_tokens、reasoning_tokens、cache_read_tokens、duration_ms。组内附 calls、measured、value，全部缺失时 value 为 null。
+年度图传入 `view=contributions`、`month=YYYY-01` 和 `metric`，按项目、UTC+8 日期、宿主及型号返回 `days`。分时图使用 `view=hours&month=YYYY-MM&day=YYYY-MM-DD` 返回当日小时组。六个指标为 requests、input_tokens、output_tokens、reasoning_tokens、cache_read_tokens、duration_ms。组内附 calls、measured、value，全部缺失时 value 为 null。旧单任务降级的 Token 图按实际执行候选的观测分组。请求数、总耗时和明细保留一条逻辑调用，以箭头标出涉及的宿主和型号。缺少逐次观测的旧回执以整条路径显示已记录数值。
 
 画布保存支持提交当前 project 和布局以校验目标。共享池列出及导入均支持 scope 为 public、parent 或 local。通过 MCP 接入的客户端可用 workbench_shared_catalog 查看这些来源。私有笔记绑定于 MCP 服务启动时传入的项目与客户端。详细步骤见[模型手册](模型手册.md)。
 
@@ -318,7 +335,7 @@ GET agy/state?project=当前项目绝对路径。POST agy/connect、agy/model、
 
 ## 项目接入与跨端对话
 
-POST projects/select 对选中目录配置项目级 MCP，返回 clients（按宿主的 configured、not_installed 或需处理的具体状态）。同名冲突保留原配置。项目 MCP 的 workbench_connection 返回协作说明。workbench_handbook 可列目录或读取章节，workbench_task_handoff 按项目与任务读写带版本的交接摘要。workbench_antigravity 的 task_id 映射为会话主题，发送时附上最新交接。POST agy/connect 支持 topic、fresh、resume_id。会话状态返回 topic、session。POST agy/agent 供本机 MCP 桥使用，按桥接请求的已登记项目定位独立会话，无须在前台选中，开放 state、connect、model、prompt。MCP 的 ask 组合连接、选型和一次 prompt，state 查询实际回复。项目接入遇到文件并发更新或短时占用时，每个客户端独立重试一次。桥凭据独立于桌面 API，仅通过当前 Windows 用户 DPAPI 加密保存。工具授权沿用桌面流程。
+POST projects/select 对选中目录配置项目级 MCP，返回 clients（按宿主的 configured、not_installed 或需处理的具体状态）。同名冲突保留原配置。项目 MCP 的 workbench_connection 返回协作说明。workbench_handbook 可列目录或读取章节，workbench_task_handoff 按项目与任务读写带版本的交接摘要。workbench_antigravity 的 task_id 映射为会话主题，发送时附上最新交接。POST agy/connect 支持 topic、fresh、resume_id。会话状态返回 topic、session。POST agy/agent 供本机 MCP 桥使用，按桥接请求的已登记项目定位独立会话，无须在前台选中，开放 state、connect、model、prompt。MCP 的 ask 组合连接、选型和一次 prompt，state 查询实际回复。项目接入遇到文件并发更新或短时占用时，每个客户端独立重试一次。桌面聊天发现票据由当前 Windows 用户的 DPAPI 加密，绑定发布进程及其创建时间。连接器先在回环连接上向同一路径发送 HEAD 核验服务实例，核验通过后在原连接发送已认证的 POST。实例退出只撤销本次发布。旧版票据需重新打开桌面更新。工具授权沿用桌面流程。
 
 ## Gemini终端
 
@@ -333,6 +350,8 @@ GET usage/companies/today 按 UTC+8 返回可读取的本机调用。companies �
 V6 桌面设置按当前 Windows 用户保存开关。开启时后台读取本机诊断，工作台 Codex 阶段在新进程启动前核对冷却期。桌面按需启动用户选择的 Antigravity 程序并核对窗口。检测启用时，底栏提供最近报错入口，合并 Codex 最近 24 小时的 429 和本次桌面会话检测到的异常，按时间倒序展示最多 20 条。
 
 ### 项目模型与本机运行
+项目快照的 pool_refresh_pending 为 true 时，宿主探测或模型池写入仍在进行。界面暂用最近一次完整视图，首次没有视图时模型列表为空，未观测的安装状态为 null。桌面会重读当前项目的模型池；实际派发会在探测后持写锁重新核对开关和当日用量，再预留调用。
+
 模型池写操作可传 project 校验项目；catalog-refresh 加 preview=true 仅返回 host 和 models，不启用候选。原调用保持兼容。
 GET machine/resources 返回 cpu_percent、memory_total 和 memory_used（字节），首次 CPU 采样为空。GET machine/harness 返回 installed、running、enabled；POST machine/harness 接收布尔 enabled，仅保存启动偏好。
 GET network/antigravity 返回 gateway、managed、external、available；GET network/antigravity/models 返回本机 Magpie 可选型号。POST network/antigravity 接收 model（目录内型号或 null 恢复原生），返回重新读取的线路状态。

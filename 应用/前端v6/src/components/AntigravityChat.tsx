@@ -1,4 +1,6 @@
-import { uiText } from '../i18n';
+import { pollWhileVisible } from '../pollWhileVisible';
+import { useWorkbench } from '../store';
+import { uiError, uiText } from '../i18n';
 import { useEffect, useRef, useState } from 'react';
 import { request } from '../api/client';
 
@@ -56,44 +58,49 @@ export default function AntigravityChat({ active, project, openQuota, selectedTa
   const output = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const phase = state?.phase || 'offline';
+  const mounted = useRef(true);
+  const projectRef = useRef(project);
+  projectRef.current = project;
   useEffect(() => {
-    if (!active) return;
-    const controller = new AbortController();
-    let timer: number;
-    async function poll() {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const { connected } = useWorkbench();
+  const offline = state?.phase === 'offline';
+  useEffect(() => {
+    if (!active || !connected || offline) return;
+    return pollWhileVisible(async signal => {
+      if (acting.current) return 800;
       const ticket = sequence.current;
-      if (!acting.current) {
-        try {
-          const next = await request<Chat>('/agy/state?project=' + encodeURIComponent(project), undefined, controller.signal);
-          if (!controller.signal.aborted && ticket === sequence.current) {
-            setState(next);
-            setConnectionError('');
-          }
-        } catch (e) {
-          if (!controller.signal.aborted && ticket === sequence.current) setConnectionError((e as Error).message);
-        }
-      }
-      if (!controller.signal.aborted) timer = window.setTimeout(poll, 800);
-    }
-    void poll();
-    return () => { controller.abort(); window.clearTimeout(timer); sequence.current++; };
-  }, [project, active]);
+      const next = await request<Chat>('/agy/state?project=' + encodeURIComponent(project), undefined, signal);
+      if (signal.aborted || ticket !== sequence.current) return 800;
+      setState(next);
+      setConnectionError('');
+      if (next.phase !== 'offline') return next.phase === 'error' ? 4000 : 800;
+    }, e => setConnectionError(e.message), 800);
+  }, [project, active, connected, offline]);
   useEffect(() => {
     if (follow.current && output.current) output.current.scrollTop = output.current.scrollHeight;
   }, [state?.messages.length, state?.messages[state.messages.length - 1]?.text.length]);
   async function act(op: string, body: Record<string, unknown> = {}) {
     if (acting.current) return;
+    const reqProject = project;
     acting.current = true;
     ++sequence.current;
     setBusy(true); setError('');
     try {
-      const next = await request<Chat>('/agy/' + op, { project, session: state?.session, ...body });
+      const next = await request<Chat>('/agy/' + op, { project: reqProject, session: state?.session, ...body });
+      if (!mounted.current || projectRef.current !== reqProject) return;
       setState(next);
       setConnectionError('');
       if (op === 'connect' || op === 'close') selectTask(undefined);
       if (op === 'prompt') { setInput(''); follow.current = true; }
-    } catch (e) { setError((e as Error).message); }
-    finally { acting.current = false; setBusy(false); }
+    } catch (e) {
+      if (mounted.current && projectRef.current === reqProject) setError((e as Error).message);
+    } finally {
+      acting.current = false;
+      if (mounted.current) setBusy(false);
+    }
   }
   return <section aria-label={uiText("Antigravity 项目对话")} className="agy-chat">
     <header className="row wrap">
@@ -109,13 +116,13 @@ export default function AntigravityChat({ active, project, openQuota, selectedTa
         {tasks.map(task => <option key={task.id} value={task.id}>{task.title}</option>)}
       </select></label>
       {task && tasks.some(t => t.id === task) && <button onClick={() => showTask(task)}>{uiText("查看任务收益")}</button>}
-      {taskError && <small role="alert">{uiText("任务目录读取失败 ·")}{taskError}</small>}
+      {taskError && <small role="alert">{uiText("任务目录读取失败 ·")}{uiError(taskError)}</small>}
       <label>{uiText("型号")}{state?.models.length && phase === 'ready' && !changeSession ? <select aria-label={uiText("Antigravity 型号")} value={state?.model || ''} disabled={busy || phase !== 'ready'}
         onChange={e => void act('model', { model: e.target.value })}>
         <option value="" disabled>{uiText("选择 Antigravity 型号")}</option>
         {state?.models.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
       </select> : <small role="status">{uiText(phase === 'connecting' ? "账号连接中，正在等待型号" : phase === 'selecting' ? "正在切换型号" : phase === 'running' || phase === 'cancelling' ? (state?.model || "正在执行") : "连接成功后可选择型号")}</small>}</label>
-      <span className="muted" role="status">{phase === 'connecting' && state?.connection_step === 'authentication' ? uiText('正在验证 Google 账号') : phase === 'connecting' && state?.connection_step === 'session' ? uiText('已认证，正在读取会话和型号') : phases[phase]}</span>
+      <span className="muted" role="status">{phase === 'connecting' && state?.connection_step === 'authentication' ? uiText('正在验证 Google 账号') : phase === 'connecting' && state?.connection_step === 'session' ? uiText('已认证，正在读取会话和型号') : uiText(phases[phase])}</span>
       {phase === 'offline' || phase === 'error' || (changeSession && phase === 'ready') ? <button disabled={busy || !state || !workdir} onClick={() => void act('connect', {topic:task || 'project', workdir, network_route:scopedDirs.includes(workdir) && localRelay ? 'local-relay' : 'workbench'})}>{changeSession && phase === 'ready' ? uiText('切换对话') : uiText(scopedDirs.includes(workdir) && localRelay ? '通过本地中转连接' : '连接个人账号')}</button>
         : <button disabled={busy} onClick={() => void act('close')}>{uiText(phase === 'connecting' ? "取消连接" : "结束会话")}</button>}
       {scopedDirs.includes(workdir) && ['offline', 'error'].includes(phase) &&
@@ -132,8 +139,8 @@ export default function AntigravityChat({ active, project, openQuota, selectedTa
     {state?.workdir === workdir && phase !== 'offline' && <small className="muted">{uiText(state?.scoped ? "此工作树仅使用 Windows 项目隔离身份连接。" : "权限范围：原生文件工具可读取执行目录以外的文件。")}</small>}
     {!!state?.omitted_route_chars && <small>{uiText("本轮省去的重复指引字符")} · {state.omitted_route_chars}</small>}
     {state?.last_turn && <small className="muted">{uiText('首字')} {state.last_turn.first_ms == null ? '—' : (state.last_turn.first_ms / 1000).toFixed(2) + ' s'} · {uiText('输入')} {state.last_turn.usage.input_tokens ?? '—'} · {uiText('输出')} {state.last_turn.usage.output_tokens ?? '—'}</small>}
-    {connectionError && <p role="alert" className="error-inline">{connectionError}</p>}
-    {(error || state?.error) && <p role="alert" className="error-inline">{error || state?.error}</p>}
+    {connectionError && <p role="alert" className="error-inline">{uiError(connectionError)}</p>}
+    {(error || state?.error) && <p role="alert" className="error-inline">{uiError(error || state?.error)}</p>}
     <div className="agy-transcript scroll" ref={output} onScroll={e => {
       const el = e.currentTarget; follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
     }}>

@@ -126,8 +126,9 @@ def _send_chat(store,data,cancel):
     selection=dict(host=host,model=model,effort=effort,account_ref="default")
     from project_memory_priority import GUIDE,enabled
     if enabled(store.project): blocks["memory-route"]=GUIDE
+    hosts = store.hosts()
     with store.pool_guard():
-        gate=store.gate(**selection)
+        gate=store.gate_with_hosts(hosts, **selection)
         if not gate["allow"]: raise ValueError(gate["reason"])
         from harness_keys import session_scope
         key_scope = session_scope(host, model)

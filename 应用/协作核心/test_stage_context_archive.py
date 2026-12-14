@@ -167,7 +167,7 @@ class StageArchivePromptTests(unittest.TestCase):
 
         with patch.object(stage_executors, "resolve_opencode_cli",
                           return_value="fake-opencode"), \
-                patch.object(stage_executors.subprocess, "Popen",
+                patch.object(stage_executors, "TaskProcess",
                              side_effect=FakeProcess):
             result = stage_executors.run_opencode_stage(
                 self.root, self._stage([self.block["id"]]), self.handoff,

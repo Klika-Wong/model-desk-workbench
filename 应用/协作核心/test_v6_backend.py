@@ -310,6 +310,9 @@ class V6BackendTests(unittest.TestCase):
         manager.wait(run["run_id"])
         run = manager.verdict(run["run_id"], "s1", dict(action="reject"))
         self.assertEqual(run["state"], "rejected")
+        with self.assertRaisesRegex(ValueError, "不能取消"):
+            manager.cancel(run["run_id"])
+        self.assertEqual(self.store.get_run(run["run_id"])["state"], "rejected")
         self.assertEqual(run["stages"][1]["state"], "waiting")
         with self.assertRaises(ValueError):
             manager.start(run["run_id"], "s2")
@@ -440,6 +443,7 @@ class V6BackendTests(unittest.TestCase):
         calls = []
         def execute(*args, **kwargs):
             calls.append(True)
+            kwargs["on_handoff"]()
             return dict(ok=False, output="connection lost", error="stream closed", result_unknown=True)
         manager = self.manager(execute)
         rid = manager.create(dict(stages=[stage(expected_artifacts=["proof.txt"])], isolate_worktree=False))["run_id"]
@@ -468,6 +472,7 @@ class V6BackendTests(unittest.TestCase):
     def test_failed_call_may_submit_only_its_original_artifact(self):
         self.init_git()
         def execute(selection, cwd, prompt, emit, cancel_event, **kwargs):
+            kwargs["on_handoff"]()
             (cwd / "proof.txt").write_bytes(b"original")
             return dict(ok=False, output="partial", error="connection closed")
         manager = self.manager(execute)
@@ -484,6 +489,27 @@ class V6BackendTests(unittest.TestCase):
         result = manager.recover(rid, "s1", data)
         self.assertEqual(result["state"], "submitted")
         self.assertEqual(result["stages"][0]["call_id"], run["stages"][0]["call_id"])
+
+    def test_cancelled_before_dispatch_cannot_submit_an_existing_file(self):
+        (self.root / "proof.txt").write_text("old file", encoding="utf-8")
+        manager = self.manager()
+        rid = manager.create(dict(stages=[stage(expected_artifacts=["proof.txt"]), stage("s2", "s1")],
+                                  auto_start=False, isolate_worktree=False))["run_id"]
+        stopped = manager.cancel(rid)
+        self.assertEqual([s["interrupted_from"] for s in stopped["stages"]], ["ready", "waiting"])
+        request = dict(action="submit", expected_attempt=1, notes="核对同名文件")
+        with self.assertRaisesRegex(ValueError, "尚未执行"):
+            manager.recover(rid, "s1", request)
+        self.assertEqual(self.store.get_run(rid), stopped)
+        self.assertEqual(self.store.ledger.export()["calls"], [])
+
+        manager.recover(rid, "s1", dict(request, action="retry", notes="明确开始执行"))
+        result = manager.wait(rid)
+        self.assertEqual([s["state"] for s in result["stages"]], ["submitted", "waiting"])
+        self.assertEqual(len(self.store.ledger.export()["calls"]), 1)
+        result = manager.verdict(rid, "s1", dict(action="accept"))
+        self.assertEqual([s["state"] for s in result["stages"]], ["accepted", "ready"])
+        self.assertEqual(len(self.store.ledger.export()["calls"]), 1)
 
     def test_cancelled_run_recovers_stage_and_unstarted_dependents(self):
         started = threading.Event()
@@ -998,7 +1024,7 @@ class V6BackendTests(unittest.TestCase):
                 self.assertTrue(post("projects/select", path=str(path))["ok"])
 
             for title in ("private", "rubric", "common"):
-                entries = post("memory/mutate", action="propose", kind="fact", title=title, text=title)["entries"]
+                entries = post("memory/mutate", project=str(self.root), action="propose", kind="fact", title=title, text=title)["entries"]
             ids = {e["title"]: e["id"] for e in entries}
             self.assertTrue(post("memory/share", project=str(self.root), entry_id=ids["rubric"],
                                  scope="child", child=site.name)["ok"])
@@ -1013,7 +1039,7 @@ class V6BackendTests(unittest.TestCase):
             entries = client.get(api + "memory").json()["entries"]
             self.assertEqual({e["pool_source"]["scope"] for e in entries}, {"parent", "public"})
             imported = next(e for e in entries if e["title"] == "rubric")
-            post("memory/mutate", action="confirm", entry_id=imported["id"])
+            post("memory/mutate", project=str(site), action="confirm", entry_id=imported["id"])
             args = dict(project=str(site), entry_id=imported["id"])
             block_id = post("memory/task-context", **args)["block_id"]
             self.assertEqual(post("memory/task-context", **args)["block_id"], block_id)
@@ -1058,6 +1084,60 @@ class V6BackendTests(unittest.TestCase):
             self.assertEqual(client.get("/api/v6/bootstrap").json()["active_project"]["path"], str(self.root))
             app.state.service.pick_directory = lambda: ""
             self.assertTrue(client.post("/api/v6/projects/select", json=dict(pick_dialog=True)).json()["cancelled"])
+
+    @unittest.skipUnless(sys.platform == "win32", "IOCP socket cleanup")
+    def test_peer_reset_during_close_releases_accepted_socket(self):
+        import ctypes
+        import socket
+
+        handle = ServerHandle(self.root, hosts_override=HOSTS).start()
+        self.managers.append(handle)
+        deadline = time.monotonic() + 5
+        while not handle.server.started and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertTrue(handle.server.started)
+        server = handle.server.servers[0]
+        loop = server.get_loop()
+        reset = threading.Event()
+        accepted = []
+        shutdown = socket.socket.shutdown
+
+        def reset_once(sock, how):
+            if how == socket.SHUT_RDWR and not reset.is_set() and sock.getsockname()[1] == handle.port:
+                accepted.append(sock)
+                reset.set()
+                raise ctypes.WinError(10054)
+            return shutdown(sock, how)
+
+        async def active_connections():
+            return server._active_count
+
+        # A browser reset can arrive between connection_lost() and shutdown().
+        # Hold the accepted socket so garbage collection cannot fake a clean close.
+        with httpx.Client(base_url=f"http://127.0.0.1:{handle.port}", trust_env=False, timeout=5) as client:
+            with patch.object(socket.socket, "shutdown", reset_once):
+                self.assertEqual(client.get("/api/v6/bootstrap", headers={"Connection": "close"}).status_code, 403)
+                self.assertTrue(reset.wait(3))
+                count = asyncio.run_coroutine_threadsafe(active_connections(), loop).result(timeout=3)
+            self.assertEqual((accepted[0].fileno(), count), (-1, 0))
+            self.assertEqual(client.get("/api/v6/bootstrap", headers={"X-WB-Nonce": handle.auth_nonce}).status_code, 200)
+        handle.stop()
+        self.assertFalse(handle.thread.is_alive())
+
+    @unittest.skipUnless(sys.platform == "win32", "IOCP socket cleanup")
+    def test_desktop_socket_reports_half_close_and_other_shutdown_errors(self):
+        import ctypes
+        import socket
+        from windows_http_loop import _AcceptedSocket
+
+        with _AcceptedSocket() as sock:
+            for how, code in ((socket.SHUT_WR, 10054), (socket.SHUT_RDWR, 10038)):
+                with self.subTest(how=how, code=code):
+                    error = ctypes.WinError(code)
+                    with patch.object(socket.socket, "shutdown", side_effect=error):
+                        with self.assertRaises(OSError) as raised:
+                            sock.shutdown(how)
+                    self.assertIs(raised.exception, error)
 
     def test_live_http_sse_and_clean_server_shutdown(self):
         server = ServerHandle(self.root, runner_override=fake_runner, hosts_override=HOSTS).start()

@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 
 import model_strength_switch as mss
+from pool_files import atomic_text, pool_guard, pool_writer
 
 __all__ = ["ModelCardsStore", "refresh_workbuddy_catalog_standalone"]
 
@@ -35,22 +36,23 @@ SEED_CARD_IDS = frozenset({
 class ModelCardsStore:
     """Manages `.workbench/models.json`, `.workbench/workflow.json`, and `.workbench/workbuddy.json`."""
 
-    def __init__(self, project):
+    def __init__(self, project, *, initialize=True):
         self.project = Path(project).resolve(strict=True)
         self.wb_dir = self.project / ".workbench"
         self.wb_dir.mkdir(exist_ok=True)
         self.models_file = self.wb_dir / "models.json"
         self.workflow_file = self.wb_dir / "workflow.json"
         self.wb_cfg_file = self.wb_dir / "workbuddy.json"
-        self._ensure_defaults()
+        if initialize and not all(path.exists() for path in (self.models_file, self.workflow_file, self.wb_cfg_file)):
+            with pool_guard(self.project):
+                self._ensure_defaults()
 
     def _ensure_defaults(self) -> None:
         if not self.workflow_file.exists():
-            self.workflow_file.write_text(json.dumps(DEFAULT_WORKFLOW, ensure_ascii=False, indent=2), encoding="utf-8")
+            atomic_text(self.workflow_file, json.dumps(DEFAULT_WORKFLOW, ensure_ascii=False, indent=2))
         if not self.wb_cfg_file.exists():
-            self.wb_cfg_file.write_text(
+            atomic_text(self.wb_cfg_file,
                 json.dumps({"home": "", "profile": str(Path.home() / ".workbuddy"), "models": []}, ensure_ascii=False, indent=2),
-                encoding="utf-8",
             )
         if not self.models_file.exists():
             seed = {
@@ -64,12 +66,13 @@ class ModelCardsStore:
                     {"id": "local-ds7b", "host": "local", "model": "ds7b-fast:latest", "tier": "local", "default_effort": "default", "enabled": True},
                 ],
             }
-            self.models_file.write_text(json.dumps(seed, ensure_ascii=False, indent=2), encoding="utf-8")
+            atomic_text(self.models_file, json.dumps(seed, ensure_ascii=False, indent=2))
 
     def list_cards(self) -> list[dict]:
         data = json.loads(self.models_file.read_text(encoding="utf-8"))
         return list(data.get("cards") or [])
 
+    @pool_writer
     def upsert_card(self, card: dict) -> list[dict]:
         if not isinstance(card, dict):
             raise ValueError("model card must be an object")
@@ -98,9 +101,10 @@ class ModelCardsStore:
             cards.append(clean)
         data["cards"] = cards
         data["updated_at"] = datetime.now(timezone.utc).isoformat()
-        self.models_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        atomic_text(self.models_file, json.dumps(data, ensure_ascii=False, indent=2))
         return cards
 
+    @pool_writer
     def set_card_enabled(self, card_id: str, enabled: bool) -> list[dict]:
         if type(enabled) is not bool:
             raise ValueError("enabled must be a boolean")
@@ -109,13 +113,14 @@ class ModelCardsStore:
             if card.get("id") == card_id:
                 card["enabled"] = enabled
                 data["updated_at"] = datetime.now(timezone.utc).isoformat()
-                self.models_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+                atomic_text(self.models_file, json.dumps(data, ensure_ascii=False, indent=2))
                 return list(data["cards"])
         raise KeyError(card_id)
 
     def get_workflow_settings(self) -> dict:
         return json.loads(self.workflow_file.read_text(encoding="utf-8"))
 
+    @pool_writer
     def save_workflow_settings(self, settings: dict) -> dict:
         """Validate known keys/types before persisting; reject unknown fields."""
         if not isinstance(settings, dict):
@@ -125,7 +130,7 @@ class ModelCardsStore:
         if unknown:
             raise ValueError("unknown workflow setting keys")
         for key, value in settings.items():
-            expected = current[key]
+            expected = DEFAULT_WORKFLOW.get(key, current[key])
             if type(expected) is bool:
                 if type(value) is not bool:
                     raise ValueError(f"{key} must be boolean")
@@ -141,7 +146,7 @@ class ModelCardsStore:
                 if key == "model_scope" and value not in ("all", "paid_only"):
                     raise ValueError("model_scope must be all or paid_only")
         merged = dict(current, **settings)
-        self.workflow_file.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
+        atomic_text(self.workflow_file, json.dumps(merged, ensure_ascii=False, indent=2))
         return merged
 
     def get_workbuddy_config(self) -> dict:
@@ -182,11 +187,12 @@ class ModelCardsStore:
                 result.append(model)
         return result
 
+    @pool_writer
     def save_workbuddy_catalog(self, catalog_info: dict) -> None:
         cfg = self.get_workbuddy_config()
         cfg.update(catalog_info)
         cfg["updated_at"] = datetime.now(timezone.utc).isoformat()
-        self.wb_cfg_file.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        atomic_text(self.wb_cfg_file, json.dumps(cfg, ensure_ascii=False, indent=2))
 
 
 def refresh_workbuddy_catalog_standalone(wb_home: str, wb_profile: str) -> dict:
