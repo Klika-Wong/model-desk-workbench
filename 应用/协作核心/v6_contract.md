@@ -1,5 +1,12 @@
 # 个人中台 V6 统一架构与前后端冻结契约
 
+### 自适应上下文与收益
+
+任务对话可选 context_mode 取 auto（默认）、light、full、no_memory。仅改变常驻预览和长交接。自动按目标与问题长度、文件及验收数量分配 240、600、1200 个常驻正文字符。Antigravity 上报占用达到 80% 或输入超过 4000 字时自动降到 240。阶段按提示与上下文、依赖数选档，手动资料单独装配。长交接按整行抽取，保留 revision、author，摘录含 truncated、original_chars 和 full。重点超限返回原文。workbench_task_handoff 可选 view=compact 只读，默认 full 保留原读写和修订检查。workbench_project_brief 的 memory_budget 另支持 auto，task_id 隔离回执，remaining_chars 可将自动正文限制在剩余字符的四分之一。工具和资料仍可按需选择。
+
+GET workspace/task-progress 仅 context=1 附带 context_stats。取本任务及宿主最近 60 个 chat 记录中具备指标的 completed 轮。reference_bytes 按未精简且不复用的工作台附加块计，no_memory 两边排除常驻。sent_bytes 按实际装配的 UTF-8 附加块计，均含分隔符，不含问题、宿主内部提示和传输封装。reused 数未变块，shortened 数实际附加摘录轮，last_budget 为最近预算。rounds 为有效轮数，input_tokens 合计与 first_ms 中位数分别附 reported 和 timed 样本数。按需合并原生补录。无模型调用或额外轮询。
+
+
 `GET /api/v6/workspace/guide` 返回安装目录中的功能与目录说明，content 为 Markdown 正文。传 project 时把该项目已有的目录导航放在首段，目录与当前项目不一致返回 409。
 
 `GET /api/v6/workspace/resources/{skills|magpie|calls}?project=工程绝对路径` 按当前项目读取技能文件、Magpie 实际分配或调用元数据；calls 的 offset 按 20 条翻页。POST workspace/resources/magpie 接受 project、skill、agents，复用 Magpie 的项目分配和读回验证。切换项目后旧请求返回 409。

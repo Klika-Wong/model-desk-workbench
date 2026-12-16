@@ -1,3 +1,4 @@
+import TaskProgress, {useContextMode} from './TaskProgress';
 import { uiText } from '../i18n';
 import { useEffect, useRef, useState } from 'react';
 import { request } from '../api/client';
@@ -50,6 +51,7 @@ export default function AntigravityChat({ active, project, openQuota, selectedTa
       .catch(e => { if (!ctrl.signal.aborted) setTaskError(String(e)); });
     return () => ctrl.abort();
   }, [project]);
+  const context = useContextMode(project,task,'antigravity');
   const [busy, setBusy] = useState(false);
   const sequence = useRef(0);
   const acting = useRef(false);
@@ -134,6 +136,8 @@ export default function AntigravityChat({ active, project, openQuota, selectedTa
     {state?.last_turn && <small className="muted">{uiText('首字')} {state.last_turn.first_ms == null ? '—' : (state.last_turn.first_ms / 1000).toFixed(2) + ' s'} · {uiText('输入')} {state.last_turn.usage.input_tokens ?? '—'} · {uiText('输出')} {state.last_turn.usage.output_tokens ?? '—'}</small>}
     {connectionError && <p role="alert" className="error-inline">{connectionError}</p>}
     {(error || state?.error) && <p role="alert" className="error-inline">{error || state?.error}</p>}
+    {!!task && tasks.some(t=>t.id===task) && <TaskProgress {...context} key={JSON.stringify([project,task])} project={project} task={task}
+      host="antigravity" active={active} change={phase}/>}
     <div className="agy-transcript scroll" ref={output} onScroll={e => {
       const el = e.currentTarget; follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
     }}>
@@ -146,7 +150,7 @@ export default function AntigravityChat({ active, project, openQuota, selectedTa
       <div className="row wrap">{p.options.map(o => <button key={o.id} disabled={busy} onClick={() => void act('permission', {id:p.id, receipt:p.receipt, choice:o.id})}>{o.name}</button>)}
       <button disabled={busy} onClick={() => void act('permission', {id:p.id, receipt:p.receipt, choice:null})}>{uiText("取消此次操作")}</button></div>
     </section>)}
-    <form className="row" onSubmit={e => { e.preventDefault(); if (!changeSession && input.trim()) void act('prompt', { model:state?.model, text:input, task_id: task }); }}>
+    <form className="row" onSubmit={e => { e.preventDefault(); if (!changeSession && input.trim()) void act('prompt', { model:state?.model, text:input, task_id: task, context_mode:context.mode }); }}>
       <textarea ref={inputRef} aria-label={uiText("项目消息")} placeholder={uiText("向当前模型描述当前项目的任务")} value={input} onChange={e => setInput(e.target.value)}/>
       {phase === 'running' ? <button type="button" disabled={busy} onClick={() => void act('cancel')}>{uiText("停止生成")}</button>
       : <button className="primary" disabled={busy || changeSession || phase !== 'ready' || !state?.model || !input.trim()}>{uiText("发送")}</button>}

@@ -1,3 +1,4 @@
+import TaskProgress, {useContextMode} from './TaskProgress';
 import { useEffect, useState } from 'react';
 import { enc, request } from '../api/client';
 import { uiText } from '../i18n';
@@ -12,6 +13,7 @@ function Conversation({ project, task, entries, active, host }: { host: string; 
   const [text, setText] = useState('');
   const [turns, setTurns] = useState<Turn[]>();
   const [error, setError] = useState('');
+  const context = useContextMode(project,task,host);
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [readError, setReadError] = useState('');
@@ -47,7 +49,7 @@ function Conversation({ project, task, entries, active, host }: { host: string; 
     if (!text.trim() || busy || blocked) return;
     setBusy(true); setError('');
     try {
-      await request('/workspace/task-dialogue', { project, host, task_id: task, model: selected, text: text.trim() });
+      await request('/workspace/task-dialogue', { project, host, task_id: task, context_mode:context.mode, model: selected, text: text.trim() });
       setText('');
     } catch (e) { setError(String(e)); }
     finally { setBusy(false); setRefresh(n => n + 1); }
@@ -57,6 +59,8 @@ function Conversation({ project, task, entries, active, host }: { host: string; 
       {selected && !entries.some(e => e.model === selected) && <option disabled>{selected}</option>}
       {entries.map(e => <option key={e.id} value={e.model}>{e.model}</option>)}
     </select> : <small role="status">{uiText("此客户端暂无可派发型号，请检查模型池。")}</small>}</label></header>
+    <TaskProgress {...context} key={JSON.stringify([project,task,host])} project={project} task={task} host={host}
+      active={active} change={last?.id + '/' + last?.status}/>
     <div className="agy-transcript scroll" aria-live="polite">
       {turns?.map(t => <article key={t.id}><strong>{uiText('你')}</strong><pre>{t.question}</pre><strong>{t.model}</strong>
         <pre>{t.answer || uiText(t.status === 'pending' ? '正在等待回复…' : t.status === 'reconciled' ? '已人工核对结束' : t.status === 'unavailable' ? '本轮线路不可用' : '本轮结果待核对')}</pre>

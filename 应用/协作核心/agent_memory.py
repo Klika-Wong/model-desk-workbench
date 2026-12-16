@@ -20,18 +20,28 @@ def pool_directories(project):
             "local": project / ".workbench-shared-pool"}
 
 
-def client_store(project, client):
+def validate_agent_id(client, agent_id):
+    if agent_id is not None and (not client or not isinstance(agent_id, str)
+                                 or not re.fullmatch(r"[a-z][a-z0-9_-]{0,47}", agent_id)):
+        raise ValueError("Agent ID 需绑定客户端并使用小写字母开头的 1 至 48 个字母、数字、下划线或短横线")
+
+
+def client_store(project, client, agent_id=None):
+    validate_agent_id(client, agent_id)
     if not re.fullmatch(r"[a-z][a-z0-9_-]{0,47}", client or ""):
         raise ValueError("客户端名称须为小写字母、数字、下划线或短横线")
     canonical = os.path.normcase(str(_validated_project(project)))
     project_key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     directory = memory_home() / ".workbench" / "agent-memory" / project_key / client
+    if agent_id:
+        # Separate from the legacy client's own repository, including on Windows.
+        directory = directory.parent / ".agents" / client / ("id-" + agent_id)
     _unlinked(directory)
     directory.mkdir(parents=True, exist_ok=True)
     return MemoryFlow(directory)
 
 
-def bind_memory_tools(server, project, client):
+def bind_memory_tools(server, project, client, agent_id=None):
     from pool_import import scan_pool_tree
 
     @server.tool()
@@ -46,7 +56,7 @@ def bind_memory_tools(server, project, client):
 
     if not client:
         return
-    private = client_store(project, client)
+    private = client_store(project, client, agent_id)
 
     @server.tool()
     def workbench_private_note(title: str, body: str, kind: str = "fact") -> dict:

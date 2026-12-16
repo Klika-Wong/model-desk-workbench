@@ -451,6 +451,9 @@ class AntigravityChat:
                 if task:
                     if not self.store or task != self.topic:
                         raise ValueError("此会话尚未绑定对应的任务")
+                    from task_dialogue import Turn,task_context
+                    blocks = task_context(self.store, task, "antigravity",
+                                          context_mode=data.get("context_mode","auto"), usage=self.state.get("usage"))
                     turn = self.store.ledger.reserve_agy_turn(task, self.session, self.state["model"])
                 binding = f"当前项目 {self.project} 的中台 MCP 服务名为 {self.memory_server}。项目记忆和中台工具一律通过此服务调用。"
                 if self.scoped:
@@ -459,8 +462,6 @@ class AntigravityChat:
                 prepared = text if self.route_receipt == route else binding+"\n\n"+text
                 omitted = len(binding) + 2 if self.route_receipt == route else 0
                 if turn:
-                    from task_dialogue import Turn,task_context
-                    blocks = task_context(self.store,task)
                     blocks["mcp-route"] = binding
                     self.dialogue_turn = Turn(self.store,task,"antigravity",self.state["model"],text,blocks,
                                               native=self.session,scope="oauth-personal",ident=turn)

@@ -372,7 +372,9 @@ class Exchange:
         return snapshot
 
 
-def serve(exchange, client=None, execution_dir=None):
+def serve(exchange, client=None, execution_dir=None, agent_id=None):
+    from agent_memory import validate_agent_id
+    validate_agent_id(client, agent_id)
     # Reuse the already installed official MCP SDK; no custom protocol implementation.
     from mcp.server.fastmcp import FastMCP
     from project_brief import read_brief
@@ -423,9 +425,16 @@ def serve(exchange, client=None, execution_dir=None):
         return dict(topic=topic, content=book[topic])
 
     @server.tool()
-    def workbench_task_handoff(task_id: str, summary: str | None = None, revision: int = 0) -> dict:
-        """Read a task handoff, or replace its summary using the revision last read."""
-        return exchange.task_handoff(task_id, summary, revision, client or "worker")
+    def workbench_task_handoff(task_id: str, summary: str | None = None, revision: int = 0,
+                               view: str = "full") -> dict:
+        """Read full or compact handoff. Read full before replacing using the last revision."""
+        if view not in ("full","compact") or (summary is not None and view != "full"):
+            raise ValueError("精简交接仅供读取，更新前请先读取完整版")
+        result = exchange.task_handoff(task_id, summary, revision, client or "worker")
+        if view == "compact":
+            from context_policy import compact_handoff
+            return compact_handoff(result, task_id)
+        return result
 
     if client and client != "antigravity":
         @server.tool()
@@ -477,15 +486,47 @@ def serve(exchange, client=None, execution_dir=None):
         """Read one currently routed source pinned by brief/file hashes; audit metadata only."""
         return exchange.context_read(task_id, source, source_sha256, brief_sha256)
 
-    @server.tool()
-    def workbench_project_brief() -> dict:
-        """Read only the fixed project summary and hash; no full document or recursive scan."""
+    from functools import lru_cache
+
+    @lru_cache(maxsize=1)
+    def brief_memory():
         from memory_flow import MemoryFlow
-        from shared_memory import pinned_context
-        result = dict(read_brief(str(exchange.project)), shared_memory=pinned_context(MemoryFlow(str(exchange.project))))
+        return MemoryFlow(str(exchange.project))
+
+    @server.tool()
+    def workbench_project_brief(memory_budget: int | str | None = None, previous: dict | None = None,
+                                task_id: str = "", remaining_chars: int | None = None) -> dict:
+        """Project brief. Optional memory_budget (0..1200 body chars or "auto") enables receipts.
+        Auto uses optional task_id and remaining_chars. Keep task_id stable per conversation.
+        Reuse previous=receipt only within this conversation. Keep it on unchanged.
+        Apply removed IDs before updates. Omit previous after context loss."""
+        from shared_memory import pinned_context, PINNED_BODY_CHARS, brief_delta, brief_scope
+        from memory_flow import MEMORY_DIR_NAME, _unlinked
+        scope_agent = [agent_id, task_id] if task_id else agent_id
+        budget = memory_budget
+        if budget == "auto":
+            from context_policy import memory_budget as choose_budget
+            body = exchange.get(task_id)["body"] if task_id else {}
+            budget = choose_budget(body, remaining_chars=remaining_chars)
+        if budget is None:
+            budget = PINNED_BODY_CHARS
+            if previous and previous.get("scope") == brief_scope(str(exchange.project), client, scope_agent):
+                budget = previous.get("budget", budget)
+        if type(budget) is not int or not 0 <= budget <= PINNED_BODY_CHARS:
+            raise ValueError("常驻记忆正文预算须为 0 至 1200 个字符")
+        result = read_brief(str(exchange.project))
+        pins = []
+        if budget:
+            logs = exchange.project / MEMORY_DIR_NAME / "events"
+            _unlinked(logs)
+            if logs.is_dir() and any(logs.glob("*.jsonl")):
+                pins = pinned_context(brief_memory(), budget)
+        result["shared_memory"] = pins
         if (exchange.project / ".workbench/项目导航.md").is_file():
             result["project_map"] = ".workbench/项目导航.md"
         exchange.record_memory_read(client, "workbench_project_brief")
+        if memory_budget is not None or previous is not None:
+            return brief_delta(result, client, scope_agent, previous, budget)
         return result
 
     @server.tool()
@@ -587,7 +628,7 @@ def serve(exchange, client=None, execution_dir=None):
         return ContextArchive(str(exchange.project)).status(task_id, session_id)
 
     from agent_memory import bind_memory_tools
-    bind_memory_tools(server, exchange.project, client)
+    bind_memory_tools(server, exchange.project, client, agent_id)
     from magpie_tools import bind as bind_magpie
     bind_magpie(server, exchange)
     server.run(transport="stdio")
@@ -598,6 +639,7 @@ def main():
     parser.add_argument("--project", required=True)
     commands = parser.add_subparsers(dest="command", required=True)
     serve_parser = commands.add_parser("serve")
+    serve_parser.add_argument("--agent-id", help="同一客户端中的独立 Agent 标识")
     serve_parser.add_argument("--agent", help="绑定单个客户端的私有记忆分区")
     config = commands.add_parser("config")
     config.add_argument("--agent", required=True)
@@ -627,7 +669,7 @@ def main():
                 registered = [Path(item["path"]) for item in load_workspace_roots(install)]
                 if owner in registered:
                     owner, execution = connector_scope(owner, Path.cwd(), registered)
-            serve(Exchange(owner), args.agent, execution)
+            serve(Exchange(owner), args.agent, execution, args.agent_id)
             return
         exchange = Exchange(args.project)
         if args.command == "ui":

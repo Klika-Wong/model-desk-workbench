@@ -89,7 +89,11 @@ class V6Store:
             from task_dialogue import SCHEMA
             db.execute(SCHEMA)
         with self.connect(write=True) as db:
-            if 'activity_at' not in {r[1] for r in db.execute('PRAGMA table_info(task_dialogue_turns)')}:
+            turn_columns = {r[1] for r in db.execute('PRAGMA table_info(task_dialogue_turns)')}
+            if 'context_metrics' not in turn_columns:
+                db.execute("ALTER TABLE task_dialogue_turns ADD COLUMN context_metrics TEXT")
+            db.execute("CREATE INDEX IF NOT EXISTS dialogue_by_stage ON task_dialogue_turns(task,host,role,seq)")
+            if 'activity_at' not in turn_columns:
                 db.execute("ALTER TABLE task_dialogue_turns ADD COLUMN activity_at TEXT")
                 db.execute("UPDATE task_dialogue_turns SET activity_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')")
             db.execute("CREATE TRIGGER IF NOT EXISTS history_dialogue_insert AFTER INSERT ON task_dialogue_turns BEGIN "

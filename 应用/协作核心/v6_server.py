@@ -312,6 +312,26 @@ class WorkbenchService:
             if query.get("project") != str(store.project):
                 raise TaskProjectConflict("请切回实测所属项目")
             return dict(rows=store.get_value("dialogue-benchmark", []), notes=store.get_value("dialogue-benchmark-notes", []))
+        if path == "workspace/task-progress" and method in ("GET","POST"):
+            from task_dialogue import CHAT_HOSTS, shared_progress
+            args = query if method == "GET" else data
+            with self.lock:
+                if args.get("project") != str(store.project) or self.active_project != store.project:
+                    raise TaskProjectConflict("项目已切换，请回到原项目")
+                host, task = args.get("host"), args.get("task_id")
+                if host not in CHAT_HOSTS:
+                    raise ValueError("不支持的对话宿主")
+                exchange = store.ledger.exchange
+                if method == "POST":
+                    if type(data.get("revision")) is not int or not isinstance(data.get("summary"), str):
+                        raise ValueError("请提供交接内容和刚刚读取的版本")
+                    return exchange.task_handoff(task, data["summary"], data["revision"], "user")
+                spec = exchange.get(task)
+                result = dict(progress=shared_progress(store,spec,host), handoff=exchange.task_handoff(task))
+                if args.get("context") == "1":
+                    from context_policy import context_stats
+                    result["context_stats"] = context_stats(store,task,host)
+                return result
         if path == "workspace/task-dialogue" and method in ("GET","POST"):
             from task_dialogue import native_chat, rows
             args = query if method=="GET" else data

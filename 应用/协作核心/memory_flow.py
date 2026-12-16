@@ -7,7 +7,7 @@ SQLite 索引与 FTS5 只是可丢弃的投影，随时可以由 JSONL 100% 重�
 """
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import ExitStack, closing
 from functools import wraps
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -39,7 +39,6 @@ _STAGE_BY_TYPE = {
     "confirm": "active",
     "reject": "rejected",
     "discard": "discarded",
-    "restore": "active",
     "import": "active",
     "supersede": "superseded",
 }
@@ -117,8 +116,9 @@ def _safe_actor(actor):
 def _sha256_file(path):
     digest = hashlib.sha256()
     with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
+        buffer = memoryview(bytearray(64 * 1024))
+        while size := handle.readinto(buffer):
+            digest.update(buffer[:size])
     return digest.hexdigest()
 
 
@@ -233,8 +233,10 @@ def _proc_error(proc):
 # 主类
 # ---------------------------------------------------------------------------
 
-def _serialized(operation):
+def _serialized(operation=None, *, with_db=False):
     """Give each project one cross-process writer for its event stream and cursors."""
+    if operation is None:
+        return lambda op: _serialized(op, with_db=with_db)
     @wraps(operation)
     def run(store, *args, **kwargs):
         lock = store.root / "writer.sqlite3"
@@ -245,6 +247,8 @@ def _serialized(operation):
                 raise MemoryFlowError("linked memory lock")
         with closing(sqlite3.connect(lock, timeout=30)) as db, db:
             db.execute("BEGIN IMMEDIATE")
+            if with_db:
+                return operation(store, db, *args, **kwargs)
             return operation(store, *args, **kwargs)
     return run
 
@@ -492,29 +496,117 @@ class MemoryFlow:
             if not path.is_file():
                 continue
             try:
-                lines = path.read_text(encoding="utf-8").splitlines()
+                with path.open(encoding="utf-8") as stream:
+                    for line_number, line in enumerate(stream, 1):
+                        if not line.strip():
+                            continue
+                        try:
+                            event = json.loads(line)
+                        except json.JSONDecodeError as exc:
+                            raise MemoryFlowError(
+                                f"invalid JSON event at {path.name}:{line_number}"
+                            ) from exc
+                        if not isinstance(event, dict):
+                            raise MemoryFlowError(f"event must be an object at {path.name}:{line_number}")
+                        seq = event.get("seq")
+                        if isinstance(seq, bool) or not isinstance(seq, int):
+                            raise MemoryFlowError(f"event seq missing at {path.name}:{line_number}")
+                        events.append(event)
             except (OSError, UnicodeDecodeError) as exc:
                 raise MemoryFlowError(f"cannot read event log: {path.name}") from exc
-            for line_number, line in enumerate(lines, 1):
-                if not line.strip():
-                    continue
-                try:
-                    event = json.loads(line)
-                except json.JSONDecodeError as exc:
-                    raise MemoryFlowError(
-                        f"invalid JSON event at {path.name}:{line_number}"
-                    ) from exc
-                if not isinstance(event, dict):
-                    raise MemoryFlowError(f"event must be an object at {path.name}:{line_number}")
-                seq = event.get("seq")
-                if isinstance(seq, bool) or not isinstance(seq, int):
-                    raise MemoryFlowError(f"event seq missing at {path.name}:{line_number}")
-                events.append(event)
         events.sort(key=lambda item: (item["seq"], item.get("ts", ""), item.get("event_id", "")))
         return events
 
-    def _next_seq(self):
-        return max((event["seq"] for event in self._load_events()), default=0) + 1
+    @staticmethod
+    def _log_stamp(path):
+        stat = path.stat()
+        return f"key1:{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}"
+
+    def _event_offsets(self, db):
+        """Disposable byte offsets under the existing writer lock. Never copy payloads."""
+        db.execute("CREATE TABLE IF NOT EXISTS feed_logs(name TEXT PRIMARY KEY, stamp TEXT)")
+        db.execute("CREATE TABLE IF NOT EXISTS feed_positions(seq INTEGER, name TEXT, pos INTEGER, "
+                   "PRIMARY KEY(seq,name,pos)) WITHOUT ROWID")
+        # A short lookup key only selects candidate offsets. Verify the full ID from the log.
+        db.execute("CREATE TABLE IF NOT EXISTS feed_keys(k BLOB,seq INTEGER,name TEXT,"
+                   "PRIMARY KEY(k,seq,name)) WITHOUT ROWID")
+        db.execute("CREATE TABLE IF NOT EXISTS feed_epoch(id TEXT)")
+        known = dict(db.execute("SELECT name,stamp FROM feed_logs"))
+        reset = not db.execute("SELECT 1 FROM feed_epoch").fetchone()
+        _unlinked(self.events_dir)
+        logs = {}
+        for path in self.events_dir.glob("*.jsonl"):
+            _unlinked(path)
+            if not path.is_file():
+                continue
+            logs[path.name] = path
+            stamp = self._log_stamp(path)
+            old = known.pop(path.name, None)
+            if old == stamp:
+                continue
+            reset = True
+            if old is not None:
+                db.execute("DELETE FROM feed_keys WHERE name=?", (path.name,))
+                db.execute("DELETE FROM feed_positions WHERE name=?", (path.name,))
+            # Cold start, restoration or external change: rebuild only this log.
+            with path.open("rb") as f:
+                pos = 0
+                for number, line in enumerate(f, 1):
+                    if line.strip():
+                        try:
+                            value = json.loads(line.decode("utf8"))
+                        except (ValueError, UnicodeError) as exc:
+                            raise MemoryFlowError(f"invalid JSON event at {path.name}:{number}") from exc
+                        if not isinstance(value, dict) or type(value.get("seq")) is not int:
+                            raise MemoryFlowError(f"event seq missing at {path.name}:{number}")
+                        self._remember_offset(db, value, path.name, pos)
+                    pos += len(line)
+            if stamp != self._log_stamp(path):
+                raise MemoryFlowError("event log changed during indexing")
+            db.execute("INSERT OR REPLACE INTO feed_logs VALUES(?,?)", (path.name,stamp))
+        if reset or known:
+            db.execute("DELETE FROM feed_epoch")
+            db.execute("INSERT INTO feed_epoch VALUES(?)", (uuid.uuid4().hex,))
+        for name in known:
+            db.execute("DELETE FROM feed_keys WHERE name=?", (name,))
+            db.execute("DELETE FROM feed_positions WHERE name=?", (name,))
+            db.execute("DELETE FROM feed_logs WHERE name=?", (name,))
+        latest = db.execute("SELECT coalesce(max(seq),0) FROM feed_positions").fetchone()[0]
+        return logs, latest
+
+    @staticmethod
+    def _remember_offset(db, event, name, pos):
+        db.execute("INSERT INTO feed_positions VALUES(?,?,?)", (event["seq"],name,pos))
+        ident = event.get("entry_id")
+        if isinstance(ident, str) and ident:
+            key = hashlib.sha256(ident.encode()).digest()[:12]
+            db.execute("INSERT OR IGNORE INTO feed_keys VALUES(?,?,?)", (key,event["seq"],name))
+
+    @staticmethod
+    def _events_at(logs, rows):
+        with ExitStack() as stack:
+            opened = {}
+            for seq, name, pos in rows:
+                if name not in logs:
+                    raise MemoryFlowError("unknown event log")
+                if name not in opened:
+                    if len(opened) == 16:
+                        opened.pop(next(iter(opened))).close()
+                    opened[name] = stack.enter_context(logs[name].open("rb"))
+                stream = opened[name]
+                stream.seek(pos)
+                event = json.loads(stream.readline())
+                if event.get("seq") != seq:
+                    raise MemoryFlowError("event index out of sync")
+                yield event
+
+    def _entry_history(self, db, logs, ident):
+        key = hashlib.sha256(ident.encode()).digest()[:12]
+        rows = db.execute("SELECT p.seq,p.name,p.pos FROM feed_keys k JOIN feed_positions p "
+                          "ON p.seq=k.seq AND p.name=k.name WHERE k.k=? ORDER BY k.seq,p.name,p.pos", (key,))
+        events = [e for e in self._events_at(logs,rows) if e.get("entry_id") == ident]
+        events.sort(key=lambda e: (e["seq"],e.get("ts",""),e.get("event_id","")))
+        return self._project_events(events).get(ident)
 
     def _append_event_line(self, event):
         path = self.events_dir / f"{_safe_actor(event['actor'])}.jsonl"
@@ -522,15 +614,42 @@ class MemoryFlow:
         if path.exists() and not path.is_file():
             raise MemoryFlowError(f"event log path is invalid: {path}")
         line = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
-        with path.open("a", encoding="utf-8", newline="\n") as handle:
-            handle.write(line + "\n")
+        with path.open("ab+") as handle:
+            if handle.tell():
+                handle.seek(-1, 2)
+                if handle.read(1) != b"\n":
+                    handle.write(b"\n")
+            pos = handle.tell()
+            handle.write((line + "\n").encode("utf-8"))
             handle.flush()
             os.fsync(handle.fileno())
 
-    @_serialized
-    def _append_raw(self, *, actor, event_type, kind, payload, entry_id=None,
+        return path, pos
+
+    def _check_replacement(self, writer, old_id, new_id, versions):
+        # The caller already owns the event writer lock. Recheck the live projection,
+        # including evidence and retention, before appending a single supersede event.
+        if not new_id or old_id == new_id or any(type(v) is not int for v in versions):
+            raise MemoryFlowError("请选择两个不同的有效版本")
+        self._index(writer)
+        with closing(sqlite3.connect(self.index_path)) as read:
+            entries = [read.execute("SELECT seq, title, kind, body FROM entries "
+                                    "WHERE entry_id=? AND stage='active' AND scope='project'",
+                                    (eid,)).fetchone() for eid in (old_id, new_id)]
+        old, new = entries
+        if not old or not new or (old[0],new[0]) != versions:
+            raise MemoryFlowError("记忆版本已变化，请刷新详情后再核对")
+        if not old[1].strip() or old[1:3] != new[1:3] or old[3] == new[3]:
+            raise MemoryFlowError("仅可替代同标题、同类型且内容不同的有效记忆")
+
+    @_serialized(with_db=True)
+    def _append_raw(self, db, *, actor, event_type, kind, payload, entry_id=None,
                     evidence=None, fact_time="unknown", scope="project",
-                    grant=None, commit=True):
+                    grant=None, commit=True, replacement_versions=None):
+        if replacement_versions is not None:
+            if event_type != "supersede":
+                raise MemoryFlowError("invalid replacement action")
+            self._check_replacement(db, entry_id, payload.get("superseded_by"), replacement_versions)
         actor_text = str(actor).strip()
         if not actor_text:
             raise MemoryFlowError("actor must not be empty")
@@ -554,7 +673,7 @@ class MemoryFlow:
             raise MemoryFlowError("payload and evidence must be JSON serializable") from exc
         event = {
             "event_id": uuid.uuid4().hex,
-            "seq": self._next_seq(),
+            "seq": self._event_offsets(db)[1] + 1,
             "ts": _iso(self._now()),
             "scope": scope or "project",
             "entry_id": entry_id,
@@ -565,13 +684,15 @@ class MemoryFlow:
             "fact_time": fact_time if fact_time not in (None, "") else "unknown",
             "payload": payload,
         }
-        self._append_event_line(event)
+        path, pos = self._append_event_line(event)
+        self._remember_offset(db,event,path.name,pos)
+        db.execute("INSERT OR REPLACE INTO feed_logs VALUES(?,?)", (path.name,self._log_stamp(path)))
         if commit:
             self._version_control_commit(f"event {event_type} {entry_id or ''}".strip())
         return event
 
     def append_event(self, actor, event_type, kind, payload, *, entry_id=None,
-                     evidence=None, fact_time="unknown", grant_token=None):
+                     evidence=None, fact_time="unknown", grant_token=None, replacement_versions=None):
         if not isinstance(event_type, str) or event_type not in EVENT_TYPES:
             raise MemoryFlowError(f"unsupported event type: {event_type!r}")
         if not isinstance(kind, str) or kind not in KINDS:
@@ -581,8 +702,13 @@ class MemoryFlow:
         if not isinstance(payload, dict):
             raise MemoryFlowError("payload must be a JSON object")
 
-        events = self._load_events()
-        entries = self._project_events(events)
+        # New UUIDs have no previous stage to validate. Explicit IDs still require the projection.
+        entries = {}
+        if entry_id is not None:
+            ident = str(entry_id).strip()
+            current = self.get_entry(ident)
+            if current is not None:
+                entries[ident] = current
 
         if event_type in ("capture", "import"):
             if entry_id is None:
@@ -614,6 +740,8 @@ class MemoryFlow:
             # 授权与事件记录一律使用条目真实 kind，防止调用方伪造成 fact 绕过。
             kind = existing["kind"]
 
+        if entry_id in entries and entries[entry_id]["stage"] == "superseded" and event_type != "source":
+            raise MemoryFlowError("该版本已被替代，请查看当前有效记忆")
         grant = None
         if event_type == "confirm" and kind in ("decision", "agreement"):
             grant = self._consume_grant_for_entry(entry_id, grant_token, kind, event_type)
@@ -633,6 +761,7 @@ class MemoryFlow:
             fact_time=fact_time,
             scope=scope.strip(),
             grant=grant,
+            replacement_versions=replacement_versions,
             commit=True,
         )
 
@@ -640,6 +769,7 @@ class MemoryFlow:
 
     def _project_events(self, events):
         entries = {}
+        before_discard = {}
         for event in events:
             event_type = event.get("type")
             if event_type in _INTERNAL_TYPES:
@@ -680,6 +810,9 @@ class MemoryFlow:
                 }
                 entries[entry_id] = entry
 
+            # Never revive a superseded decision through a late confirm, pin or restore.
+            if entry["stage"] == "superseded" and event_type != "source":
+                continue
             for key, value in payload.items():
                 if isinstance(key, str) and key.startswith("_"):
                     continue
@@ -693,7 +826,11 @@ class MemoryFlow:
             fact_time = event.get("fact_time")
             if fact_time not in (None, "", "unknown"):
                 entry["fact_time"] = str(fact_time)
-            if event_type in _STAGE_BY_TYPE:
+            if event_type == "discard" and entry["stage"] != "discarded":
+                before_discard[entry_id] = entry["stage"]
+            if event_type == "restore" and entry["stage"] == "discarded":
+                entry["stage"] = before_discard.pop(entry_id, "discarded")
+            elif event_type in _STAGE_BY_TYPE:
                 entry["stage"] = _STAGE_BY_TYPE[event_type]
             if event_type == "pin":
                 entry["pinned"] = True
@@ -704,6 +841,7 @@ class MemoryFlow:
             elif event_type == "verify":
                 entry["verify_count"] += 1
             elif event_type == "supersede":
+                entry["pinned"] = False
                 replacement = (payload.get("superseded_by")
                                or payload.get("replacement_id")
                                or payload.get("new_entry_id"))
@@ -715,7 +853,7 @@ class MemoryFlow:
             entry["seq"] = event["seq"]
         return entries
 
-    def _evidence_review_reason(self, entry):
+    def _evidence_review_reason(self, entry, checked=None):
         if entry["stage"] != "active":
             return None
         for item in _evidence_files(entry.get("evidence")):
@@ -732,7 +870,12 @@ class MemoryFlow:
             if path is None or not path.is_file():
                 return f"missing:{rel}"
             try:
-                actual = _sha256_file(path)
+                if checked is not None and path in checked:
+                    actual = checked[path]
+                else:
+                    actual = _sha256_file(path)
+                    if checked is not None and len(checked) < 64:
+                        checked[path] = actual
             except OSError:
                 return f"unreadable:{rel}"
             if actual.lower() != expected.strip().lower():
@@ -769,7 +912,50 @@ class MemoryFlow:
                 except OSError:
                     pass
 
-    def _write_index(self, entries, reference_now):
+    @staticmethod
+    def _insert_entry(connection, entry, fts5, previous=None):
+        insert_sql = (
+            "INSERT OR REPLACE INTO entries (rowid, entry_id, stage, kind, scope, actor, title, body, "
+            "text, payload_json, evidence_json, fact_time, created_at, updated_at, "
+            "last_active_at, pinned, cite_count, verify_count, pool_source_json, "
+            "needs_review_reason, superseded_by, discard_reason, seq) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        )
+        if (entry["pinned"] and entry["scope"] == "project"
+                and entry["stage"] in ("active", "needs_review")):
+            digest = hashlib.sha256(entry["title"].encode()).digest()
+            digest = hashlib.sha256(digest + entry["body"].encode()).digest()
+            connection.execute("INSERT INTO harness_pins VALUES(?,?,?)",
+                               (entry["entry_id"], entry["seq"], digest))
+        values = (
+            previous[0] if previous else None, entry["entry_id"], entry["stage"], entry["kind"],
+            entry["scope"], entry["actor"], entry["title"],
+            entry["body"], entry["text"],
+            json.dumps(entry["payload"], ensure_ascii=False, sort_keys=True),
+            None if entry["evidence"] is None else json.dumps(
+                entry["evidence"], ensure_ascii=False, sort_keys=True),
+            entry["fact_time"], entry["created_at"],
+            entry["updated_at"], entry["last_active_at"],
+            1 if entry["pinned"] else 0,
+            entry["cite_count"], entry["verify_count"],
+            None if entry["pool_source"] is None else json.dumps(
+                entry["pool_source"], ensure_ascii=False, sort_keys=True),
+            entry["needs_review_reason"], entry["superseded_by"],
+            entry["discard_reason"], entry["seq"],
+        )
+        rowid = connection.execute(insert_sql, values).lastrowid
+        if previous is not None:
+            # Keep the FTS row for metadata-only changes (pin, confirm, cite, ...).
+            if not fts5 or previous[2]:
+                return
+            connection.execute("DELETE FROM entries_fts WHERE rowid=?", (rowid,))
+        if fts5:
+            connection.execute(
+                "INSERT INTO entries_fts (rowid,entry_id,title,body,text) VALUES(?,?,?,?,?)",
+                (rowid,entry["entry_id"], entry["title"], entry["body"], entry["text"]),
+            )
+
+    def _write_index(self, entries, reference_now, signature):
         self._reset_index_file()
         try:
             connection = sqlite3.connect(str(self.index_path))
@@ -813,44 +999,21 @@ class MemoryFlow:
                     )
                 except sqlite3.OperationalError:
                     fts5 = False
-                insert_sql = (
-                    "INSERT INTO entries (entry_id, stage, kind, scope, actor, title, body, "
-                    "text, payload_json, evidence_json, fact_time, created_at, updated_at, "
-                    "last_active_at, pinned, cite_count, verify_count, pool_source_json, "
-                    "needs_review_reason, superseded_by, discard_reason, seq) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
-                )
                 ordered = sorted(
                     entries.values(),
                     key=lambda item: (item["last_active_at"], item["seq"]),
                     reverse=True,
                 )
+                # Reuse the existing projection across processes. Keep only IDs, order and
+                # full-content digests here. Evidence is always checked at delivery time.
+                connection.execute("CREATE TABLE harness_version(signature TEXT)")
+                connection.execute("INSERT INTO harness_version VALUES(?)", (signature,))
+                connection.execute("CREATE TABLE harness_pins(id TEXT PRIMARY KEY, seq INTEGER, digest BLOB)")
+                connection.execute("CREATE INDEX harness_recent ON harness_pins(seq DESC)")
                 for entry in ordered:
-                    connection.execute(
-                        insert_sql,
-                        (
-                            entry["entry_id"], entry["stage"], entry["kind"],
-                            entry["scope"], entry["actor"], entry["title"],
-                            entry["body"], entry["text"],
-                            json.dumps(entry["payload"], ensure_ascii=False, sort_keys=True),
-                            None if entry["evidence"] is None else json.dumps(
-                                entry["evidence"], ensure_ascii=False, sort_keys=True),
-                            entry["fact_time"], entry["created_at"],
-                            entry["updated_at"], entry["last_active_at"],
-                            1 if entry["pinned"] else 0,
-                            entry["cite_count"], entry["verify_count"],
-                            None if entry["pool_source"] is None else json.dumps(
-                                entry["pool_source"], ensure_ascii=False, sort_keys=True),
-                            entry["needs_review_reason"], entry["superseded_by"],
-                            entry["discard_reason"], entry["seq"],
-                        ),
-                    )
-                    if fts5:
-                        connection.execute(
-                            "INSERT INTO entries_fts (entry_id, title, body, text) "
-                            "VALUES (?,?,?,?)",
-                            (entry["entry_id"], entry["title"], entry["body"], entry["text"]),
-                        )
+                    self._insert_entry(connection, entry, fts5)
+                connection.execute("CREATE INDEX entries_recent ON entries(last_active_at DESC, seq DESC)")
+                connection.execute("CREATE INDEX entries_proof ON entries(entry_id) WHERE evidence_json IS NOT NULL")
         except sqlite3.Error as exc:
             raise MemoryFlowError("failed to rebuild memory index") from exc
         finally:
@@ -858,82 +1021,301 @@ class MemoryFlow:
         self._fts5_available = fts5
         return fts5
 
-    @_serialized
-    def rebuild_index(self, reference_now=None):
-        return self._index(reference_now, force=True)
+    @_serialized(with_db=True)
+    def rebuild_index(self, writer, reference_now=None):
+        return self._index(writer, reference_now, force=True)
 
-    def _index(self, reference_now=None, force=False):
-        reference = self._now() if reference_now is None else _parse_dt(reference_now)
-        self.settings = self._load_settings()
+    def _index_signature(self):
         _unlinked(self.events_dir)
-        stamp = [self.settings["retention_days"]]
+        # Rebuild old projections once without changing the event stream.
+        stamp = ["incremental-stage-v4", self.settings["retention_days"]]
         for path in sorted(self.events_dir.glob("*.jsonl")):
             _unlinked(path)
             stat = path.stat()
             stamp.append([path.name, stat.st_size, stat.st_mtime_ns, stat.st_ino])
-        signature = json.dumps(stamp)
+        return json.dumps(stamp)
+
+    def _resolve_stage(self, entry, reference, checked):
+        reason = self._evidence_review_reason(entry, checked)
+        if reason and entry["stage"] == "active":
+            entry.update(stage="needs_review", needs_review_reason=reason)
+        if entry["stage"] == "active" and self._should_retention_discard(entry, reference):
+            entry.update(stage="discarded", discard_reason="retention")
+        if entry["stage"] == "active" and not (entry["pinned"] or entry["cite_count"] or entry["verify_count"]):
+            return _parse_dt(entry["last_active_at"]) + timedelta(days=self.settings["retention_days"])
+
+    def _refresh_index(self, writer, db, reference, signature):
+        """Reuse an intact projection only across locally recorded appends."""
+        cached = db.execute("SELECT signature,start,expiry,report,epoch,latest FROM shared_cache_v1").fetchone()
+        if not cached:
+            return None
+        old, start, expiry, raw, epoch, head = cached
+        expiry = _parse_dt(expiry) if expiry else None
+        if (reference < _parse_dt(start) or (expiry and reference > expiry)
+                or json.loads(old)[:2] != json.loads(signature)[:2]
+                or db.execute("SELECT signature FROM harness_version").fetchone()[0] != old):
+            return None
+        report = dict(json.loads(raw), rebuilt_at=_iso(reference))
+        checked, touched = {}, set()
+        # Files can change without a log event. Check only evidence-bearing rows.
+        for row in db.execute("SELECT entry_id,stage,evidence_json,needs_review_reason FROM entries "
+                              "WHERE evidence_json IS NOT NULL AND stage IN ('active','needs_review')"):
+            reason = self._evidence_review_reason({"stage":"active","evidence":json.loads(row[2])}, checked)
+            if reason != row[3]:
+                touched.add(row[0])
+        if old == signature and not touched:
+            return report
+        logs, latest = self._event_offsets(writer)
+        if (writer.execute("SELECT id FROM feed_epoch").fetchone()[0] != epoch
+                or latest < head or latest-head > 128 or (old != signature and latest == head)):
+            return None
+        rows = writer.execute("SELECT seq,name,pos FROM feed_positions WHERE seq>? ORDER BY seq", (head,))
+        for event in self._events_at(logs, rows):
+            if event["seq"] != head+1:
+                return None
+            head += 1
+            ident = event.get("entry_id")
+            if isinstance(ident,str) and ident:
+                touched.add(ident)
+            report["events"] += 1
+        if head != latest or len(touched)>128:
+            return None
+        # One SQLite transaction keeps text search, counts, and the pin set at the same version.
+        counts = report["counts"]
+        for ident in sorted(touched):
+            entry = self._entry_history(writer, logs, ident)
+            if not entry:
+                continue
+            due = self._resolve_stage(entry,reference,checked)
+            if due and (not expiry or due < expiry):
+                expiry = due
+            prior = db.execute("SELECT rowid,stage,title=? AND body=? AND text=? FROM entries WHERE entry_id=?",
+                               (entry["title"],entry["body"],entry["text"],ident)).fetchone()
+            if prior:
+                counts[prior[1]] -= 1
+                db.execute("DELETE FROM harness_pins WHERE id=?", (ident,))
+            else:
+                report["entries"] += 1
+                counts["total"] += 1
+            self._insert_entry(db, entry, report["fts5"],prior)
+            counts[entry["stage"]] += 1
+        if signature != self._index_signature():
+            raise MemoryFlowError("memory changed during incremental projection")
+        db.execute("UPDATE harness_version SET signature=?", (signature,))
+        db.execute("UPDATE shared_cache_v1 SET signature=?,start=?,expiry=?,report=?,latest=?",
+                   (signature,_iso(reference),_iso(expiry) if expiry else None,json.dumps(report),latest))
+        return report
+
+    def _index(self, writer, reference_now=None, force=False):
+        reference = self._now() if reference_now is None else _parse_dt(reference_now)
+        self.settings = self._load_settings()
+        signature = self._index_signature()
         _unlinked(self.index_path)
         if self.index_path.is_file() and not force:
             try:
-                with closing(sqlite3.connect(self.index_path.as_uri()+"?mode=ro", uri=True)) as db:
-                    row = db.execute("SELECT signature,start,expiry,report FROM shared_cache_v1").fetchone()
-                if row and row[0] == signature and _parse_dt(row[1]) <= reference and (not row[2] or reference <= _parse_dt(row[2])):
-                    return dict(json.loads(row[3]), rebuilt_at=_iso(reference))
+                with closing(sqlite3.connect(self.index_path.as_uri()+"?mode=rw", uri=True)) as db, db:
+                    result = self._refresh_index(writer,db,reference,signature)
+                    if result is not None:
+                        return result
             except (sqlite3.Error, ValueError):
                 pass
+        _, latest = self._event_offsets(writer)
+        epoch = writer.execute("SELECT id FROM feed_epoch").fetchone()[0]
         events = self._load_events()
         entries = self._project_events(events)
+        event_count = len(events)
+        del events
+        checked, expiry = {}, None
         for entry in entries.values():
-            reason = self._evidence_review_reason(entry)
-            if reason and entry["stage"] == "active":
-                entry["stage"] = "needs_review"
-                entry["needs_review_reason"] = reason
-            if entry["stage"] == "active" and self._should_retention_discard(entry, reference):
-                entry["stage"] = "discarded"
-                entry["discard_reason"] = "retention"
-        fts5 = self._write_index(entries, reference)
-        report = {
-            "events": len(events),
-            "entries": len(entries),
-            "counts": _counts(entries),
-            "fts5": fts5,
-            "rebuilt_at": _iso(reference),
-        }
-
-        # Evidence can change independently of the event stream. Recheck it on each read.
-        if not any(entry.get("evidence") for entry in entries.values()):
-            expiries = [_parse_dt(e["last_active_at"]) + timedelta(days=self.settings["retention_days"])
-                        for e in entries.values() if e["stage"] == "active" and not
-                        (e["pinned"] or e["cite_count"] or e["verify_count"])]
-            with closing(sqlite3.connect(self.index_path)) as db, db:
-                db.execute("CREATE TABLE shared_cache_v1(signature,start,expiry,report)")
-                db.execute("INSERT INTO shared_cache_v1 VALUES(?,?,?,?)",
-                           (signature, _iso(reference), _iso(min(expiries)) if expiries else None, json.dumps(report)))
+            due = self._resolve_stage(entry, reference, checked)
+            if due and (not expiry or due < expiry):
+                expiry = due
+        if signature != self._index_signature():
+            raise MemoryFlowError("memory changed during projection")
+        fts5 = self._write_index(entries, reference, signature)
+        report = dict(events=event_count, entries=len(entries), counts=_counts(entries),
+                      fts5=fts5, rebuilt_at=_iso(reference))
+        with closing(sqlite3.connect(self.index_path)) as db, db:
+            db.execute("CREATE TABLE shared_cache_v1(signature,start,expiry,report,epoch,latest)")
+            db.execute("INSERT INTO shared_cache_v1 VALUES(?,?,?,?,?,?)",
+                       (signature,_iso(reference),_iso(expiry) if expiry else None,json.dumps(report),epoch,latest))
         return report
 
-    @_serialized
-    def indexed_counts(self):
-        return self._index()["counts"]
+    @_serialized(with_db=True)
+    def indexed_counts(self, writer):
+        return self._index(writer)["counts"]
 
-    @_serialized
-    def indexed_entries(self, pinned=False):
-        report = self._index()
+    def _pin_previews(self, writer):
+        """Called under the project writer lock. Pins are exempt from age eviction."""
+        self.settings = self._load_settings()
+        signature = self._index_signature()
+        _unlinked(self.index_path)
+
+        def snapshot():
+            with closing(sqlite3.connect(self.index_path.as_uri()+"?mode=ro", uri=True)) as db:
+                db.execute("BEGIN")
+                version = db.execute("SELECT signature FROM harness_version").fetchone()
+                if not version or version[0] != signature:
+                    return None
+                rows = db.execute("""SELECT p.id, p.digest, substr(e.title,1,101),
+                    substr(e.body,1,401), e.evidence_json, e.stage, e.needs_review_reason
+                    FROM harness_pins p JOIN entries e ON e.entry_id=p.id
+                    WHERE e.pinned=1 AND e.scope='project' AND e.stage IN ('active','needs_review')
+                    ORDER BY p.seq DESC""")
+                result = []
+                checked = {}  # Only this read. Never reuse file hashes across turns.
+                for ident, digest, title, body, raw, stage, reason in rows:
+                    # A changed evidence file can invalidate or restore a pin without a log event.
+                    if stage == "needs_review" and not (reason and raw):
+                        continue
+                    if raw and self._evidence_review_reason({"stage":"active", "evidence":json.loads(raw)}, checked):
+                        continue
+                    result.append(dict(id=ident, title=title, body=body, digest=digest))
+                    if len(result) == 5:
+                        break
+                return result
+
+        repair = False
+        if self.index_path.is_file():
+            try:
+                result = snapshot()
+                if result is not None:
+                    return result
+            except (sqlite3.Error, ValueError):
+                repair = True
+        self._index(writer, force=repair)
+        result = snapshot()
+        if result is None:
+            raise MemoryFlowError("memory changed during pin projection")
+        return result
+
+    @_serialized(with_db=True)
+    def indexed_entries(self, writer, pinned=False, *, stage=None, match=None, preview=False):
+        if preview and pinned:
+            return None, self._pin_previews(writer)
+        report = self._index(writer)
         with closing(sqlite3.connect(self.index_path)) as db:
             db.row_factory = sqlite3.Row
-            sql = ("SELECT * FROM entries WHERE pinned=1 AND stage='active' AND scope='project' ORDER BY seq DESC LIMIT 5"
-                   if pinned else "SELECT * FROM entries ORDER BY last_active_at DESC,seq DESC")
-            return report, [self._row_to_entry(row) for row in db.execute(sql)]
+            if pinned:
+                sql = "SELECT * FROM entries WHERE pinned=1 AND stage='active' AND scope='project' ORDER BY seq DESC LIMIT 5"
+                return report, [self._row_to_entry(row) for row in db.execute(sql)]
+            # Keep desktop Unicode matching distinct from the MCP full-text search.
+            sql = "SELECT * FROM entries WHERE 1"
+            params = []
+            if stage not in (None, "", "all"):
+                sql += " AND stage=?"
+                params.append(stage)
+            if match is not None:
+                db.create_function("desktop_match", 2, match)
+                sql += " AND desktop_match(title,text)"
+            sql += " ORDER BY last_active_at DESC,seq DESC"
+            return report, [self._row_to_entry(row) for row in db.execute(sql, params)]
 
-    @_serialized
-    def indexed_kind(self, entry_id):
-        self._index()
+    @_serialized(with_db=True)
+    def desktop_view(self, writer, view, *, stage="active", q="", offset=0, entry_id=""):
+        """Read a bounded list or a complete graph of previews in one index snapshot."""
+        if view not in ("auto", "list", "canvas", "matches", "detail"):
+            raise ValueError("未知的记忆视图")
+        report = self._index(writer)
+        page_size = 50
+        with closing(sqlite3.connect(self.index_path.as_uri()+"?mode=ro", uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN")
+            if view == "detail":
+                row = db.execute("SELECT * FROM entries WHERE entry_id=?", (entry_id,)).fetchone()
+                if row is None:
+                    raise ValueError("记忆条目不存在")
+                entry = self._row_to_entry(row)
+                payload = entry.get("payload") or {}
+                related = []
+                if payload.get("agent_sources"):
+                    ids = {i for i in [payload.get("previous_import"), *(payload.get("related_imports") or [])]
+                           if isinstance(i, str) and i}
+                    for key in ids:
+                        item = db.execute("SELECT entry_id AS id,title,text,updated_at,seq,last_active_at "
+                                          "FROM entries WHERE entry_id=?", (key,)).fetchone()
+                        if item:
+                            related.append(dict(item))
+                    related.sort(key=lambda r: (r["last_active_at"] or "", r["seq"]), reverse=True)
+                versions = []
+                if entry["stage"] == "active" and entry["scope"] == "project" and entry["title"].strip():
+                    versions = [dict(r) for r in db.execute(
+                        "SELECT entry_id AS id,seq,substr(body,1,400) AS preview,updated_at,pinned "
+                        "FROM entries WHERE entry_id!=? AND title=? AND kind=? AND body!=? "
+                        "AND scope='project' AND stage='active' ORDER BY seq DESC LIMIT 5",
+                        (entry_id, entry["title"], entry["kind"], entry["body"]))]
+                return dict(entry=entry, related=related, versions=versions)
+            count = db.execute("SELECT count(*) FROM entries").fetchone()[0]
+            if view == "auto":
+                view = "list" if count > 100 else "canvas"
+            where, args = [], []
+            if view == "list" and stage not in ("all", "", None):
+                if stage == "candidate":
+                    where.append("stage IN ('candidate','needs_review')")
+                else:
+                    where.append("stage=?")
+                    args.append(stage)
+            term = q.strip().lower()
+            if term and view in ("matches", "list"):
+                db.create_function("has_phrase", 2, lambda title, text:
+                                   term in ((title or "") + " " + (text or "")).lower())
+                where.append("has_phrase(title,text)")
+            source = " FROM entries" + (" WHERE " + " AND ".join(where) if where else "")
+            if view == "matches":
+                return dict(ids=[r[0] for r in db.execute("SELECT entry_id" + source, args)])
+            fields = "entry_id AS id,title,stage,kind,updated_at,pinned,actor"
+            order = " ORDER BY last_active_at DESC,seq DESC"
+            if view == "list":
+                total = db.execute("SELECT count(*)" + source, args).fetchone()[0] if where else count
+                offset = min(max(0, offset), max(0, (total - 1) // page_size * page_size))
+                order += " LIMIT ? OFFSET ?"
+                args.extend((page_size, offset))
+            else:
+                total, offset = count, 0
+                fields += ",substr(text,1,240) AS text,pool_source_json"
+            entries = []
+            for r in db.execute("SELECT " + fields + source + order, args):
+                item = dict(r)
+                item["pinned"] = bool(item["pinned"])
+                if view == "canvas":
+                    raw = item.pop("pool_source_json")
+                    try:
+                        item["pool_source"] = json.loads(raw) if raw else None
+                    except ValueError:
+                        item["pool_source"] = None
+                entries.append(item)
+            return dict(view=view, entries=entries, total=total, count=count, offset=offset,
+                        limit=page_size, counts=report["counts"])
+
+    @_serialized(with_db=True)
+    def lesson_previews(self, writer, words):
+        """Reuse the live projection and bound text read into Python. Never include private scopes."""
+        if not words:
+            return []
+        self._index(writer)
+        with closing(sqlite3.connect(self.index_path.as_uri()+"?mode=ro", uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            match = " OR ".join("instr(lower(title),?) OR instr(lower(substr(body,1,480)),?)" for _ in words)
+            params = [word for word in words for _ in range(2)]
+            return [dict(row) for row in db.execute(
+                "SELECT entry_id,seq,substr(title,1,100) AS title,substr(body,1,480) AS body,"
+                "length(body)>480 AS truncated FROM entries WHERE kind='lesson' "
+                "AND stage='active' AND scope='project' AND (" + match + ") ORDER BY seq DESC LIMIT 64",
+                params)]
+
+    @_serialized(with_db=True)
+    def indexed_kind(self, writer, entry_id):
+        self._index(writer)
         with closing(sqlite3.connect(self.index_path)) as db:
             row = db.execute("SELECT kind FROM entries WHERE entry_id=?", (entry_id,)).fetchone()
             return row[0] if row else None
 
-    @_serialized
-    def get_entry(self, entry_id):
-        return self._project_events(self._load_events()).get(entry_id)
+    @_serialized(with_db=True)
+    def get_entry(self, writer, entry_id):
+        if not isinstance(entry_id,str) or not entry_id:
+            return None
+        logs, _ = self._event_offsets(writer)
+        return self._entry_history(writer, logs, entry_id)
 
     def _row_to_entry(self, row):
         def decode(value, fallback):
@@ -970,9 +1352,9 @@ class MemoryFlow:
             "seq": row["seq"],
         }
 
-    @_serialized
-    def query(self, stage=None, q="", limit=50, reference_now=None):
-        rebuilt = self._index(reference_now)
+    @_serialized(with_db=True)
+    def query(self, writer, stage=None, q="", limit=50, reference_now=None):
+        rebuilt = self._index(writer, reference_now)
         stage_value = str(stage).strip() if stage else None
         search = str(q).strip() if q is not None else ""
         try:
@@ -985,54 +1367,42 @@ class MemoryFlow:
             connection.row_factory = sqlite3.Row
         except sqlite3.Error as exc:
             raise MemoryFlowError("cannot open memory index") from exc
+        def page(condition="", params=()):
+            where = []
+            if condition:
+                where.append(condition)
+            if stage_value:
+                where.append("stage = ?")
+                params = (*params, stage_value)
+            source = " FROM entries" + (" WHERE " + " AND ".join(where) if where else "")
+            # Only materialize the requested page. The count never sorts or decodes bodies.
+            total = connection.execute("SELECT count(*)" + source, params).fetchone()[0]
+            if not total:
+                return [], 0
+            sql = "SELECT *" + source + " ORDER BY last_active_at DESC, seq DESC LIMIT ?"
+            return [self._row_to_entry(row) for row in connection.execute(sql, (*params, limit_value))], total
+
         try:
-            rows = None
-            if search:
-                if rebuilt["fts5"] and _is_ascii(search):
-                    match = _fts_query(search)
-                    if match:
-                        sql = (
-                            "SELECT e.* FROM entries e WHERE e.entry_id IN "
-                            "(SELECT entry_id FROM entries_fts WHERE entries_fts MATCH ?)"
-                        )
-                        params = [match]
-                        if stage_value:
-                            sql += " AND e.stage = ?"
-                            params.append(stage_value)
-                        sql += " ORDER BY e.last_active_at DESC, e.seq DESC"
-                        try:
-                            rows = connection.execute(sql, params).fetchall()
-                        except sqlite3.Error:
-                            rows = None
-                if rows is None or not rows:
-                    pattern = _like_pattern(search)
-                    sql = (
-                        "SELECT * FROM entries WHERE ("
-                        "title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\' OR "
-                        "text LIKE ? ESCAPE '\\' OR payload_json LIKE ? ESCAPE '\\' OR "
-                        "kind LIKE ? ESCAPE '\\' OR actor LIKE ? ESCAPE '\\')"
-                    )
-                    params = [pattern] * 6
-                    if stage_value:
-                        sql += " AND stage = ?"
-                        params.append(stage_value)
-                    sql += " ORDER BY last_active_at DESC, seq DESC"
-                    rows = connection.execute(sql, params).fetchall()
+            connection.execute("BEGIN")
+            if not search:
+                entries, total = page()
             else:
-                sql = "SELECT * FROM entries"
-                params = []
-                if stage_value:
-                    sql += " WHERE stage = ?"
-                    params.append(stage_value)
-                sql += " ORDER BY last_active_at DESC, seq DESC"
-                rows = connection.execute(sql, params).fetchall()
+                match = _fts_query(search) if rebuilt["fts5"] and _is_ascii(search) else None
+                total = 0
+                if match:
+                    try:
+                        entries, total = page(
+                            "entry_id IN (SELECT entry_id FROM entries_fts WHERE entries_fts MATCH ?)", (match,))
+                    except sqlite3.Error:
+                        total = 0
+                if not total:
+                    columns = ("title", "body", "text", "payload_json", "kind", "actor")
+                    clause = " OR ".join(f"{name} LIKE ? ESCAPE '\\'" for name in columns)
+                    entries, total = page("(" + clause + ")", (_like_pattern(search),) * len(columns))
         except sqlite3.Error as exc:
             raise MemoryFlowError("memory query failed") from exc
         finally:
             connection.close()
-        entries = [self._row_to_entry(row) for row in rows]
-        total = len(entries)
-        entries = entries[:limit_value]
         return {
             "entries": entries,
             "items": entries,
@@ -1068,12 +1438,16 @@ class MemoryFlow:
         payload = {"readers": cursors} if self._cursors_wrapped else cursors
         self._write_json(self.cursors_path, payload)
 
-    @_serialized
-    def feed(self, reader_id, advance=True):
+    @_serialized(with_db=True)
+    def feed(self, db, reader_id, advance=True, *, limit=None, through_seq=None):
+        if limit is not None and (type(limit) is not int or not 1 <= limit <= 100):
+            raise MemoryFlowError("limit must be between 1 and 100")
+        if through_seq is not None and (type(through_seq) is not int or through_seq < 0):
+            raise MemoryFlowError("invalid sequence")
         reader = str(reader_id).strip()
         if not reader:
             raise MemoryFlowError("reader_id must not be empty")
-        events = self._load_events()
+        logs, latest = self._event_offsets(db)
         cursors = self._load_cursors()
         current = cursors.get(reader)
         previous = 0
@@ -1083,8 +1457,31 @@ class MemoryFlow:
                 if isinstance(value, int) and not isinstance(value, bool):
                     previous = max(0, value)
                     break
-        new_events = [event for event in events if event["seq"] > previous]
-        latest = events[-1]["seq"] if events else 0
+        high = latest if through_seq is None else min(through_seq, latest)
+        rows = db.execute("SELECT seq,name,pos FROM feed_positions WHERE seq>? AND seq<=? "
+                          "ORDER BY seq LIMIT ?", (previous, high, limit + 1 if limit else -1))
+        new_events = []
+        # Only use validated log paths, never paths from the offset cache.
+        with ExitStack() as stack:
+            handles = {}
+            for seq, name, pos in rows:
+                if limit and len(new_events) == limit:
+                    if new_events[-1]["seq"] == seq:
+                        raise MemoryFlowError("duplicate sequence at page boundary")
+                    break
+                if name not in logs:
+                    raise MemoryFlowError("unknown event log")
+                if name not in handles:
+                    if len(handles) >= 16:
+                        handles.pop(next(iter(handles))).close()
+                    handles[name] = stack.enter_context(logs[name].open("rb"))
+                f = handles[name]
+                f.seek(pos)
+                event = json.loads(f.readline())
+                if event.get("seq") != seq:
+                    raise MemoryFlowError("event index out of sync")
+                new_events.append(event)
+        new_events.sort(key=lambda e: (e["seq"],e.get("ts",""),e.get("event_id","")))
         next_cursor = new_events[-1]["seq"] if new_events else previous
         advanced = bool(advance and new_events)
         if advanced:
@@ -1097,7 +1494,8 @@ class MemoryFlow:
         return {
             "reader_id": reader,
             "events": new_events,
-            "items": new_events,
+            **({"items": new_events} if limit is None else {}),
+            "has_more": latest > next_cursor,
             "count": len(new_events),
             "cursor": next_cursor if advanced else previous,
             "next_cursor": next_cursor,

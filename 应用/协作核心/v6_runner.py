@@ -858,7 +858,12 @@ class RunManager:
         blocks.update({"rules/"+rule["directory"]: dumps(rule) for rule in rules})
         audit = dict(at=now(), blocks=[], rules=rules, upstream=dependencies(stage))
         from shared_memory import pinned_context
-        shared = pinned_context(self.store.memory)
+        from context_policy import memory_budget
+        budget = memory_budget(dict(files=stage["context_block_ids"],
+                                                      acceptance=audit["upstream"]), stage["prompt"])
+        audit["memory_budget"] = budget
+        shared = pinned_context(self.store.memory, budget)
+
         if shared:
             blocks.update({"memory/"+entry["id"]: dumps(entry) for entry in shared})
             audit["shared_memory"] = shared

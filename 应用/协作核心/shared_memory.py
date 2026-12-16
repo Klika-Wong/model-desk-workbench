@@ -187,9 +187,68 @@ def import_selected(store, selected, *, owner_sources=False):
     return result
 
 
-def pinned_context(memory):
+PINNED_BODY_CHARS = 1200
+
+
+def pinned_context(memory, body_budget=PINNED_BODY_CHARS):
     """Only explicitly pinned, active project entries are sent automatically."""
-    if not any(memory.events_dir.glob("*.jsonl")):
+    if type(body_budget) is not int or not 0 <= body_budget <= PINNED_BODY_CHARS:
+        raise ValueError("常驻记忆正文预算须为 0 至 1200 个字符")
+    if not body_budget or not any(memory.events_dir.glob("*.jsonl")):
         return []
-    _, entries = memory.indexed_entries(pinned=True)
-    return [dict(id=e["id"], title=e["title"][:100], body=e["body"][:400]) for e in entries]
+    _, entries = memory.indexed_entries(pinned=True, preview=True)
+    # Deduplicate full sources before clipping. Task rules, acceptance, explicit inputs and
+    # handoffs are separate blocks and never compete for this optional summary budget.
+    result = []
+    seen = {}
+    remaining = body_budget
+    for entry in entries:
+        title, body = entry["title"], entry["body"]
+        key = entry.get("digest") or (title,body)
+        if key in seen:
+            seen[key].setdefault("also_ids", []).append(entry["id"])
+            continue
+        item = dict(id=entry["id"], title=title[:100], body=body)
+        seen[key] = item
+        result.append(item)
+    # Short entries donate unused capacity. Tiny budgets can leave titles only.
+        if len(title) > 100:
+            item["truncated"] = True
+    ordered = sorted(result, key=lambda item: len(item["body"]))
+    for index, item in enumerate(ordered):
+        body = item["body"]
+        size = min(400, remaining // (len(ordered) - index))
+        item["body"] = body[:size]
+        if len(body) > size:
+            item["truncated"] = True
+        remaining -= len(item["body"])
+    return result
+
+
+def brief_scope(project, client, agent_id):
+    value = json.dumps([project, client, agent_id, "brief-v1"], ensure_ascii=False)
+    return sha256(value.encode()).hexdigest()[:24]
+
+
+def brief_delta(brief, client, agent_id, previous=None, budget=PINNED_BODY_CHARS):
+    """Stateless, per-consumer receipt. Does not grant access or acknowledge feed events."""
+    def digest(value):
+        data = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",",":"))
+        return sha256(data.encode()).hexdigest()[:24]
+
+    pins = brief["shared_memory"]
+    receipt = dict(budget=budget, scope=brief_scope(brief["project"], client, agent_id),
+                   brief=digest([brief["sha256"], brief.get("project_map")]),
+                   pins={item["id"]: digest(item) for item in pins})
+    if not isinstance(previous, dict) or previous.get("scope") != receipt["scope"]:
+        return dict(brief, mode="full", receipt=receipt)
+    old = previous.get("pins")
+    if (not isinstance(old,dict) or len(old)>5 or "brief" not in previous
+            or not all(isinstance(key,str) and len(key)<=256 and isinstance(val,str) for key,val in old.items())):
+        return dict(brief, mode="full", receipt=receipt)
+    if previous == receipt:
+        return {"mode":"unchanged"}
+    result = dict(brief) if previous["brief"] != receipt["brief"] else {}
+    return dict(result, mode="delta", receipt=receipt,
+                shared_memory=[p for p in pins if old.get(p["id"]) != receipt["pins"][p["id"]]],
+                removed=sorted(old.keys()-receipt["pins"].keys()))
