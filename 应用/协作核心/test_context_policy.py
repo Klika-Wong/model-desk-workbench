@@ -144,10 +144,11 @@ class ContextPolicyTests(unittest.TestCase):
             return dict(ok=True,usage={"input_tokens":14})
         s = self.store
         with patch.object(s,"hosts",return_value={}), patch.object(s,"_entries",return_value=[]), \
-             patch.object(s,"gate",return_value={"allow":True}), \
+             patch.object(s,"gate_with_hosts",return_value={"allow":True}) as gate, \
              patch("v6_runner.StreamingExecutor",return_value=execute):
             native_chat(s,dict(task_id=self.task,host="codex",model="demo",text="检查",context_mode="no_memory"),
                         threading.Event())
+        gate.assert_called_once_with({}, host="codex", model="demo", effort="medium", account_ref="default")
         self.assertNotIn("memory/",prompts[0])
         self.assertEqual(self.stats()["last_budget"],0)
         self.assertEqual(self.stats()["input_tokens"],14)
