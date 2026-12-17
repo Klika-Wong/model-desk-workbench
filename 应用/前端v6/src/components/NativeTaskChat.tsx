@@ -1,7 +1,9 @@
 import TaskProgress, {useContextMode} from './TaskProgress';
-import { useEffect, useState } from 'react';
+import { pollWhileVisible } from '../pollWhileVisible';
+import { useWorkbench } from '../store';
+import { useEffect, useRef, useState } from 'react';
 import { enc, request } from '../api/client';
-import { uiText } from '../i18n';
+import { uiError, uiText } from '../i18n';
 import type { PoolEntry } from '../types/v6';
 
 type Task = { id: string; title: string };
@@ -20,22 +22,19 @@ function Conversation({ project, task, entries, active, host }: { host: string; 
   const last = turns?.at(-1);
   const selected = model || last?.model || entries[0]?.model || '';
   const blocked = last?.status === 'pending' || last?.status === 'unknown';
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  const { connected } = useWorkbench();
   useEffect(() => {
-    if (!active) return;
-    const ctrl = new AbortController();
-    let timer: number | undefined;
-    async function load() {
-      try {
-        const r = await request<{turns: Turn[]}>(`/workspace/task-dialogue?project=${enc(project)}&task_id=${enc(task)}&host=${enc(host)}`, undefined, ctrl.signal);
-        if (ctrl.signal.aborted) return;
-        setTurns(r.turns);
-        setReadError('');
-        if (busy || r.turns.at(-1)?.status === 'pending') timer = window.setTimeout(load, 1000);
-      } catch (e) { if (!ctrl.signal.aborted) setReadError(String(e)); }
-    }
-    void load();
-    return () => { ctrl.abort(); window.clearTimeout(timer); };
-  }, [project, task, active, busy, refresh, host]);
+    if (!active || !connected) return;
+    return pollWhileVisible(async signal => {
+      const r = await request<{turns: Turn[]}>(`/workspace/task-dialogue?project=${enc(project)}&task_id=${enc(task)}&host=${enc(host)}`, undefined, signal);
+      if (signal.aborted) return;
+      setTurns(r.turns);
+      setReadError('');
+      if (busyRef.current || r.turns.at(-1)?.status === 'pending') return 1000;
+    }, e => setReadError(e.message), 1000);
+  }, [project, task, active, refresh, host, connected]);
   async function reconcile() {
     if (!last || !blocked || busy) return;
     setBusy(true); setError('');
@@ -47,7 +46,7 @@ function Conversation({ project, task, entries, active, host }: { host: string; 
   }
   async function send() {
     if (!text.trim() || busy || blocked) return;
-    setBusy(true); setError('');
+    setBusy(true); setRefresh(n => n + 1); setError('');
     try {
       await request('/workspace/task-dialogue', { project, host, task_id: task, context_mode:context.mode, model: selected, text: text.trim() });
       setText('');
@@ -67,7 +66,7 @@ function Conversation({ project, task, entries, active, host }: { host: string; 
         <small className="muted">{uiText('首字')} {t.first_ms == null ? '—' : (t.first_ms / 1000).toFixed(2) + ' s'} · {uiText('输入')} {t.usage.input_tokens ?? '—'} · {uiText('输出')} {t.usage.output_tokens ?? '—'}</small>
       </article>)}
     </div>
-    {(error || readError || last?.status === 'unknown') && <p role="alert">{error || readError || uiText('本轮结果待核对')}</p>}
+    {(error || readError || last?.status === 'unknown') && <p role="alert">{uiError(error || readError) || uiText('本轮结果待核对')}</p>}
     {blocked && <button type="button" disabled={busy} onClick={() => void reconcile()}>{uiText('已核对原生会话结束，解除本轮等待')}</button>}
     <form className="row" onSubmit={e => { e.preventDefault(); void send(); }}>
       <textarea value={text} maxLength={16000} disabled={busy} aria-label={uiText('项目消息')} onChange={e => setText(e.target.value)}/>
@@ -89,7 +88,7 @@ export default function NativeTaskChat({project, task, select, entries, active, 
   return <section className="agy-chat"><header><label>{uiText('归属任务')}{tasks?.length ? <select value={task} onChange={e => select(e.target.value)}>
     <option value="">{uiText('选择任务')}</option>{tasks.map(t => <option key={t.id} value={t.id}>{t.title}</option>)}
   </select> : <small role="status">{error ? null : uiText(tasks ? "当前项目暂无协作任务" : "正在读取协作任务…")}</small>}</label></header>
-    {!!tasks?.length && !tasks.some(t => t.id === task) && <p className="muted">{uiText("请选择归属任务以打开对话。")}</p>}{error && <p role="alert">{error}</p>}
+    {!!tasks?.length && !tasks.some(t => t.id === task) && <p className="muted">{uiText("请选择归属任务以打开对话。")}</p>}{error && <p role="alert">{uiError(error)}</p>}
     {task && tasks?.some(t => t.id === task) && <Conversation key={host+task} host={host} project={project} task={task} active={active}
       entries={entries.filter(e => e.host === host && e.enabled && e.dispatch_allowed !== false && (e.account_ref || 'default') === 'default')}/>}
   </section>;

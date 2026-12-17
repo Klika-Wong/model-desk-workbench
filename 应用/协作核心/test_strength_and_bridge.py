@@ -144,6 +144,85 @@ class Ticket1StrengthAndBridgeTests(unittest.TestCase):
             with self.assertRaises(BridgeError):
                 record_brain_verdict(proj, tid, "worker-opencode", "accepted", "self review attempt")
 
+    def test_distinct_reviewers_can_submit_together(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier, local
+        import executor_bridge as bridge
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            project, tid = self._make_task_project(Path(tmp))
+            def brain(name):
+                return dict(id=name, host="codex", model="fixture", effort="low")
+            assign_brains(project, tid, brain("primary"), brain("reviewer"))
+            start, reads = Barrier(2), Barrier(2)
+            thread = local()
+            get = bridge.get_lease
+            def synchronized_read(*args):
+                lease = get(*args)
+                if not getattr(thread, "read", False):
+                    thread.read = True
+                    reads.wait(4)
+                return lease
+            def submit(name, verdict):
+                start.wait(4)
+                return record_brain_verdict(project,tid,name,verdict,"fixture")
+            with patch.object(bridge, "get_lease", synchronized_read), ThreadPoolExecutor(2) as pool:
+                futures = [pool.submit(submit, name, verdict) for name, verdict in
+                           (("primary","accepted"),("reviewer","blocked"))]
+                for future in futures:
+                    future.result(timeout=8)
+            saved = get(project,tid)
+            self.assertEqual(saved["status"], "awaiting_user_verdict")
+            self.assertEqual((saved["verdict_a"]["verdict"], saved["verdict_b"]["verdict"]), ("accepted","blocked"))
+            with self.assertRaises(BridgeError):
+                record_brain_verdict(project,tid,"primary","blocked","retry")
+            self.assertEqual(get(project,tid),saved)
+
+    def test_reassign_cannot_interleave_with_review_commit(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from contextlib import contextmanager
+        from threading import Event
+        from unittest.mock import patch
+        from executor_bridge import get_lease
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project, tid = self._make_task_project(Path(tmp))
+            def brain(name):
+                return dict(id=name, host="codex", model="fixture", effort="low")
+            assign_brains(project, tid, brain("old"))
+            writing, release, started = Event(), Event(), Event()
+            connect = Exchange.connect
+            def trace(sql):
+                if sql.lstrip().startswith("UPDATE brain_leases") and "SET verdict_a=" in sql:
+                    writing.set()
+                    release.wait(4)
+            @contextmanager
+            def watched(ex):
+                with connect(ex) as db:
+                    db.set_trace_callback(trace)
+                    yield db
+            def replace():
+                started.set()
+                return assign_brains(project, tid, brain("new"))
+
+            with patch.object(Exchange, "connect", watched), ThreadPoolExecutor(2) as pool:
+                review = pool.submit(record_brain_verdict, project, tid, "old", "accepted", "fixture")
+                try:
+                    self.assertTrue(writing.wait(3))
+                    replacement = pool.submit(replace)
+                    self.assertTrue(started.wait(3))
+                    from concurrent.futures import wait
+                    self.assertFalse(wait([replacement], timeout=.2).done)
+                finally:
+                    release.set()
+                self.assertEqual(review.result(timeout=4)["status"], "accepted")
+                with self.assertRaises(BridgeError):
+                    replacement.result(timeout=4)
+            current = get_lease(project, tid)
+            self.assertEqual(current["primary_brain"]["id"], current["verdict_a"]["brain_id"])
+
+
+
     def test_10_dual_brain_agreement_accepts(self):
         with tempfile.TemporaryDirectory() as tmp:
             proj, tid = self._make_task_project(Path(tmp))

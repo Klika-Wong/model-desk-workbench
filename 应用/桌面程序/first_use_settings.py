@@ -11,7 +11,7 @@ import first_use
 from project_connector import Exchange
 from shared_memory import import_selected
 from workbuddy_model_row import WorkBuddyModelRow
-from interface_language import translate_widgets
+from interface_language import english, translate_widgets
 from first_use_widgets import ElidedLabel, program_card, settings_style
 
 
@@ -194,6 +194,8 @@ class FirstUseDialog(QDialog):
             if type(label) is QLabel and len(label.text()) > 16:
                 label.setWordWrap(True)
         self.reader = reader
+        self.notice = None
+        self.read_receipts = None
         if reader is not None:
             reader.appearance_changed.connect(self.refresh_display)
             self.refresh_display()
@@ -202,9 +204,31 @@ class FirstUseDialog(QDialog):
     def refresh_display(self):
         reader = self.reader
         translate_widgets(self, reader.language)
+        self.workbuddy_row.set_language(reader.language)
+        self.render_inventory_labels()
+        if self.notice is not None:
+            self.show_notice(*self.notice)
         if hasattr(self, "history_settings"):
             self.history_settings.set_language(reader.language)
         self.update_sample(reader.value)
+
+    def text(self, phrase):
+        return english().get(phrase, phrase) if self.reader and self.reader.language == "en" else phrase
+
+    def show_notice(self, template, fields=None, suffix=""):
+        self.notice = template, fields, suffix
+        message = self.text(template)
+        self.status.setText((message.format(**fields) if fields else message) + suffix)
+
+    def render_inventory_labels(self):
+        for i in range(self.sources.count()):
+            item = self.sources.item(i)
+            client, scope, location = item.data(int(Qt.ItemDataRole.UserRole) + 1)
+            item.setText(f"{client}  ·  {self.text(scope)}  ·  {location}")
+        if self.read_receipts is not None:
+            separator = "; " if self.reader and self.reader.language == "en" else "；"
+            records = separator.join(f"{name} · {record['at']}" for name, record in self.read_receipts.items())
+            self.reads.set_value(self.text("项目记忆读取回执：") + (records or self.text("尚未收到客户端回执")))
 
     def add_reading_settings(self, reader, light):
         from display_preferences import DEFAULT, SIZES, available_fonts
@@ -297,7 +321,7 @@ class FirstUseDialog(QDialog):
     def run(self, description, fn, done):
         for index in (0, 1, 2):
             self.tabs.widget(index).setEnabled(False)
-        self.status.setText(description)
+        self.show_notice(description)
         def worker():
             try:
                 result = fn()
@@ -313,7 +337,7 @@ class FirstUseDialog(QDialog):
         for index in (0, 1, 2):
             self.tabs.widget(index).setEnabled(True)
         if isinstance(result, Exception):
-            self.status.setText("操作失败：" + str(result))
+            self.show_notice("操作失败：", suffix=self.text(str(result)))
         else:
             done(result)
         if self.reader is not None:
@@ -346,22 +370,23 @@ class FirstUseDialog(QDialog):
         self.prompt.setPlainText(first_use.guidance(self.project, names))
         self.copy.setEnabled(True)
         for src in report["sources"]:
-            item = QListWidgetItem(f"{src['client']}  ·  {src['scope']}  ·  {src['location']}", self.sources)
+            item = QListWidgetItem(self.sources)
+            item.setData(int(Qt.ItemDataRole.UserRole) + 1, [src["client"], src["scope"], src["location"]])
             item.setData(Qt.ItemDataRole.UserRole, src["path"])
             item.setCheckState(Qt.CheckState.Unchecked)
-        self.reads.set_value("项目记忆读取回执：" + ("；".join(
-            f"{name} · {record['at']}" for name, record in report["reads"].items()) or "尚未收到客户端回执"))
-        self.status.setText(f"发现 {len(report['sources'])} 个记忆来源。")
+        self.read_receipts = report["reads"]
+        self.render_inventory_labels()
+        self.show_notice("发现 {count} 个记忆来源。", {"count": len(report["sources"])})
 
     def ingest(self):
         selected = [item.data(Qt.ItemDataRole.UserRole) for i in range(self.sources.count())
                     if (item := self.sources.item(i)).checkState() == Qt.CheckState.Checked]
         if not selected:
-            self.status.setText("请先勾选要导入的文件。")
+            self.show_notice("请先勾选要导入的文件。")
             return
         def done(r):
-            self.status.setText(f"新增 {r['added']} · 更新 {r['updated']} · 重复 {r['duplicate']} · 待确认 {r['review']}" +
-                "".join(f"\n{e['path']}：{e['reason']}" for e in r["errors"]))
+            self.show_notice("新增 {added} · 更新 {updated} · 重复 {duplicate} · 待确认 {review}", r,
+                             "".join(f"\n{e['path']}：{self.text(e['reason'])}" for e in r["errors"]))
         self.run("正在导入所选文件…", lambda: import_selected(self.store, selected, owner_sources=True), done)
 
     def add_tool(self):
@@ -396,4 +421,4 @@ class FirstUseDialog(QDialog):
                 first_use.register(self.project, name.text(), exe.text().strip(), folder.text().strip())
                 self.scan()
             except (ValueError, OSError) as exc:
-                self.status.setText(str(exc))
+                self.show_notice(str(exc))

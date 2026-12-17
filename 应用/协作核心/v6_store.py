@@ -6,20 +6,22 @@ from datetime import datetime, timedelta, timezone
 import calendar
 import hashlib
 import json
-import os
 from pathlib import Path, PureWindowsPath
 import re
 import shutil
 import sqlite3
 import threading
+import time
+from concurrent.futures import Future, TimeoutError as FutureTimeout
 import uuid
 
 from call_ledger import CallLedger
 from context_archive import ContextArchive
 from dispatch_policy import _is_explicitly_free
 from memory_flow import MemoryFlow, _unlinked, _validated_project
-from model_cards import ModelCardsStore
+from model_cards import DEFAULT_WORKFLOW, ModelCardsStore
 from model_pool import ModelPoolStore
+from pool_files import PoolBusy, check_db, pool_guard, recover_projection
 
 ZONE = timezone(timedelta(hours=8))
 EFFORTS = {"codex": ["low", "medium", "high", "xhigh"],
@@ -29,7 +31,6 @@ EFFORTS = {"codex": ["low", "medium", "high", "xhigh"],
 METRICS = ["output_tokens", "input_tokens", "reasoning_tokens",
            "cache_read_tokens", "requests", "duration_ms"]
 _LOCKS = {}
-_POOL_DEPTH = threading.local()
 _LOCK_GUARD = threading.Lock()
 
 
@@ -77,6 +78,7 @@ class V6Store:
             _unlinked(self.project / name)
         self.directory.mkdir(exist_ok=True)
         with self.connect() as db:
+            db.execute("PRAGMA journal_mode=WAL")
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS v6_runs (
                     run_id TEXT PRIMARY KEY, state TEXT NOT NULL, data TEXT NOT NULL);
@@ -105,70 +107,41 @@ class V6Store:
                 WHEN new.key GLOB 'benefit_native_v1:*' AND julianday(json_extract(new.data,'$.end'))<=
                 (SELECT julianday(ended) FROM history_pruned_profiles WHERE key=new.key)
                 BEGIN SELECT raise(IGNORE); END""")
-        with self.pool_guard():
-            self._recover_projection()
-            for name in ("models.json", "workflow.json", "workbuddy.json", "model_pool.json"):
-                _unlinked(self.project / ".workbench" / name)
-            self.cards = ModelCardsStore(self.project)
-            self.models = ModelPoolStore(self.project)
-            self.ledger = CallLedger(self.project)
-            self.memory = MemoryFlow(self.project)
-            self.archive = ContextArchive(self.memory)
+        for name in ("models.json", "workflow.json", "workbuddy.json", "model_pool.json"):
+            _unlinked(self.project / ".workbench" / name)
+        self.cards = ModelCardsStore(self.project, initialize=False)
+        self._defaults_ready = False
+        self.models = ModelPoolStore(self.project)
+        self.ledger = CallLedger(self.project)
+        self.memory = MemoryFlow(self.project)
+        self.archive = ContextArchive(self.memory)
+        self._probe_lock = threading.Lock()
+        self._probe = None
+        self._last_hosts = {host: dict(installed=None, label=host, efforts=efforts)
+                            for host, efforts in EFFORTS.items()}
+        self._hosts_at = 0.0
+        # A newly opened reader can use the previous publication even if another process is writing.
+        try:
+            with self.pool_guard(wait=False):
+                self._display_inputs()
+        except PoolBusy:
+            pass
 
     @contextmanager
-    def pool_guard(self):
-        """An OS byte lock spans the durable undo commit and both JSON writes.
-
-        SQLite serializes state transactions; this additional lock serializes the
-        compatibility file projections, including recovery after a process dies.
-        """
-        with self.lock:
-            key = str(self.project)
-            depths = getattr(_POOL_DEPTH, "depths", {})
-            _POOL_DEPTH.depths = depths
-            if depths.get(key, 0):
-                depths[key] += 1
-                try:
-                    yield
-                finally:
-                    depths[key] -= 1
-                return
-            path = self.directory / "v6_pool.lock"
-            _unlinked(path)
-            with path.open("a+b") as handle:
-                if handle.seek(0, os.SEEK_END) == 0:
-                    handle.write(b"\0")
-                    handle.flush()
-                handle.seek(0)
-                if os.name == "nt":
-                    import msvcrt
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-                depths[key] = 1
-                try:
-                    self._recover_projection()
-                    yield
-                finally:
-                    depths.pop(key, None)
-                    handle.seek(0)
-                    if os.name == "nt":
-                        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-                    else:
-                        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    def pool_guard(self, *, wait=True):
+        with pool_guard(self.project, wait=wait):
+            if not self._defaults_ready:
+                self.cards._ensure_defaults()
+                self._defaults_ready = True
+            yield
 
     @contextmanager
     def connect(self, *, write=False):
         with self.lock:
-            for path in (self.path, Path(str(self.path) + "-wal"), Path(str(self.path) + "-shm")):
-                _unlinked(path)
-                if path.exists() and path.stat().st_nlink > 1:
-                    raise ValueError("拒绝硬链接存储")
+            check_db(self.path)
             db = sqlite3.connect(self.path, timeout=30)
             db.row_factory = sqlite3.Row
             try:
-                db.execute("PRAGMA journal_mode=WAL")
                 db.execute("PRAGMA foreign_keys=ON")
                 if write:
                     db.execute("BEGIN IMMEDIATE")
@@ -198,62 +171,86 @@ class V6Store:
                 db.execute("INSERT OR REPLACE INTO v6_kv VALUES ('usage_model_slots',?)", (dumps(slots),))
         return {model: slots[model] for model in models}
 
-    def _recover_projection(self):
-        """Undo an interrupted two-file projection before exposing either store."""
-        with self.connect(write=True) as db:
-            row = db.execute("SELECT data FROM v6_kv WHERE key='pool_undo'").fetchone()
-            if row:
-                for name, text in json.loads(row[0]).items():
-                    self._restore_file(name, text)
-                db.execute("DELETE FROM v6_kv WHERE key='pool_undo'")
+    def _pool_inputs(self):
+        return dict(entries=self._entries(), settings=self.cards.get_workflow_settings())
 
-    def _restore_file(self, name, text):
-        target = self.project / ".workbench" / name
-        _unlinked(target)
-        if text is None:
-            target.unlink(missing_ok=True)
-        else:
-            tmp = target.with_name(target.name + "." + uuid.uuid4().hex + ".tmp")
-            tmp.write_text(text, encoding="utf-8")
-            os.replace(tmp, target)
+    def _display_inputs(self):
+        view = self._pool_inputs()
+        if self.get_value("pool_view") != view:
+            self.set_value("pool_view", view)
+        return view
+
+    def _commit_pool_view(self):
+        view = self._pool_inputs()
+        with self.connect(write=True) as db:
+            db.execute("INSERT OR REPLACE INTO v6_kv VALUES ('pool_view',?)", (dumps(view),))
+            db.execute("DELETE FROM v6_kv WHERE key='pool_undo'")
+        return view
 
     def upsert_model(self, data):
+        with self.pool_guard():
+            view = self._write_model(data)
+        return self._render_pool(view, self.hosts())
+
+    def _write_model(self, data):
         allowed = {"id", "host", "model", "tier", "default_effort", "account_ref",
                    "priority", "enabled", "quota_status", "quota_source", "quota_updated_at"}
         if not isinstance(data, dict) or set(data) - allowed:
             raise ValueError("模型池字段不合法")
-        with self.pool_guard():
-            entries = self._entries()
-            identity_match = next((e["id"] for e in entries if (e["host"], e["model"], e.get("account_ref", "default")) ==
-                                   (data.get("host"), data.get("model"), data.get("account_ref", "default"))), None)
-            cid = str(data.get("id") or identity_match or digest([data.get("host"), data.get("model"), data.get("account_ref")])[:20])
-            old = next((e for e in entries if e["id"] == cid), {})
-            card = {k: data.get(k, old.get(k, default)) for k, default in (
-                ("host", ""), ("model", ""), ("tier", "standard"),
-                ("default_effort", "medium"), ("enabled", True))}
-            card["id"] = cid
-            if card["host"] not in EFFORTS:
-                raise ValueError("不支持的宿主")
-            entry = dict(id=cid, host=card["host"], native_model=card["model"],
-                         enabled=card["enabled"])
-            for key, default in (("account_ref", "default"), ("priority", 10),
-                                 ("quota_status", "unknown"), ("quota_source", "manual"),
-                                 ("quota_updated_at", now())):
-                entry[key] = data.get(key, old.get(key, default))
-            before = {p.name: p.read_text(encoding="utf-8") if p.exists() else None
-                      for p in (self.cards.models_file, self.models.pool_file)}
-            self.set_value("pool_undo", before)
-            try:
-                with self.connect(write=True) as db:
-                    self.models.upsert_entry(entry)
-                    self.cards.upsert_card(card)
-                    db.execute("DELETE FROM v6_kv WHERE key='pool_undo'")
-            except Exception:
-                self._recover_projection()
-                raise
-            return self.pool()
+        entries = self._entries()
+        identity_match = next((e["id"] for e in entries if (e["host"], e["model"], e.get("account_ref", "default")) ==
+                               (data.get("host"), data.get("model"), data.get("account_ref", "default"))), None)
+        cid = str(data.get("id") or identity_match or digest([data.get("host"), data.get("model"), data.get("account_ref")])[:20])
+        old = next((e for e in entries if e["id"] == cid), {})
+        card = {k: data.get(k, old.get(k, default)) for k, default in (
+            ("host", ""), ("model", ""), ("tier", "standard"),
+            ("default_effort", "medium"), ("enabled", True))}
+        card["id"] = cid
+        if card["host"] not in EFFORTS:
+            raise ValueError("不支持的宿主")
+        entry = dict(id=cid, host=card["host"], native_model=card["model"],
+                     enabled=card["enabled"])
+        for key, default in (("account_ref", "default"), ("priority", 10),
+                             ("quota_status", "unknown"), ("quota_source", "manual"),
+                             ("quota_updated_at", now())):
+            entry[key] = data.get(key, old.get(key, default))
+        before = {p.name: p.read_text(encoding="utf-8") if p.exists() else None
+                  for p in (self.cards.models_file, self.models.pool_file)}
+        self.set_value("pool_undo", before)
+        try:
+            self.models.upsert_entry(entry)
+            self.cards.upsert_card(card)
+            return self._commit_pool_view()
+        except Exception:
+            recover_projection(self.project)
+            raise
+
+    def _host_probe(self, fresh):
+        # Join a scan already in progress. Only display callers may reuse a recently finished scan.
+        with self._probe_lock:
+            if self._probe is not None and (not self._probe.done() or
+                    (not fresh and time.monotonic() - self._hosts_at < 2)):
+                return self._probe
+            future = self._probe = Future()
+            def scan():
+                try:
+                    hosts = self._detect_hosts()
+                except Exception as exc:
+                    future.set_exception(exc)
+                else:
+                    with self._probe_lock:
+                        self._last_hosts = hosts
+                        self._hosts_at = time.monotonic()
+                    future.set_result(hosts)
+            threading.Thread(target=scan, daemon=True, name="workbench-host-probe").start()
+            return future
 
     def hosts(self):
+        if self.hosts_override is not None:
+            return self._detect_hosts()
+        return self._host_probe(fresh=True).result()
+
+    def _detect_hosts(self):
         if self.hosts_override is not None:
             return {h: dict(installed=bool(self.hosts_override.get(h)),
                             label=h, efforts=efforts) for h, efforts in EFFORTS.items()}
@@ -263,7 +260,10 @@ class V6Store:
         except FileNotFoundError:
             oc = False
         from workbuddy_executor import installation_layout
-        cfg = self.cards.get_workbuddy_config()
+        try:
+            cfg = self.cards.get_workbuddy_config()
+        except FileNotFoundError:
+            cfg = {}  # First project open can coincide with another process creating defaults.
         try:
             installation_layout(cfg.get("home", ""))
             wb_installed = True
@@ -297,10 +297,16 @@ class V6Store:
 
     def save_workflow(self, data):
         with self.pool_guard():
-            with self.connect(write=True):
-                _unlinked(self.cards.workflow_file)
-                self.cards.save_workflow_settings(data)
-        return self.workflow()
+            path = self.cards.workflow_file
+            _unlinked(path)
+            self.set_value("pool_undo", {path.name: path.read_text(encoding="utf-8")})
+            try:
+                settings = self.cards.save_workflow_settings(data)
+                self._commit_pool_view()
+            except Exception:
+                recover_projection(self.project)
+                raise
+        return dict(settings, **self.today_usage())
 
     def _entries(self):
         for path in (self.cards.models_file, self.models.pool_file):
@@ -328,16 +334,19 @@ class V6Store:
             data = {k: v for k, v in entry.items() if k in
                     ("id", "enabled", "priority", "account_ref", "quota_status", "quota_source", "quota_updated_at")}
             data.update(host=old["host"], model=old["model"])
-            self.upsert_model(data)
+            self._write_model(data)
             return self.models.list_entries()
 
     def gate(self, project_root=None, *, host, model, effort="medium", account_ref=None):
+        return self.gate_with_hosts(self.hosts(), host=host, model=model, effort=effort, account_ref=account_ref)
+
+    def gate_with_hosts(self, hosts, *, host, model, effort="medium", account_ref=None):
         with self.pool_guard():
             workflow = self.workflow()
             entries = [e for e in self._entries() if e.get("host") == host and e.get("model") == model
                        and (account_ref is None or e.get("account_ref", "default") == account_ref)]
             card = next((e for e in entries if e.get("enabled")), entries[0] if entries else {})
-            reason = self._gate_reason(card, workflow, self.hosts().get(host, {}).get("installed"))
+            reason = self._gate_reason(card, workflow, hosts.get(host, {}).get("installed"))
             selection = dict(host=host, model=model, effort=effort, account_ref=account_ref)
             return dict(allow=not reason, reason=reason or "允许派发",
                         effective_selection={"requested": selection, "applied": selection if not reason else None})
@@ -352,6 +361,8 @@ class V6Store:
             reason = "模型未在项目模型池中登记"
         elif not card.get("enabled"):
             reason = "模型已禁用"
+        elif installed is None:
+            reason = "正在检测宿主"
         elif not installed:
             reason = "宿主未安装"
         elif card.get("quota_status") == "exhausted":
@@ -364,21 +375,47 @@ class V6Store:
             reason = "尚无原生人民币费用观测，无法确认付费预算"
         return reason
 
-    def pool(self):
-        with self.pool_guard():
-            entries = self._entries()
+    def display_pool(self):
+        pending = False
+        if self.hosts_override is not None:
             hosts = self.hosts()
-            workflow = self.workflow()
-            for e in entries:
-                e.setdefault("account_ref", "default")
-                e.setdefault("priority", 10)
-                for k, v in (("quota_status", "unknown"), ("quota_source", "manual"), ("quota_updated_at", "")):
-                    e.setdefault(k, v)
-                e["efforts"] = EFFORTS.get(e["host"], ["default"])
-                e["host_installed"] = hosts.get(e["host"], {}).get("installed", False)
-                reason = self._gate_reason(e, workflow, e["host_installed"])
-                e.update(dispatch_allowed=not reason, reason=reason or "允许派发")
-            return {"entries": sorted(entries, key=lambda e: (-e["priority"], e["id"])), "workflow": workflow}
+        else:
+            probe = self._host_probe(fresh=False)
+            try:
+                hosts = probe.result(timeout=.1)
+            except FutureTimeout:
+                if probe.done():
+                    hosts = probe.result()
+                else:
+                    hosts = self._last_hosts
+                    pending = True
+        try:
+            with self.pool_guard(wait=False):
+                inputs = self._display_inputs()
+        except PoolBusy:
+            inputs = self.get_value("pool_view", dict(entries=[], settings=DEFAULT_WORKFLOW))
+            pending = True
+        return hosts, self._render_pool(inputs, hosts), pending
+
+    def pool(self):
+        hosts = self.hosts()
+        with self.pool_guard():
+            inputs = self._pool_inputs()
+        return self._render_pool(inputs, hosts)
+
+    def _render_pool(self, inputs, hosts):
+        workflow = dict(inputs["settings"], **self.today_usage())
+        entries = [dict(e) for e in inputs["entries"]]
+        for e in entries:
+            e.setdefault("account_ref", "default")
+            e.setdefault("priority", 10)
+            for k, v in (("quota_status", "unknown"), ("quota_source", "manual"), ("quota_updated_at", "")):
+                e.setdefault(k, v)
+            e["efforts"] = EFFORTS.get(e["host"], ["default"])
+            e["host_installed"] = hosts.get(e["host"], {}).get("installed")
+            reason = self._gate_reason(e, workflow, e["host_installed"])
+            e.update(dispatch_allowed=not reason, reason=reason or "允许派发")
+        return {"entries": sorted(entries, key=lambda e: (-e["priority"], e["id"])), "workflow": workflow}
 
     def create_run(self, data):
         specs = data.get("stages")
@@ -452,19 +489,53 @@ class V6Store:
             "SELECT data FROM v6_stages WHERE run_id=? ORDER BY seq", (run_id,))]
         return run
 
-    def get_run(self, run_id):
-        with self.connect() as db:
+    @contextmanager
+    def _task_snapshot(self):
+        # Task reads only need a committed SQLite snapshot, even while a
+        # project writer holds the Python lock or waits for another process.
+        check_db(self.path)
+        with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=30)) as db:
+            db.row_factory = sqlite3.Row
             db.execute("BEGIN")
+            yield db
+
+    def get_run(self, run_id):
+        with self._task_snapshot() as db:
             return self._load_run(db, run_id)
 
     def list_runs(self):
-        with self.connect() as db:
-            db.execute("BEGIN")
+        with self._task_snapshot() as db:
             return [self._load_run(db, r[0]) for r in db.execute("SELECT run_id FROM v6_runs ORDER BY rowid DESC")]
 
-    def mutate_run(self, run_id, mutate):
+    def cancelled_run_ids(self, run_ids):
+        with self._task_snapshot() as db:
+            return [row[0] for row in db.execute(
+                "SELECT run_id FROM v6_runs WHERE run_id IN (SELECT value FROM json_each(?)) AND state='cancelled'",
+                (dumps(list(run_ids)),))]
+
+    def active_run_ids(self):
+        with self._task_snapshot() as db:
+            return [row[0] for row in db.execute(
+                "SELECT DISTINCT run_id FROM v6_stages WHERE state IN ('running','reviewing')")]
+
+    def mark_interrupted(self, run_id):
+        # The caller holds the per-run worker lock. Recheck the opening scan in this write transaction.
         with self.connect(write=True) as db:
             run = self._load_run(db, run_id)
+            active = [s for s in run["stages"] if s["state"] in ("running", "reviewing")]
+            if not active or run.get("pending_acceptance"):
+                return
+            for stage in active:
+                stage.update(interrupted_from=stage["state"], state="pending_recovery",
+                             error="上次进程中断，等待人工核对")
+            run.update(state="pending_recovery", updated_at=now())
+            self._save_run(db, run)
+
+    def mutate_run(self, run_id, mutate, *, resolve_acceptance=False):
+        with self.connect(write=True) as db:
+            run = self._load_run(db, run_id)
+            if run.get("pending_acceptance") and not resolve_acceptance:
+                raise ValueError("正在核对合并验收回执，请先重试验收")
             mutate(run)
             run["updated_at"] = now()
             self._save_run(db, run)

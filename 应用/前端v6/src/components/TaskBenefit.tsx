@@ -1,4 +1,4 @@
-import { uiText, uiLocale } from '../i18n';
+import { uiError, uiText, uiLocale } from '../i18n';
 import { useEffect, useState } from 'react';
 import { enc, request } from '../api/client';
 
@@ -29,7 +29,7 @@ export default function TaskBenefit({ project, runId, updated, connector = false
   return <details className="padded"><summary><strong>{uiText("任务收益估算")}</strong>
     {data && <span className="muted"> · {count(data.tokens)} Token · {connector ? uiText('验收项已确认') : uiText('阶段已验收')} {data.accepted}/{data.stages}</span>}
   </summary>
-    {error && <p role="alert">{error}</p>}
+    {error && <p role="alert">{uiError(error)}</p>}
     {!data && !error && <p>{uiText("正在读取项目台账…")}</p>}
     {data && <>
       {connector && <p>{uiText("仅统计已关联的调用。整单用量覆盖未知，暂不计算整单节省率。")}</p>}

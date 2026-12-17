@@ -5,6 +5,7 @@ from pathlib import Path
 import socket
 import struct
 import subprocess
+import threading
 
 import pythoncom
 import pywintypes
@@ -42,25 +43,40 @@ def require_offline():
     raise ValueError("Magpie 的本机防火墙规则未生效，已停止调用")
 
 
+def _process_image_path(pid):
+    try:
+        process = win32api.OpenProcess(0x0410, False, pid)
+        try:
+            return Path(win32process.GetModuleFileNameEx(process, 0))
+        finally:
+            process.Close()
+    except (pywintypes.error, OSError):
+        return None
+
+
 def require_listener():
     """Verify the IPv4 loopback listener belongs to the protected executable."""
     require_offline()
     size = ctypes.c_ulong(0)
     table = ctypes.windll.iphlpapi.GetExtendedTcpTable
     # TCP_TABLE_OWNER_PID_LISTENER rows are six DWORDs, after the row count.
-    table(None, ctypes.byref(size), False, socket.AF_INET, 3, 0)
-    buf = ctypes.create_string_buffer(size.value)
-    if table(buf, ctypes.byref(size), False, socket.AF_INET, 3, 0) == 0:
+    buf = None
+    status = 122
+    for _ in range(4):
+        status = table(buf, ctypes.byref(size), False, socket.AF_INET, 3, 0)
+        if status == 0:
+            break
+        if status != 122 or size.value == 0:
+            break
+        buf = ctypes.create_string_buffer(size.value)
+    if status == 0 and buf is not None:
         count, = struct.unpack_from("<I", buf)
         for index in range(count):
             _, address, port, _, _, pid = struct.unpack_from("<6I", buf, 4 + 24 * index)
             if address == 0x0100007f and socket.ntohs(port & 0xffff) == 3425:
-                process = win32api.OpenProcess(0x1000, False, pid)
-                try:
-                    if Path(win32process.GetModuleFileNameEx(process, 0)) == EXE:
-                        return
-                finally:
-                    process.Close()
+                image = _process_image_path(pid)
+                if image is not None and image == EXE:
+                    return
     raise ValueError("本机网关未运行，或监听程序不在受保护的安装路径")
 
 
@@ -73,7 +89,25 @@ def environment():
     return env
 
 
+_managed_service = None
+_service_lock = threading.Lock()
+
+
+def stop_compatible_service():
+    global _managed_service
+    with _service_lock:
+        if _managed_service is not None:
+            _managed_service.stop_windows_tree()
+            _managed_service = None
+
+
 def start_compatible_service():
+    with _service_lock:
+        _start_compatible_service()
+
+
+def _start_compatible_service():
+    global _managed_service
     import time
     require_offline()
     try:
@@ -81,8 +115,11 @@ def start_compatible_service():
         return
     except ValueError:
         pass
-    process = subprocess.Popen([str(EXE), "serve"], env=environment(), creationflags=subprocess.CREATE_NO_WINDOW,
-                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    from task_process import TaskProcess
+    process = TaskProcess([str(EXE), "serve"], env=environment(),
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    _managed_service = process
     for _ in range(16):
         try:
             require_listener()
@@ -91,9 +128,12 @@ def start_compatible_service():
             if process.poll() is not None:
                 break
             time.sleep(.15)
+    process.stop_windows_tree()
+    _managed_service = None
     raise ValueError("兼容服务未就绪，请检查本机代理和 3425 端口")
 
 if __name__ == "__main__":
     require_offline()
-    subprocess.Popen([str(EXE), "serve"], env=environment(), creationflags=subprocess.CREATE_NO_WINDOW,
+    subprocess.Popen([str(EXE), "serve"], env=environment(),
+                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

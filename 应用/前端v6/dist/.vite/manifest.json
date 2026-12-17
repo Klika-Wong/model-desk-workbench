@@ -1,20 +1,20 @@
 {
-  "_TaskProgress-CnDxJJOx.js": {
-    "file": "assets/TaskProgress-CnDxJJOx.js",
+  "_TaskProgress-C4Ge3JaB.js": {
+    "file": "assets/TaskProgress-C4Ge3JaB.js",
     "name": "TaskProgress",
     "imports": [
       "index.html"
     ]
   },
-  "_index-D3FG4KIL.js": {
-    "file": "assets/index-D3FG4KIL.js",
+  "_index-BbAYLfvP.js": {
+    "file": "assets/index-BbAYLfvP.js",
     "name": "index",
     "imports": [
       "index.html"
     ]
   },
   "index.html": {
-    "file": "assets/index-BBMER6rB.js",
+    "file": "assets/index-CawFgKDm.js",
     "name": "index",
     "src": "index.html",
     "isEntry": true,
@@ -26,47 +26,47 @@
       "src/components/ContextStudio.tsx"
     ],
     "css": [
-      "assets/index-D6qRqSGl.css"
+      "assets/index-Do9BVGQC.css"
     ]
   },
   "src/components/AntigravityChat.tsx": {
-    "file": "assets/AntigravityChat-DJUh0vyY.js",
+    "file": "assets/AntigravityChat-Cp68Ls_P.js",
     "name": "AntigravityChat",
     "src": "src/components/AntigravityChat.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_TaskProgress-CnDxJJOx.js"
+      "_TaskProgress-C4Ge3JaB.js"
     ]
   },
   "src/components/ContextStudio.tsx": {
-    "file": "assets/ContextStudio-Cp72f-QF.js",
+    "file": "assets/ContextStudio-CNla5ql-.js",
     "name": "ContextStudio",
     "src": "src/components/ContextStudio.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_index-D3FG4KIL.js"
+      "_index-BbAYLfvP.js"
     ]
   },
   "src/components/NativeTaskChat.tsx": {
-    "file": "assets/NativeTaskChat-D2wu2zIn.js",
+    "file": "assets/NativeTaskChat-CTVKELvX.js",
     "name": "NativeTaskChat",
     "src": "src/components/NativeTaskChat.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_TaskProgress-CnDxJJOx.js"
+      "_TaskProgress-C4Ge3JaB.js"
     ]
   },
   "src/components/PoolMetering.tsx": {
-    "file": "assets/PoolMetering-CnJVTbV9.js",
+    "file": "assets/PoolMetering-BvfWU_OR.js",
     "name": "PoolMetering",
     "src": "src/components/PoolMetering.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_index-D3FG4KIL.js"
+      "_index-BbAYLfvP.js"
     ]
   }
 }

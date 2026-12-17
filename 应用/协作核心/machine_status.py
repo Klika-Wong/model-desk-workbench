@@ -88,7 +88,8 @@ def harness_running():
     import csv
     tool = Path(os.environ["SystemRoot"])/"System32/tasklist.exe"
     result = subprocess.run([str(tool), "/fi", "imagename eq DeepSeek Harness.exe", "/fo", "csv", "/nh"],
-                            capture_output=True, timeout=5, creationflags=subprocess.CREATE_NO_WINDOW)
+                            capture_output=True, timeout=5,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if result.returncode:
         raise OSError("无法读取 Harness 进程状态")
     return any(row and row[0].casefold() == (NAME+".exe").casefold()
@@ -99,7 +100,8 @@ def start_harness():
     path = installed_harness()
     if path and harness_enabled() and not harness_running():
         subprocess.Popen([str(path)], cwd=path.parent, stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 def harness_state(enabled=None):

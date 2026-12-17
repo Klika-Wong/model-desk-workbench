@@ -23,8 +23,9 @@ class HarnessKeyTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, env, clear=True))
         self.enterContext(patch.object(keys, "_has_google_reference", return_value=False))
         self.secret = uuid4().hex
-        self.service = WorkbenchService.__new__(WorkbenchService)
-        self.service.lock = threading.RLock()
+        self.enterContext(patch.object(Path, "home", return_value=self.root))
+        self.service = WorkbenchService(self.root, hosts_override={})
+        self.addCleanup(self.service.shutdown)
         self.proxy = {"HTTPS_PROXY": "http://127.0.0.1:7897", "NO_PROXY": "localhost", "PATH": env.get("PATH", "")}
 
     def request(self, method, body=None):
@@ -170,7 +171,7 @@ print(json.dumps(dict(type='result', status='success', stats={})))
             self.assertNotIn("GOOGLE_API_KEY", base)
             self.assertFalse(self.secret in str(keys.launch_env("claude", base)))
             self.assertEqual(keys.launch_env("gemini", base)["GEMINI_API_KEY"], self.secret)
-            with patch("v6_runner.subprocess.Popen") as popen:
+            with patch("v6_runner.TaskProcess") as popen:
                 _spawn([sys.executable, "--version"], self.root)
             self.assertFalse(self.secret in str(popen.call_args.kwargs["env"]))
             self.request("POST", dict(host="gemini", mode="off"))
@@ -193,7 +194,7 @@ print(json.dumps(dict(type='result', status='success', stats={})))
             return subprocess.CompletedProcess(args, 0, out, "")
         with patch.dict(os.environ, {"GEMINI_API_KEY": self.secret}), \
              patch("v6_server.shutil.which", return_value=sys.executable), \
-             patch("subprocess.run", side_effect=run), \
+             patch("subprocess.run", side_effect=run), patch("stage_executors.run_task", side_effect=run), \
              patch("first_use.proxy_env", return_value=self.proxy), \
              patch("stage_executors.prepare_stage_prompt", return_value=("sample", {})):
             self.request("POST", dict(host="gemini", mode="auto", source="GEMINI_API_KEY"))
@@ -231,4 +232,3 @@ class ReferenceDiscoveryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

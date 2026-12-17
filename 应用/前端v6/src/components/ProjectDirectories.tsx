@@ -46,7 +46,7 @@ export default function ProjectDirectories({ projects, active }: { projects: Pro
       const folded = collapsed.has(p.path);
       const confirming = removePath === p.path;
       const descendants = confirming ? descendantCount(p.path) : 0;
-      const subtitle = p.available === false ? '目录不可用' : p.parent_path ? p.relative_label : p.path;
+      const subtitle = p.available === false ? uiText('目录不可用') : p.parent_path ? p.relative_label : p.path;
       return <li key={p.path}>
         <div className={'directory-row' + (p.path === active ? ' selected' : '')}
           onContextMenu={e => {

@@ -9,8 +9,9 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
-import os
 from pathlib import Path
+
+from pool_files import atomic_text, pool_writer
 
 __all__ = ["ModelPoolStore", "POOL_FIELDS", "QUOTA_STATUSES"]
 
@@ -82,14 +83,13 @@ class ModelPoolStore:
     def _write(self, data: dict) -> None:
         data["version"] = 1
         data["updated_at"] = _utc_now()
-        tmp = self.pool_file.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, self.pool_file)
+        atomic_text(self.pool_file, json.dumps(data, ensure_ascii=False, indent=2))
 
     def list_entries(self) -> list[dict]:
         """Return copies with the full contract, so callers cannot mutate the store."""
         return [dict(entry) for entry in self._read()["entries"]]
 
+    @pool_writer
     def upsert_entry(self, entry: dict) -> list[dict]:
         """Create or merge one entry. Unknown keys are rejected before any write.
 
@@ -152,6 +152,7 @@ class ModelPoolStore:
         self._write(data)
         return self.list_entries()
 
+    @pool_writer
     def set_enabled(self, entry_id: str, enabled: bool) -> list[dict]:
         if type(enabled) is not bool:
             raise ValueError("enabled must be a boolean")

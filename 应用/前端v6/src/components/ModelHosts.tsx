@@ -38,7 +38,7 @@ function SelectedModel({entry,save,useModel}:{entry:PoolEntry;save:SaveModel;use
   </article>;
 }
 
-function HostCard({host,entries,installed,efforts,project,save,useModel}:{host:string;entries:PoolEntry[];installed:boolean;efforts:string[];project:string;save:SaveModel;useModel:(e:PoolEntry)=>void}) {
+function HostCard({host,entries,installed,efforts,project,save,useModel}:{host:string;entries:PoolEntry[];installed:boolean | null;efforts:string[];project:string;save:SaveModel;useModel:(e:PoolEntry)=>void}) {
   const [open,setOpen]=useState(false), [busy,setBusy]=useState(false), [models,setModels]=useState<string[]>([]), [loaded,setLoaded]=useState(false), [error,setError]=useState('');
   const [manual,setManual]=useState(''), [account,setAccount]=useState('default');
   const discoverable=['workbuddy','gemini','opencode','local'].includes(host);
@@ -56,7 +56,7 @@ function HostCard({host,entries,installed,efforts,project,save,useModel}:{host:s
     finally {setBusy(false);}
   }
   function toggle() {setOpen(!open);if(!open && discoverable && !loaded && !busy) void catalog();}
-  return <section className="model-host"><header><ModelLogo host={host}/><div><h3>{names[host] || host}</h3><small>{installed?uiText('已检测到宿主'):uiText('未检测到宿主')}{uiLocale()==='en' ? ' · '+selected.length+' selected' : ' · 已选 '+selected.length+' 个'}</small></div>
+  return <section className="model-host"><header><ModelLogo host={host}/><div><h3>{names[host] || host}</h3><small>{uiText(installed == null ? '正在检测宿主' : installed ? '已检测到宿主' : '未检测到宿主')}{uiLocale()==='en' ? ' · '+selected.length+' selected' : ' · 已选 '+selected.length+' 个'}</small></div>
     <button disabled={busy} aria-expanded={open} onClick={toggle}><Plus size={14}/>{uiText("选模型")}</button></header>
     {selected.map(e=><SelectedModel key={e.id} entry={e} save={save} useModel={useModel}/>)}
     {!selected.length && <p className="muted small">{uiLocale()==='en' ? 'No '+(names[host] || host)+' models selected.' : '此项目尚未选用 '+(names[host] || host)+' 型号'}</p>}

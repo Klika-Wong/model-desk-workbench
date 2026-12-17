@@ -1,5 +1,5 @@
 import {useEffect,useState} from 'react';
-import {uiText} from '../i18n';
+import { uiError, uiText} from '../i18n';
 import {request} from '../api/client';
 
 type Client={id:string;name:string;managed:boolean};
@@ -29,9 +29,9 @@ export default function ClientRoutes(){
       <button role="switch" aria-label={c.name+' · '+uiText('Magpie 兼容接口')} aria-checked={c.managed} disabled={busy||!routes.available}
         onClick={()=>c.managed?void apply(c.id,null):void choose(c.id)}>{uiText(c.managed?'关闭兼容接口':'选择兼容型号')}</button>
       {editing===c.id && <div className="route-choice">{models.length ? <select aria-label={uiText('兼容型号')} value={model} onChange={e=>setModel(e.target.value)}>
-        <option value="">{uiText('选择型号')}</option>{models.map(m=><option key={m}>{m}</option>)}</select> : <small role="status">{busy ? uiText("正在读取兼容型号…") : error}</small>}
+        <option value="">{uiText('选择型号')}</option>{models.map(m=><option key={m}>{m}</option>)}</select> : <small role="status">{busy ? uiText("正在读取兼容型号…") : uiError(error)}</small>}
         <button disabled={!model||busy} onClick={()=>void apply(c.id,model)}>{uiText('启用')}</button>
         <button disabled={busy} onClick={()=>setEditing('')}>{uiText('取消')}</button></div>}</article>)}
-    {error && (!editing || models.length > 0) && <p role="alert">{error}</p>}
+    {error && (!editing || models.length > 0) && <p role="alert">{uiError(error)}</p>}
   </section>;
 }

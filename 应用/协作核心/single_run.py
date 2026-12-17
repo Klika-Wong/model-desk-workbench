@@ -121,6 +121,24 @@ def _observations(call_id: str, host: str, result: dict | None) -> list[dict]:
     return observations
 
 
+def _route_totals(call_id, measurements):
+    """A logical total is known only if every executed candidate supplied the metric."""
+    totals = []
+    for metric in _USAGE_METRICS:
+        groups = [[o for o in items if o["metric"] == metric] for items in measurements]
+        if not any(groups):
+            continue
+        rows = [o for group in groups for o in group]
+        if not all(groups) or any(o["quality"] == "unknown" for o in rows):
+            value, quality = None, "unknown"
+        else:
+            value = sum(o["value"] for o in rows)
+            quality = "estimated" if any(o["quality"] == "estimated" for o in rows) else "actual"
+        totals.append(dict(id=f"{call_id}:{metric}", source="single-run-failover",
+                           metric=metric, value=value, quality=quality))
+    return totals
+
+
 def default_runner(project_root, stage, handoff=None, *, ledger, call_id,
                    task_id, attempt, timeout=180, cancel_event=None):
     """Dispatch one single run to the existing executor implementation."""
@@ -322,15 +340,23 @@ class SingleRunSession:
             metadata = existing.get("metadata") or {}
             terminal = existing.get("result") or {}
             outcome = terminal.get("outcome")
+            attempts = terminal.get("failover_attempts") or []
+            measured = [a["observations"] for a in attempts if "observations" in a]
+            usage = {o["metric"]: o["value"] for o in _route_totals(call_id, measured)}
+            task_state = self._task_state(ledger.exchange, metadata.get("task_id"))
             return self._base_result(
                 allowed=True,
                 duplicate=True,
                 started=False,
-                ok=outcome == "completed",
+                ok=outcome == "completed" and task_state in ("review", "accepted", "blocked"),
+                task_state=task_state,
                 reason="call_id 已存在，拒绝重复启动或重复计费",
                 task_id=metadata.get("task_id"),
                 outcome=outcome,
                 ledger_result=terminal or None,
+                applied_config=terminal.get("applied_config"),
+                failover_attempts=attempts,
+                usage=usage,
                 observations=list(terminal.get("observations") or []),
                 requested_config=requested,
             )
@@ -488,7 +514,16 @@ class SingleRunSession:
         if not isinstance(applied, dict):
             applied = None
 
+        measurements = [a["observations"] for a in failover_attempts if "observations" in a]
+        usage = runner_result.get("usage")
         observations = _observations(call_id, self.host, runner_result)
+        if len(measurements) > 1:
+            observations = _route_totals(call_id, measurements)
+            usage = {o["metric"]: o["value"] for o in observations}
+        elif measurements:
+            observations = measurements[0]
+            if not isinstance(usage, dict):
+                usage = {o["metric"]: o["value"] for o in _route_totals(call_id, measurements)}
         ledger_result = self._finish_ledger(
             ledger,
             call_id,
@@ -523,13 +558,12 @@ class SingleRunSession:
                 task_state = self._recover(
                     exchange, task["id"], claim, "cancel", reason)
 
-        usage = runner_result.get("usage")
         return self._base_result(
             allowed=True,
             started=True,
-            ok=outcome == "completed",
+            ok=outcome == "completed" and task_state == "review" and not task_error,
             reason=task_error or reason,
-            error=error,
+            error=task_error or error,
             output=output,
             task_id=task["id"],
             call_id=call_id,
@@ -552,16 +586,27 @@ class SingleRunSession:
                task: dict) -> dict:
         """Run the same logical call through authorized pool candidates."""
 
+        measured = {}
+
+        def candidate_key(selection):
+            return selection["host"], selection["model"], selection["account_ref"]
+
         def execute(selection: dict) -> dict:
             if self._cancel.is_set():
                 return {"ok": False, "cancelled": True, "output": "",
                         "error": self._cancel_reason}
-            attempt_stage = dict(stage)
-            attempt_stage["model"] = selection["model"]
-            attempt_stage["effort"] = selection["effort"]
-            return self._call_runner(attempt_stage, ledger, call_id, task)
+            attempt_stage = dict(stage, executor=selection["host"], model=selection["model"],
+                                 effort=selection["effort"])
+            candidate_id = uuid.uuid4().hex if measured else call_id
+            result = None
+            try:
+                result = self._call_runner(attempt_stage, ledger, candidate_id, task)
+                return result
+            finally:
+                measured[candidate_key(selection)] = dict(
+                    call_id=candidate_id, observations=_observations(candidate_id, selection["host"], result))
 
-        return pool_router.route_with_failover(
+        route = pool_router.route_with_failover(
             self.project_root,
             host=self.host,
             model=self.model,
@@ -572,6 +617,11 @@ class SingleRunSession:
             logical_call_id=self.logical_call_id,
             execute=execute,
         )
+        for attempt in route["failover_attempts"]:
+            measurement = measured.get(candidate_key(attempt))
+            if measurement is not None:
+                attempt.update(measurement)
+        return route
 
     def _call_runner(self, stage: dict, ledger: CallLedger, call_id: str,
                      task: dict) -> dict:

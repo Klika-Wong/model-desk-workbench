@@ -18,6 +18,15 @@ import worktree_runner  # noqa: E402
 
 
 class WorktreeAndRootsTests(unittest.TestCase):
+    def test_reading_roots_during_cleanup_does_not_recreate_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "project"
+            project.mkdir()
+            self.assertEqual(worktree_runner.load_workspace_roots(project)[0]["path"], str(project))
+            self.assertFalse((project / ".workbench").exists())
+            self.assertIn(project, worktree_runner.workspace_directory_index(project))
+            project.rmdir()
+
     def test_multi_root_registry_add_load_remove(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -35,6 +44,20 @@ class WorktreeAndRootsTests(unittest.TestCase):
 
             remaining = worktree_runner.remove_workspace_root(wb, e58)
             self.assertEqual(len(remaining), 1)
+
+    def test_damaged_registry_preserves_original_on_mutation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            folder = root / "project"
+            folder.mkdir()
+            worktree_runner.add_workspace_root(root, folder)
+            registry = root / ".workbench" / "roots.json"
+            for damaged in (b"[", b"{}", b'[{"path":"relative"}]'):
+                registry.write_bytes(damaged)
+                for mutate in (worktree_runner.add_workspace_root, worktree_runner.remove_workspace_root):
+                    with self.assertRaises(worktree_runner.WorktreeError):
+                        mutate(root, folder)
+                    self.assertEqual(registry.read_bytes(), damaged)
 
     def test_git_worktree_create_diff_merge_and_discard(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -25,6 +25,84 @@ class RecoveryMeteringTests(unittest.TestCase):
         self.project.mkdir()
         self.store = V6Store(self.project, hosts_override={"gemini": True, "codex": True})
 
+    def google_log(self):
+        collector = NativeCollector(self.store)
+        collector.google_root = self.root / "google"
+        chats = collector.google_root / "tmp/fixture/chats"
+        chats.mkdir(parents=True)
+        (chats.parent / ".project_root").write_text(str(self.project), encoding="utf-8")
+        return collector, chats / "session-fixture.jsonl"
+
+    @staticmethod
+    def gemini_row(number):
+        row = dict(sessionId="fixture", id=str(number), type="gemini", model="fixture",
+                   timestamp="2026-12-12T00:00:00Z", tokens=dict(input=number, output=0),
+                   content="离线夹具")
+        return json.dumps(row, ensure_ascii=False).encode("utf-8")
+
+    def test_google_split_utf8_tail_then_append_and_reopen(self):
+        collector, path = self.google_log()
+        tail = self.gemini_row(2)
+        cut = tail.index("离".encode()) + 1
+        path.write_bytes(b"\xef\xbb\xbf" + self.gemini_row(1) + b"\r\n" + tail[:cut])
+        count, note = collector.collect_gemini()
+        self.assertEqual(count, 1)
+        self.assertIn("第 2 行未结束", note)
+        self.assertEqual(collector.collect_gemini(), (0, note))
+        with path.open("ab") as stream:
+            stream.write(tail[cut:])  # Valid final record without terminating newline.
+        reopened = NativeCollector(self.project)
+        reopened.google_root = collector.google_root
+        count, note = reopened.collect_gemini()
+        self.assertEqual(count, 1)
+        self.assertNotIn("未结束", note)
+        self.assertEqual(reopened.collect_gemini()[0], 0)
+        inputs = [o["value"] for c in reopened.store.ledger.export()["calls"]
+                  for o in c["result"]["observations"] if o["metric"] == "input_tokens"]
+        self.assertEqual(sorted(inputs), [1, 2])
+
+    def test_google_bad_lines_report_location_and_do_not_block_later_usage(self):
+        collector, path = self.google_log()
+        bad_time = dict(json.loads(self.gemini_row(4)), timestamp="invalid-fixture")
+        path.write_bytes(b"\n".join([self.gemini_row(1), b"{private-fixture}", b"\xff",
+                                     json.dumps(bad_time).encode(), self.gemini_row(3)]))
+        count, note = collector.collect_gemini()
+        self.assertEqual(count, 2)
+        self.assertIn(path.name, note)
+        self.assertIn("3 个坏行（首个在第 2 行）", note)
+        self.assertNotIn("private-fixture", note)
+        self.assertEqual(collector.collect_gemini(), (0, note))
+        path.write_bytes(b"\n".join(self.gemini_row(i) for i in (1, 2, 3)))
+        count, note = collector.collect_gemini()
+        self.assertEqual(count, 1)
+        self.assertNotIn("坏行", note)
+        self.assertEqual(collector.collect_gemini()[0], 0)
+        self.assertEqual(len(self.store.ledger.export()["calls"]), 3)
+
+    def test_damaged_antigravity_row_breaks_task_attribution(self):
+        ledger = self.store.ledger
+        (self.project / "fixture.md").write_text("fixture", encoding="utf-8")
+        task = ledger.exchange.enqueue("fixture", "review", ["fixture.md"], ["done"])
+        turns = [ledger.reserve_agy_turn(task["id"], "session", "fixture") for _ in range(2)]
+        def user(turn):
+            return dict(source="USER_EXPLICIT", type="USER_INPUT", content=f"[workbench-turn={turn}]\nfixture")
+        def reply(n):
+            return dict(source="MODEL", type="PLANNER_RESPONSE", status="DONE", step_index=n,
+                        model="fixture", created_at="2026-12-12T00:00:00Z", input_tokens=n, output_tokens=1)
+        collector = NativeCollector(self.store)
+        collector.google_root = self.root
+        path = self.root / "transcript.jsonl"
+        lines = [json.dumps(user(turns[0])), json.dumps(reply(1)), "{bad}", json.dumps(reply(2)),
+                 json.dumps(user(turns[1])), json.dumps(reply(3))]
+        path.write_text("\n".join(lines), encoding="utf-8")
+        self.assertEqual(collector._google_file(path, "antigravity", "session", owned_only=True), 2)
+        with ledger.exchange.connect() as db:
+            links = dict(db.execute("SELECT turn_id, call_id FROM agy_turn_calls"))
+        self.assertEqual(links, {turn: "antigravity-native-" + digest(["session", n])[:48]
+                                 for turn, n in zip(turns, (1, 3))})
+
+
+
     def test_confirm_orphan_after_restart_without_resending(self):
         from starlette.testclient import TestClient
         from v6_server import create_app

@@ -14,6 +14,7 @@ import re
 import shutil
 import struct
 import subprocess
+from task_process import TaskProcess
 import threading
 import time
 from typing import NamedTuple
@@ -368,7 +369,7 @@ def prompt_failure(result):
 class NativeChatClient:
     """One task-owned native process, no inferred cwd, no model fallback."""
 
-    def __init__(self, info, project, config_home, *, isolated=False, model_id=None, popen=subprocess.Popen,
+    def __init__(self, info, project, config_home, *, isolated=False, model_id=None, popen=TaskProcess,
                  tool_job=None, native_job=None, persistent=False):
         project = Path(project)
         if not project.is_absolute() or not project.is_dir():
@@ -733,13 +734,23 @@ class NativeChatClient:
             self.process.stdin.close()
         except (OSError, ValueError):
             pass
+        owned_job = os.name == 'nt' and isinstance(self.process, TaskProcess)
         try:
-            self.process.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            # Only this client's child, never a process-name search/GUI kill.
-            self.process.terminate()
-            self.process.wait(timeout=5)
-        for thread in self.threads:
-            thread.join(timeout=2)
-        for stream in (self.process.stdout, self.process.stderr):
-            stream.close()
+            try:
+                self.process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                if not owned_job:
+                    self.process.terminate()
+                    try:
+                        self.process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        self.process.kill()
+                        self.process.wait(timeout=2)
+            if owned_job:
+                # Parent exit and pipe EOF can precede release of descendant handles.
+                self.process.stop_windows_tree()
+        finally:
+            for thread in self.threads:
+                thread.join(timeout=2)
+            for stream in (self.process.stdout, self.process.stderr):
+                stream.close()

@@ -17,12 +17,22 @@ function Get-Sha256($file) {
     finally { $stream.Dispose(); $sha.Dispose() }
 }
 
+function Test-PortableRuntime($exe) {
+    if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { return $false }
+    try {
+        & $exe -I -c 'import sys, struct, ssl, venv, ensurepip, sqlite3; sys.exit(sys.version_info[:2] != (3,12) or sys.maxsize <= 2**32)' 2>$null
+        return $LASTEXITCODE -eq 0
+    } catch {
+        return $false
+    }
+}
+
 function Get-PortablePython {
     $ErrorActionPreference = 'Stop'
     $runtime = Join-Path $PSScriptRoot '.runtime'
     $target = Join-Path $runtime 'python-3.12.16-x64'
     $exe = Join-Path $target 'python.exe'
-    if (Test-Path -LiteralPath $exe -PathType Leaf) { return $exe }
+    if (Test-PortableRuntime $exe) { return $exe }
     $tar = Join-Path $env:SystemRoot 'System32/tar.exe'
     if (!(Test-Path -LiteralPath $tar)) {
         throw 'Install 64-bit Python 3.12 from https://www.python.org/downloads/windows/ and start again.'
@@ -40,7 +50,17 @@ function Get-PortablePython {
         }
         Invoke-Checked $tar @('-xf', $archive, '-C', $staging) | Out-Host
         $unpacked = Join-Path $staging 'python'
-        Invoke-Checked (Join-Path $unpacked 'python.exe') @('-V') | Out-Host
+        if (!(Test-PortableRuntime (Join-Path $unpacked 'python.exe'))) {
+            throw 'Downloaded Python runtime is incomplete or incompatible. Start again to retry.'
+        }
+        if (Test-Path -LiteralPath $target) {
+            if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($target)) -ne [IO.Path]::GetFullPath($runtime) -or
+                ((Get-Item -LiteralPath $target).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'Portable Python target must be a directory inside this runtime.'
+            }
+            $previous = Join-Path $runtime ('python-incomplete-' + [Guid]::NewGuid().ToString('N'))
+            [IO.Directory]::Move($target, $previous)
+        }
         [IO.Directory]::Move($unpacked, $target)
         return $exe
     } finally {
@@ -103,16 +123,29 @@ try {
     $lockPath = Join-Path $PSScriptRoot '.runtime/prepare.lock'
     try { $prepareLock = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None') }
     catch [IO.IOException] { throw 'Another launch is preparing this workbench, or the directory is read-only. Retry after setup finishes in a writable folder.' }
+    $runtimeRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '.runtime'))
+    Get-ChildItem -LiteralPath $runtimeRoot -Directory | Where-Object {
+        $_.Name -match '^python-download-[a-f0-9]{32}$' -and
+        !($_.Attributes -band [IO.FileAttributes]::ReparsePoint)
+    } | ForEach-Object {
+        if ([IO.Path]::GetDirectoryName($_.FullName) -eq $runtimeRoot) {
+            Remove-Item -LiteralPath $_.FullName -Recurse -Force
+        }
+    }
     $stamp = Join-Path $PSScriptRoot '.runtime/venv/requirements.sha256'
     $lockHash = Get-Sha256 (Join-Path $PSScriptRoot '.runtime/requirements.lock')
+    $repairDependencies = $false
     if (!(Test-Runtime)) {
+        $repairDependencies = Test-Path -LiteralPath $python -PathType Leaf
         Write-Host 'Preparing Python environment...'
         $base = Find-Python312
         Invoke-Checked $base @('-m','venv','.runtime/venv')
         if (Test-Path -LiteralPath $stamp) { Remove-Item -LiteralPath $stamp }
     }
     if (!(Test-Path -LiteralPath $stamp) -or (Get-Content -LiteralPath $stamp -Raw).Trim() -ne $lockHash) {
-        Invoke-Checked $python @('-m','pip','install','--disable-pip-version-check','-r','.runtime/requirements.lock')
+        $installArguments = @('-m','pip','install','--disable-pip-version-check','-r','.runtime/requirements.lock')
+        if ($repairDependencies) { $installArguments += '--force-reinstall' }
+        Invoke-Checked $python $installArguments
         if (!(Test-Runtime)) { throw 'The Python environment is incomplete.' }
         Set-Content -LiteralPath $stamp -Value $lockHash -Encoding ascii
     }

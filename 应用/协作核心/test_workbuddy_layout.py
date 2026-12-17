@@ -90,7 +90,7 @@ class WorkBuddyLayoutTests(unittest.TestCase):
         config = {"home": str(self.root), "profile": str(self.root.parent / "profile")}
         executor = v6_runner.StreamingExecutor(lambda: config)
         with patch("stage_executors.discover_gateway", side_effect=OSError("offline")), \
-                patch("stage_executors.run_workbuddy_stage", return_value={"ok": True, "output": "test"}) as stage:
+                patch("stage_executors.run_workbuddy_fallback", return_value={"ok": True, "output": "test"}) as stage:
             result = executor({"host": "workbuddy", "model": "fixture", "effort": "high"},
                               self.root, "test", lambda *_: None, threading.Event())
         self.assertTrue(result["ok"])

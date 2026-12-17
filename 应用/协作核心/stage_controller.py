@@ -42,6 +42,8 @@ class StageController:
         self.db_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.db_dir / "stage_workflow.sqlite3"
         self._init_db()
+        from stage_executors import recover_stage_context
+        recover_stage_context(self.project_root)
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=30.0, isolation_level=None)
@@ -205,6 +207,16 @@ class StageController:
                 raise StageWorkflowError(f"unknown depends_on stage: {dep!r}")
             if dep == st["stage_id"]:
                 raise StageWorkflowError("stage cannot depend on itself")
+        dependencies = {str(st["stage_id"]).strip(): st.get("depends_on") for st in stages}
+        checked = set()
+        for sid in dependencies:
+            chain = set()
+            while sid is not None and sid not in checked:
+                if sid in chain:
+                    raise StageWorkflowError(f"cyclic stage dependency: {sid}")
+                chain.add(sid)
+                sid = dependencies[sid]
+            checked.update(chain)
 
         now = _utc_now()
         conn = self._connect()
@@ -298,6 +310,8 @@ class StageController:
             ).fetchone()
             if not row:
                 raise StageWorkflowError(f"stage not found: {goal_id}/{stage_id}")
+            if row["state"] == "accepted":
+                raise StageWorkflowError("accepted stages cannot be cancelled")
             conn.execute(
                 "UPDATE stages SET state='cancelled', cancel_reason=?, updated_at=? WHERE goal_id=? AND stage_id=?",
                 (reason or "cancelled by operator", now, goal_id, stage_id),

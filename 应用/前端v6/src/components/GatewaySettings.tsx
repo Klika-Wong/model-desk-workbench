@@ -1,4 +1,4 @@
-import { uiText } from '../i18n';
+import { uiError, uiText } from '../i18n';
 import { useEffect, useState } from 'react';
 import { request } from '../api/client';
 import { useWorkbench } from '../store';
@@ -23,7 +23,7 @@ export default function GatewaySettings({initial='proxy'}:{initial?:Section}) {
       .catch(e => { if (!controller.signal.aborted) setError(String(e)); });
     return () => controller.abort();
   }, []);
-  if (!value) return <p role="status">{error || uiText('正在读取本机网络设置…')}</p>;
+  if (!value) return <p role="status">{uiError(error) || uiText('正在读取本机网络设置…')}</p>;
   const {settings} = value;
   const edit = (change: Partial<Settings>) => setValue({...value, settings: {...settings, ...change}});
   const port = portDraft === null ? settings.port : Number(portDraft);
@@ -47,7 +47,7 @@ export default function GatewaySettings({initial='proxy'}:{initial?:Section}) {
       <button aria-pressed={section === 'keys'} onClick={() => setSection('keys')}>{uiText('客户端 API Key')}</button>
     </nav><div className="network-form">{section === 'keys' && <HarnessKeys/>}{section==='antigravity' && <ClientRoutes/>}
     <section className="stack" hidden={section !== 'gateway'}><h2>{uiText("兼容模型接口")}</h2>
-    {value.warning && <p role="status">{value.warning}</p>}
+    {value.warning && <p role="status">{uiText(value.warning)}</p>}
     <label className="gateway-toggle"><input type="checkbox" checked={settings.gateway} disabled={busy} onChange={e => edit({gateway:e.target.checked})}/>{uiText("启用兼容转发并随工作台启动")}</label>
     <CompatibleEndpoint/>
     <code className="select-text">{value.gateway_url}</code>

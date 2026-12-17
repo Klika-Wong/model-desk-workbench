@@ -8,9 +8,18 @@ export const workspaces = ['工作区', '任务执行', '模型用量与网关',
 export default function Header({ workspace, setWorkspace, theme, toggleTheme, openCommand, openHandoff, openMachine, machineActive }: {
   workspace: number; setWorkspace: (n: number) => void; theme: string; toggleTheme: () => void; openCommand: () => void; openHandoff: () => void; openMachine:()=>void; machineActive:boolean;
 }) {
-  const { data, connection, selectProject, switching: busy } = useWorkbench();
+  const { data, snapshotUnavailable, connection, selectProject, switching: busy } = useWorkbench();
   const [path, setPath] = useState(''), [adding, setAdding] = useState(false);
   const [compactOpen, setCompactOpen] = useState(false);
+  useEffect(() => {
+    if (!compactOpen) return;
+    const outside = (event: PointerEvent) => {
+      if (event.target instanceof Element && !event.target.closest('.directory-panel, .directory-compact-toggle'))
+        setCompactOpen(false);
+    };
+    document.addEventListener('pointerdown', outside, true);
+    return () => document.removeEventListener('pointerdown', outside, true);
+  }, [compactOpen]);
   const [errors, setErrors] = useState(0);
   useEffect(() => {
     const update = () => setErrors(Number(document.documentElement.dataset.desktopErrors) || 0);
@@ -31,7 +40,7 @@ export default function Header({ workspace, setWorkspace, theme, toggleTheme, op
     <div className={'directory-panel' + (compactOpen ? ' compact-open' : '')} onKeyDown={e => { if (e.key === 'Escape') setCompactOpen(false); }}>
     <div className="rail-section"><strong>{uiText("工作目录")}</strong><button className="icon-button" aria-label={uiText("挂载工作目录")} onClick={() => setAdding(!adding)}><FolderPlus size={15}/>{uiText("添加目录")}</button></div>
     {adding && <div className="rail-add"><button className="full" disabled={busy} onClick={() => void select({ pick_dialog: true })}>{uiText("选择文件夹")}</button><form onSubmit={e => { e.preventDefault(); if (path.trim()) void select({ path: path.trim() }); }}><input aria-label={uiText("项目目录路径")} placeholder={uiText("输入工作区路径")} value={path} onChange={e => setPath(e.target.value)}/><button disabled={busy || !path.trim()}>{uiText("挂载工作区")}</button></form></div>}
-    <ProjectDirectories projects={data?.projects || []} active={data?.active_project.path || ''}/>
+    <ProjectDirectories projects={data?.projects || []} active={snapshotUnavailable ? '' : data?.active_project.path || ''}/>
     </div>
     {([{title:'当前项目', ids:[0,1,3,4]}, {title:'全局', ids:[2]}]).map(group =>
       <div className="rail-scope" key={group.title}><strong>{uiText(group.title)}</strong>

@@ -1,4 +1,4 @@
-import { uiText } from '../i18n';
+import { uiError, uiText } from '../i18n';
 import { useEffect, useState } from 'react';
 import { enc, request } from '../api/client';
 import { useWorkbench } from '../store';
@@ -39,7 +39,7 @@ export function PrivateNotes({onPropose}:{onPropose:()=>Promise<void>}) {
       <button disabled={busy || input===client}>{uiText("打开分区")}</button>
     </form>
     <h3>{client}{uiText(" · 私有笔记")}</h3>
-    {error && <p role="alert">{error}</p>}
+    {error && <p role="alert">{uiError(error)}</p>}
     <button aria-pressed={!selected} onClick={() => setSelectedId('')}>{uiText("写入私有笔记")}</button>
     {notes.map(note => <button key={note.id} aria-pressed={note.id === selectedId}
       onClick={() => setSelectedId(note.id)}>{note.title}</button>)}

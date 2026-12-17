@@ -50,8 +50,16 @@ export default function StageRecovery({ run, stage, busy, action }: {
   const dependencies = Array.isArray(stage.depends_on) ? stage.depends_on : stage.depends_on ? [stage.depends_on] : [];
   const upstreamReady = dependencies.every(id => run.stages.some(s => s.stage_id === id && s.state === 'accepted'));
   const recorded = new Set(stage.changed_files?.filter(file=>file.sha256).map(file=>file.path));
-  const canSubmit = ['pending_recovery', 'cancelled', 'submitted'].includes(stage.state) ||
-    (stage.state === 'failed' && !!stage.call_id && stage.expected_artifacts.length>0 && stage.expected_artifacts.every(path=>recorded.has(path)));
+  const neverDispatched = stage.state === 'cancelled' && ['waiting', 'ready'].includes(stage.interrupted_from || '');
+  const receipt = stage.dispatch_receipt;
+  const reopened = stage.state === 'submitted' || stage.interrupted_from === 'reviewing';
+  const confirmedHandoff = !!receipt?.handed_off && receipt.attempt === (stage.attempt || 1)
+    && !!receipt.call_id && (!stage.call_id || receipt.call_id === stage.call_id)
+    && !!receipt.before && stage.expected_artifacts.length > 0
+    && stage.expected_artifacts.every(path => Object.prototype.hasOwnProperty.call(receipt.before, path));
+  const canSubmit = !neverDispatched && stage.state !== 'rejected' && (reopened
+    ? !!stage.call_id
+    : confirmedHandoff && (stage.state !== 'failed' || stage.expected_artifacts.every(path => recorded.has(path))));
   const disabled = busy || !notes.trim() || !upstreamReady || run.stages.some(s => ['running', 'reviewing'].includes(s.state));
   const recover = (mode: string) => action('recover', { action: mode, notes: notes.trim(), expected_attempt: stage.attempt || 1 });
   return <div className="acceptance stage-recovery">

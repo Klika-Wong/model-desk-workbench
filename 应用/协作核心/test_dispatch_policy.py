@@ -60,6 +60,15 @@ class DispatchPolicyTests(unittest.TestCase):
     def _workflow(self, **values):
         self.store.save_workflow_settings(values)
 
+    def test_integer_budget_can_be_reopened_and_saved_as_fraction(self):
+        for key in ("task_budget_cny", "daily_budget_cny"):
+            with self.subTest(key=key):
+                self.store.save_workflow_settings({key: 1})
+                reopened = ModelCardsStore(self.root)
+                self.assertEqual(reopened.save_workflow_settings({key: 0.5})[key], 0.5)
+        with self.assertRaises(ValueError):
+            self.store.save_workflow_settings({"max_model_calls": 0.5})
+
     def test_workflow_disabled_blocks_a_known_card(self):
         self._write_cards([card()])
         self._workflow(enabled=False)
