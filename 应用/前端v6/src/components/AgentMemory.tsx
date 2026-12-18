@@ -75,7 +75,7 @@ export function AgentMemory({project, onImport}: {project?: string; onImport:()=
         </label>)}</div>
         <button className="primary" disabled={busy || !selected.length} onClick={()=>void ingest()}>{busy?uiText('正在导入…'):uiText('导入并整理所选来源')}</button>
         {report && <div role="status"><p>{uiText("新增")}{report.added}{uiText(" · 更新")}{report.updated}{uiText(" · 重复")}{report.duplicate}{uiText(" · 待确认")}{report.review}{uiText(" · 失败")}{report.errors.length}</p>
-          {report.errors.map(e=><p key={e.path}>{e.path} · {e.reason}</p>)}</div>}
+          {report.errors.map(e=><p key={e.path}>{e.path} · {uiText(e.reason)}</p>)}</div>}
       </>}
     </Modal>,document.body)}
   </>;

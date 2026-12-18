@@ -21,13 +21,17 @@ MAX_FRAME = 32768
 MAX_STREAMS = 24
 
 
-def upstream_port(env):
+def upstream_endpoint(env):
     url = urlsplit(env.get("HTTPS_PROXY", ""))
-    if (url.scheme != "http" or url.hostname not in ("localhost", "127.0.0.1")
+    if (url.scheme != "http" or url.hostname not in ("localhost", "127.0.0.1", "::1")
             or url.username is not None or url.password is not None
             or url.query or url.fragment or url.path not in ("", "/") or not url.port):
         raise ValueError("请在线路设置中选择本机 HTTP 代理后再连接。")
-    return url.port
+    return url.hostname, url.port
+
+
+def upstream_port(env):
+    return upstream_endpoint(env)[1]
 
 
 def local_proxy_available(env):
@@ -65,7 +69,8 @@ def verified_hello(data, host):
 
 
 class GoogleRelay:
-    def __init__(self, port, writer):
+    def __init__(self, port, writer, host="127.0.0.1"):
+        self.host = host
         self.port = port
         self.writer = writer
         self.output_lock = threading.Lock()
@@ -119,11 +124,16 @@ class GoogleRelay:
                     self.open(ident, msg["open"])
                 elif msg.get("close"):
                     self.close_stream(ident)
+                elif msg.get("drained") is True:
+                    with self.lock:
+                        stream = self.streams.get(ident)
+                    if stream:
+                        stream.drained.set()
                 elif isinstance(msg.get("data"), str):
                     with self.lock:
                         stream = self.streams.get(ident)
                     if stream:
-                        stream.write(base64.b64decode(msg["data"], validate=True))
+                        stream.enqueue(base64.b64decode(msg["data"], validate=True))
         except (OSError, ValueError, TypeError, AttributeError, binascii.Error):
             pass
         finally:
@@ -137,42 +147,98 @@ class GoogleStream:
         self.lock = threading.Lock()
         self.closed = False
         self.hello = bytearray()
+        self.drained = threading.Event()
+        self._outbound = queue.Queue(maxsize=1)
+        self._writer_started = False
 
     def close(self):
         with self.lock:
             self.closed = True
             sock = self.socket
+            self.drained.set()
+        try:
+            self._outbound.put_nowait(None)
+        except queue.Full:
+            pass
         if sock:
             try:
                 sock.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
 
+    def enqueue(self, data):
+        with self.lock:
+            if self.closed:
+                return
+            if not self._writer_started:
+                self._writer_started = True
+                threading.Thread(target=self._drain_outbound, daemon=True).start()
+        try:
+            self._outbound.put_nowait(data)
+        except queue.Full:
+            self.close()
+
+    def _drain_outbound(self):
+        while True:
+            chunk = self._outbound.get()
+            if chunk is None:
+                return
+            self.write(chunk)
+            with self.lock:
+                if self.closed:
+                    return
+            self.relay.send(id=self.ident, received=True)
+
     def write(self, data):
         if not data or len(data) > 16384:
             self.close()
             return
-        if self.hello is not None:
-            self.hello.extend(data)
-            if len(self.hello) > 65536:
-                self.close()
+        with self.lock:
+            if self.closed:
                 return
-            valid = verified_hello(self.hello, self.target.split(":")[0])
-            if valid is None:
-                return
-            if not valid:
-                self.close()
-                return
-            data, self.hello = self.hello, None
+            if self.hello is not None:
+                self.hello.extend(data)
+                if len(self.hello) > 65536:
+                    should_close = True
+                    payload = None
+                else:
+                    valid = verified_hello(self.hello, self.target.split(":")[0])
+                    if valid is None:
+                        return
+                    if not valid:
+                        should_close = True
+                        payload = None
+                    else:
+                        should_close = False
+                        payload = bytes(self.hello)
+                        self.hello = None
+            else:
+                should_close = False
+                payload = data
+            sock = self.socket
+        if should_close:
+            self.close()
+            return
         try:
-            if self.socket:
-                self.socket.sendall(data)
+            if sock and payload:
+                sock.sendall(payload)
         except OSError:
             self.close()
 
+    def _connect_upstream(self):
+        host = getattr(self.relay, "host", "127.0.0.1")
+        candidates = ("127.0.0.1", "::1") if host == "localhost" else (host,)
+        last_error = None
+        for candidate in candidates:
+            try:
+                return socket.create_connection((candidate, self.relay.port), timeout=8)
+            except OSError as exc:
+                last_error = exc
+        raise last_error or OSError("upstream proxy unreachable")
+
     def run(self):
         try:
-            with socket.create_connection(("127.0.0.1", self.relay.port), timeout=8) as sock:
+            with self._connect_upstream() as sock:
                 with self.lock:
                     if self.closed:
                         return
@@ -196,7 +262,13 @@ class GoogleStream:
                         return
                     self.relay.send(id=self.ident, ok=True)
                     while block := response.read1(16384):
+                        with self.lock:
+                            if self.closed:
+                                return
+                            self.drained.clear()
                         self.relay.send(id=self.ident, data=base64.b64encode(block).decode("ascii"))
+                        if not self.drained.wait(120):
+                            return
         except (OSError, ValueError):
             pass
         finally:
@@ -210,7 +282,7 @@ class GoogleStream:
 @contextmanager
 def local_google_relay(sid, cwd, home, run_child):
     import msvcrt
-    port = upstream_port(os.environ)
+    host, port = upstream_endpoint(os.environ)
     node = node_runtime(os.environ)
     script = Path(__file__).with_name("scoped_proxy_listener.cjs").read_text("utf-8-sig")
     with ExitStack() as stack:
@@ -240,7 +312,7 @@ def local_google_relay(sid, cwd, home, run_child):
                 close_child_handles()
         worker = threading.Thread(target=launch, daemon=True)
         worker.start()
-        relay = GoogleRelay(port, output)
+        relay = GoogleRelay(port, output, host=host)
         def listen():
             try:
                 first = json.loads(source.readline(128))

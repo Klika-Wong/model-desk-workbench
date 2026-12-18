@@ -163,13 +163,13 @@ if __name__ == "__main__":
             assert service.active_project == roots[2] and js("nameNow()==='Gamma' && hub===document.querySelector('.workspace-hub')")
             faults.add("bootstrap")
             js("buttons[1].click()")
-            until("!!document.querySelector('.connection-banner') && document.querySelector('.main-stack').inert")
-            assert service.active_project == roots[1] and js("nameNow()==='Gamma'")
+            until("!!document.querySelector('.connection-banner') && !document.querySelector('.main-stack').inert")
+            assert service.active_project == roots[1] and js("!document.querySelector('.workspace-hub') && !document.querySelector('.rail-projects .selected')")
             js("document.querySelector('.connection-banner button').click()")
             until("!document.querySelector('.main-stack').inert && nameNow()==='Beta'")
             until("document.querySelector('.hub-path').textContent.endsWith('Beta')")
             assert js("buttons.every(b=>b.isConnected) && empty===0")
-            print("cancel and select failure kept view; bootstrap failure locked old view; retry selected Beta",flush=True)
+            print("cancel and select failure kept view; bootstrap failure removed stale controls; retry selected Beta",flush=True)
             js("buttons[0].click()")
             until("nameNow()==='Alpha' && !document.querySelector('.main-stack').inert")
             assert not js("document.body.innerText.includes('旧版工作区入口') || !!document.querySelector('.legacy-projects')")
@@ -222,4 +222,5 @@ if __name__ == "__main__":
             view.setUrl(QUrl("about:blank"))
             wait(150)
             handle.stop()
+            assert not handle.thread.is_alive(), "project cleanup raced a live HTTP server"
 

@@ -33,7 +33,7 @@ def _has_google_reference():
     command = Path(os.environ["SystemRoot"]) / "System32" / "cmdkey.exe"
     try:
         result = subprocess.run([str(command), "/list:" + GOOGLE_KEYRING], capture_output=True,
-                                timeout=3, creationflags=subprocess.CREATE_NO_WINDOW)
+                                timeout=3, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.TimeoutExpired):
         return False
     target = GOOGLE_KEYRING.encode("ascii")

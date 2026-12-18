@@ -10,11 +10,14 @@ Provides:
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+import errno
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 from uuid import uuid4
 
 __all__ = [
@@ -66,24 +69,33 @@ def _validate_dir(path) -> Path:
     return resolved
 
 
-def _roots_file(workbench_root) -> Path:
+def _roots_file(workbench_root, *, create_parent=False) -> Path:
     wb = _validate_dir(workbench_root)
     d = wb / ".workbench"
-    if d.exists() and _is_link(d):
+    if _is_link(d):
         raise WorktreeError("linked .workbench directory refused")
-    d.mkdir(exist_ok=True)
+    if d.exists() and not d.is_dir():
+        raise WorktreeError(".workbench must be a directory")
+    if create_parent:
+        d.mkdir(exist_ok=True)
     return d / "roots.json"
 
 
-def load_workspace_roots(workbench_root, *, include_unavailable=False) -> list[dict]:
+def load_workspace_roots(workbench_root, *, include_unavailable=False, for_update=False) -> list[dict]:
     """Return registered top-level workspace directories (always includes workbench_root)."""
     wb = _validate_dir(workbench_root)
     rf = _roots_file(wb)
     roots: list[dict] = []
     seen = set()
+    if for_update and (_is_link(rf) or (rf.exists() and not rf.is_file())):
+        raise WorktreeError("工作目录登记文件不可写，请先核对 roots.json")
     if rf.is_file() and not _is_link(rf):
         try:
-            raw = json.loads(rf.read_text(encoding="utf-8"))
+            raw = json.loads(rf.read_text(encoding="utf-8-sig"))
+            if for_update and (not isinstance(raw, list) or any(
+                    not isinstance(row, dict) or not isinstance(row.get("path"), str)
+                    or not Path(row["path"]).is_absolute() for row in raw)):
+                raise WorktreeError("工作目录登记格式异常，请先恢复 roots.json")
             if isinstance(raw, list):
                 for item in raw:
                     if isinstance(item, dict) and isinstance(item.get("path"), str):
@@ -97,8 +109,9 @@ def load_workspace_roots(workbench_root, *, include_unavailable=False) -> list[d
                                 "name": str(item.get("name") or p.name),
                                 "path": str(resolved),
                             })
-        except (OSError, ValueError):
-            pass
+        except (OSError, ValueError) as exc:
+            if for_update:
+                raise WorktreeError("工作目录登记读取失败，请先恢复 roots.json") from exc
     wb_str = str(wb)
     if not any(r["path"].casefold() == wb_str.casefold() for r in roots):
         roots.insert(0, {"name": wb.name, "path": wb_str})
@@ -120,8 +133,40 @@ def workspace_directory_index(workbench_root):
     return index
 
 
+def workspace_roots_lock(wb):
+    return _workbench_file_lock(_roots_file(wb, create_parent=True).with_suffix(".lock"), "工作目录登记")
+
+
+def acceptance_lock(wb):
+    return _workbench_file_lock(_roots_file(wb, create_parent=True).with_name("v6_acceptance.lock"), "任务验收")
+
+
+@contextmanager
+def _workbench_file_lock(path, label, *, wait=True):
+    if _is_link(path) or (path.exists() and path.stat().st_nlink != 1):
+        raise WorktreeError(f"{label}锁文件异常")
+    # The stable file stays in place, so all processes lock the same object.
+    with path.open("a+b") as lock:
+        lock.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                flags = fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB
+                fcntl.flock(lock.fileno(), flags)
+        except OSError as exc:
+            if not wait and exc.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                yield False
+                return
+            raise WorktreeError(f"无法锁定{label}文件，请稍后重试") from exc
+        yield True
+        # Closing the handle releases its byte lock or flock.
+
+
 def _save_roots(wb, roots):
-    target = _roots_file(wb)
+    target = _roots_file(wb, create_parent=True)
     temp = target.with_suffix("." + uuid4().hex + ".tmp")
     try:
         temp.write_text(json.dumps(roots, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -134,12 +179,13 @@ def add_workspace_root(workbench_root, folder_path, label: str | None = None) ->
     """Persistently mount a new top-level directory (e.g. D:\\Projects or a research folder)."""
     wb = _validate_dir(workbench_root)
     target = _validate_dir(folder_path)
-    roots = load_workspace_roots(wb, include_unavailable=True)
-    target_str = str(target)
-    if not any(r["path"].casefold() == target_str.casefold() for r in roots):
-        roots.append({"name": (label or target.name).strip() or target.name, "path": target_str})
-    _save_roots(wb, roots)
-    return roots
+    with workspace_roots_lock(wb):
+        roots = load_workspace_roots(wb, include_unavailable=True, for_update=True)
+        target_str = str(target)
+        if not any(r["path"].casefold() == target_str.casefold() for r in roots):
+            roots.append({"name": (label or target.name).strip() or target.name, "path": target_str})
+        _save_roots(wb, roots)
+        return roots
 
 
 def remove_workspace_root(workbench_root, folder_path) -> list[dict]:
@@ -148,12 +194,13 @@ def remove_workspace_root(workbench_root, folder_path) -> list[dict]:
     target = Path(folder_path)
     if target == wb:
         raise WorktreeError("主工作台目录必须保留")
-    registered = load_workspace_roots(wb, include_unavailable=True)
-    roots = [r for r in registered if Path(r["path"]) != target]
-    if len(roots) == len(registered):
-        raise WorktreeError("此目录未登记")
-    _save_roots(wb, roots)
-    return roots
+    with workspace_roots_lock(wb):
+        registered = load_workspace_roots(wb, include_unavailable=True, for_update=True)
+        roots = [r for r in registered if Path(r["path"]) != target]
+        if len(roots) == len(registered):
+            raise WorktreeError("此目录未登记")
+        _save_roots(wb, roots)
+        return roots
 
 
 def project_workdirs(project):
@@ -286,7 +333,7 @@ def merge_worktree(project, task_id: str, commit_message: str | None = None) -> 
     return {"merged": True, "task_id": task_id, "branch": f"wb-task/{task_id}"}
 
 
-def merge_task_branch(project, task_id, commit_message=None, *, verify_snapshot=None):
+def merge_task_branch(project, task_id, commit_message=None, *, verify_snapshot=None, before_publish=None):
     repo = _validate_dir(project)
     if not isinstance(task_id, str) or not _SAFE_ID.fullmatch(task_id):
         raise WorktreeError("invalid task_id")
@@ -295,6 +342,12 @@ def merge_task_branch(project, task_id, commit_message=None, *, verify_snapshot=
     if not wt_path.is_dir():
         raise WorktreeError("worktree not found")
 
+    gitdir = Path(_git(repo, "rev-parse", "--absolute-git-dir").stdout.strip())
+    if any((gitdir / name).exists() for name in (
+            "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer")):
+        raise WorktreeError("主工作区已有未完成的 Git 操作，请先完成该操作")
+    base = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    target = _git(repo, "branch", "--show-current").stdout.strip()
     status = _git(wt_path, "status", "--porcelain").stdout.strip()
     if status:
         _git(wt_path, "add", "-A")
@@ -304,21 +357,79 @@ def merge_task_branch(project, task_id, commit_message=None, *, verify_snapshot=
         verify_snapshot()
         if _git(wt_path, "diff", "--quiet", commit, "--", check=False).returncode:
             raise WorktreeError("已提交的内容与当前工作树有差异，请重新核对")
-    _git(repo, "merge", "--no-ff", commit, "-m", commit_message or f"Merge {branch}")
+    # A legacy retry (or a no-change task) may already be included.
+    if before_publish and _git(repo, "merge-base", "--is-ancestor", commit, base, check=False).returncode == 0:
+        before_publish(target, base, commit, base)
+        return commit
+    # Prepare the real merge on a detached worktree. Conflicts and hook failures
+    # can only affect this checkout; the user's index never enters a merge.
+    with tempfile.TemporaryDirectory(prefix="wb-merge-") as folder:
+        preview = Path(folder) / "checkout"
+        _git(repo, "worktree", "add", "--quiet", "--detach", str(preview), base)
+        try:
+            _git(preview, "merge", "--no-ff", "--no-edit", commit,
+                 "-m", commit_message or f"Merge {branch}")
+            merged = _git(preview, "rev-parse", "HEAD").stdout.strip()
+            if before_publish:
+                before_publish(target, base, commit, merged)
+            if (_git(repo, "rev-parse", "HEAD").stdout.strip() != base
+                    or _git(repo, "branch", "--show-current").stdout.strip() != target):
+                raise WorktreeError("合并期间主工作区已切换或更新，请刷新后重试")
+            _git(repo, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", merged)
+        finally:
+            _git(repo, "worktree", "remove", "--force", str(preview))
     return commit
 
 
-def discard_worktree(project, task_id: str, *, merged=False) -> dict:
+def _registered_task_worktree(repo, path, branch):
+    listing = _git(repo, "worktree", "list", "--porcelain", "-z").stdout
+    match = None
+    for record in listing.split("\0\0"):
+        fields = {}
+        for field in record.split("\0"):
+            key, _, value = field.partition(" ")
+            fields[key] = value
+        if "worktree" not in fields or Path(fields["worktree"]) != path:
+            continue
+        if match is not None or fields.get("branch") != "refs/heads/" + branch:
+            raise WorktreeError("工作树登记与任务分支不符，请核对后再清理")
+        if "locked" in fields:
+            raise WorktreeError("工作树已锁定，请核对后再清理")
+        match = fields
+    return match
+
+
+def discard_worktree(project, task_id: str, *, merged=False, merged_into=None, expected_commit=None) -> dict:
     """Remove an isolated task worktree and delete its temporary branch."""
     repo = _validate_dir(project)
     if not isinstance(task_id, str) or not _SAFE_ID.fullmatch(task_id):
         raise WorktreeError("invalid task_id")
     wt_path = _worktrees_base(repo) / task_id
     branch = f"wb-task/{task_id}"
-    if wt_path.exists():
-        _git(repo, "worktree", "remove", *([] if merged else ["--force"]), str(wt_path))
+    registered = _registered_task_worktree(repo, wt_path, branch)
+    present = os.path.lexists(wt_path)
+    if present and (registered is None or "prunable" in registered or _is_link(wt_path)):
+        raise WorktreeError("工作树原路径已被占用，请核对后再清理")
+    if registered is not None and not present and "prunable" not in registered:
+        raise WorktreeError("Git 尚未确认工作树登记失效，请核对后重试")
+    if expected_commit:
+        tip = _git(repo, "rev-parse", "--verify", "--quiet", "refs/heads/" + branch, check=False)
+        if (registered is not None and registered.get("HEAD") != expected_commit) or (
+                not tip.returncode and tip.stdout.strip() != expected_commit) or (present and
+                (_git(wt_path, "branch", "--show-current").stdout.strip() != branch
+                 or _git(wt_path, "rev-parse", "HEAD").stdout.strip() != expected_commit)):
+            raise WorktreeError("验收后任务分支或工作树已变更，请核对后再清理")
+    if registered is not None:
+        # Git accepts the full original path for a prunable checkout.
+        # A missing directory needs no force, including on explicit discard.
+        force = ["--force"] if present and not merged else []
+        _git(repo, "worktree", "remove", *force, str(wt_path))
     if _git(repo, "branch", "--list", branch).stdout.strip():
-        _git(repo, "branch", "-d" if merged else "-D", branch)
+        # Git's safe deletion uses the configured upstream, or the current HEAD.
+        # Recovery can run while a different branch is checked out.
+        config = (["-c", f"branch.{branch}.remote=.", "-c", f"branch.{branch}.merge=refs/heads/{merged_into}"]
+                  if merged and merged_into else [])
+        _git(repo, *config, "branch", "-d" if merged else "-D", branch)
     return {"discarded": True, "task_id": task_id, "branch": branch}
 
 

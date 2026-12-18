@@ -1,20 +1,29 @@
 """Real executor runners (OpenCode CLI & WorkBuddy ACP) for StageController with CallLedger recording."""
 from __future__ import annotations
 
+import errno
 import hashlib
+import http.client
+import io
 import json
 import os
 from pathlib import Path
 from queue import Empty, Queue
 import re
+import select
 import shutil
 import subprocess
+from contextlib import closing, contextmanager
 from threading import Thread
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
+from first_use import write_json
+from worktree_runner import _is_link, _workbench_file_lock
+from task_process import TaskCancelled, TaskProcess, run_task
 from call_ledger import CallLedger
 from context_archive import ContextArchive
 from memory_flow import MemoryFlowError
@@ -61,12 +70,18 @@ def _read_lines(stream) -> Queue:
     return lines
 
 
-def _next_line(lines: Queue, deadline: float | None, operation: str) -> str | None:
-    remaining = None if deadline is None else max(0, deadline - time.monotonic())
-    try:
-        return lines.get(timeout=remaining)
-    except Empty as exc:
-        raise TimeoutError(f"{operation} timed out") from exc
+def _next_line(lines: Queue, deadline: float | None, operation: str, cancel_event=None) -> str | None:
+    while True:
+        _check_cancel(cancel_event)
+        _ensure_deadline(deadline, operation)
+        remaining = None if deadline is None else max(0, deadline - time.monotonic())
+        wait = remaining
+        if cancel_event is not None:
+            wait = 0.1 if remaining is None else min(remaining, 0.1)
+        try:
+            return lines.get(timeout=wait)
+        except Empty:
+            _ensure_deadline(deadline, operation)
 
 
 def _ensure_deadline(deadline: float | None, operation: str) -> None:
@@ -274,6 +289,36 @@ def _stage_context_path(project_root) -> Path:
     return Path(project_root).resolve() / ".workbench" / "stage-context.json"
 
 
+def _stage_context_temps(path):
+    if _is_link(path.parent):
+        return []
+    return [p for p in path.parent.glob("stage-context.*.tmp")
+            if re.fullmatch(r"stage-context\.[0-9a-f]{32}\.tmp", p.name)]
+
+
+def _discard_stage_temps(candidates):
+    # Called under the same project lock that protects creation and replacement.
+    for candidate in candidates:
+        try:
+            if candidate.is_file() and not _is_link(candidate):
+                candidate.unlink(missing_ok=True)
+        except PermissionError:
+            continue  # Retry on a later open or save if the file is in use.
+
+
+def recover_stage_context(project_root):
+    """Remove abandoned selections without waiting for an active publisher."""
+    path = _stage_context_path(project_root)
+    candidates = _stage_context_temps(path)
+    if candidates:
+        try:
+            with _workbench_file_lock(path.with_suffix(".lock"), "阶段上下文", wait=False) as acquired:
+                if acquired:
+                    _discard_stage_temps(candidates)
+        except PermissionError:
+            pass  # A read-only project can still show its last committed selection.
+
+
 def _safe_component(value, field: str) -> str:
     text = str(value or "")
     if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", text):
@@ -288,30 +333,46 @@ def save_stage_context(project_root, goal_id: str, stage_id: str, spec) -> dict 
     normalized = normalize_context_spec(spec)
     path = _stage_context_path(project_root)
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():
-        data = json.loads(path.read_text(encoding="utf-8"))
-    else:
-        data = {"version": 1, "stages": {}}
-    stages = data.setdefault("stages", {})
-    key = f"{goal}/{stage}"
-    if normalized is None:
-        stages.pop(key, None)
-    else:
-        stages[key] = normalized
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    with _workbench_file_lock(path.with_suffix(".lock"), "阶段上下文"):
+        _discard_stage_temps(_stage_context_temps(path))
+        if path.exists():
+            data = json.loads(path.read_text(encoding="utf-8"))
+        else:
+            data = {"version": 1, "stages": {}}
+        stages = data.setdefault("stages", {})
+        key = f"{goal}/{stage}"
+        if normalized is None:
+            stages.pop(key, None)
+        else:
+            stages[key] = normalized
+        write_json(path, data)
     return normalized
 
 
 def load_stage_context(project_root, goal_id: str, stage_id: str) -> dict | None:
     goal = _safe_component(goal_id, "goal_id")
     stage = _safe_component(stage_id, "stage_id")
+    recover_stage_context(project_root)
     path = _stage_context_path(project_root)
     if not path.exists():
         return None
     data = json.loads(path.read_text(encoding="utf-8"))
     return normalize_context_spec((data.get("stages") or {}).get(f"{goal}/{stage}"))
+
+
+def _retry_audit_sharing_error(operation, *args):
+    # Windows may briefly deny both replacement and opening the old name while
+    # the desktop is reading a dispatch. Keep permanent permission errors visible.
+    deadline = time.monotonic() + 1
+    while True:
+        try:
+            return operation(*args)
+        except PermissionError as exc:
+            code = getattr(exc, "winerror", None)
+            sharing_error = code in (5, 32, 33) or (code is None and exc.errno == errno.EACCES)
+            if os.name != "nt" or not sharing_error or time.monotonic() >= deadline:
+                raise
+            time.sleep(.01)
 
 
 def record_context_audit(project_root, goal_id: str, stage_id: str,
@@ -322,6 +383,8 @@ def record_context_audit(project_root, goal_id: str, stage_id: str,
     dispatch = _safe_component(dispatch_id, "dispatch_id")
     folder = (Path(project_root).resolve() / ".workbench" / "stage-context-audit"
               / goal / stage)
+    if folder.resolve() != folder:
+        raise StageContextError("阶段审计目录无效")
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{dispatch}.json"
     payload = {
@@ -331,7 +394,18 @@ def record_context_audit(project_root, goal_id: str, stage_id: str,
         "dispatch_id": dispatch,
         **(audit if isinstance(audit, dict) else {}),
     }
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    # A killed writer leaves at most one unpublished file in this stage.
+    # Reclaim it only after acquiring the same lock as every publisher.
+    pending = folder / ".stage-audit.pending.tmp"
+    with _workbench_file_lock(folder / ".stage-audit.lock", "阶段审计"):
+        pending.unlink(missing_ok=True)
+        try:
+            with pending.open("x", encoding="utf-8") as stream:
+                stream.write(text)
+            _retry_audit_sharing_error(pending.replace, path)
+        finally:
+            pending.unlink(missing_ok=True)
     return path
 
 
@@ -347,7 +421,7 @@ def load_context_audit(project_root, goal_id: str, stage_id: str,
             / goal / stage / f"{dispatch}.json")
     if not path.is_file():
         return None
-    return json.loads(path.read_text(encoding="utf-8"))
+    return json.loads(_retry_audit_sharing_error(path.read_text, "utf-8"))
 
 
 def resolve_opencode_cli(explicit: str | None = None) -> str:
@@ -382,8 +456,8 @@ def run_gemini_stage(project_root, stage, handoff, *, executable=None, timeout=1
     base = _opencode_proxy_env()
     env = launch_env("gemini", base)
     bound_output = BoundOutput("gemini", base, env)
-    catalog = subprocess.run(
-        [*command, "--list-models"], cwd=str(proj), env=env, capture_output=True,
+    catalog = run_task(
+        [*command, "--list-models"], input=None, cancel_event=cancel_event, cwd=str(proj), env=env, capture_output=True,
         text=True, encoding="utf-8", errors="replace", timeout=15,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -403,11 +477,13 @@ def run_gemini_stage(project_root, stage, handoff, *, executable=None, timeout=1
             "prompt_digest": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
         })
     started = time.monotonic()
+    cancelled = False
     try:
-        proc = subprocess.run(
+        proc = run_task(
             [*command, "--model", model, "--approval-mode", "default",
              "--output-format", "json"],
-            cwd=str(proj), env=env, input=prompt.encode("utf-8"), capture_output=True, timeout=timeout,
+            cwd=str(proj), env=env, input=prompt.encode("utf-8"), capture_output=True,
+            timeout=timeout, cancel_event=cancel_event,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         data = json.loads(proc.stdout) if proc.stdout.strip() else {}
@@ -418,6 +494,9 @@ def run_gemini_stage(project_root, stage, handoff, *, executable=None, timeout=1
         auth_required = isinstance(data, dict) and (data.get("error") or {}).get("code") == 41
         error = "" if ok else ("请先在终端运行 gemini 完成 Google 登录" if auth_required
                                 else f"Gemini CLI 执行失败（退出码 {proc.returncode}）")
+    except TaskCancelled as exc:
+        cancelled = True
+        output, ok, error = "", False, str(exc)
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         output, ok, error = "", False, f"{type(exc).__name__}: {exc}"
     duration = round((time.monotonic() - started) * 1000)
@@ -427,8 +506,9 @@ def run_gemini_stage(project_root, stage, handoff, *, executable=None, timeout=1
         for metric in ("input_tokens", "output_tokens")
     ]
     if managed:
-        store.finish(cid, "completed" if ok else "failed", duration, observations)
-    return {"ok": ok, "output": output or "", "error": error,
+        outcome = "interrupted" if cancelled else ("completed" if ok else "failed")
+        store.finish(cid, outcome, duration, observations)
+    return {"ok": ok, "cancelled": cancelled, "output": output or "", "error": error,
             "call_id": cid, "duration_ms": duration,
             "usage": {"input_tokens": None, "output_tokens": None},
             "requested_config": {"host": "gemini", "model": model},
@@ -503,7 +583,7 @@ def run_opencode_stage(
     proc = None
     cancelled = False
     try:
-        proc = subprocess.Popen(
+        proc = TaskProcess(
             [exe, "run", "--format", "json", *switch["cli_args"], prompt],
             cwd=str(proj),
             env=_opencode_proxy_env(),
@@ -517,7 +597,7 @@ def run_opencode_stage(
         assert proc.stdout is not None
         deadline = started + timeout if timeout > 0 else None
         lines = _read_lines(proc.stdout)
-        while (line := _next_line(lines, deadline, "OpenCode stage")) is not None:
+        while (line := _next_line(lines, deadline, "OpenCode stage", cancel_event)) is not None:
             _check_cancel(cancel_event)
             line = line.strip()
             if not line:
@@ -536,11 +616,25 @@ def run_opencode_stage(
                     observations.append({k: row[k] for k in ("id", "metric", "value", "quality", "source")})
                     if row["metric"] in usage_summary and row["value"] is not None:
                         usage_summary[row["metric"]] = (usage_summary[row["metric"]] or 0) + row["value"]
-        code = proc.wait(timeout=None if deadline is None else max(0, deadline - time.monotonic()))
+        # EOF only closes the output channel. The CLI may still be running.
+        while True:
+            _check_cancel(cancel_event)
+            _ensure_deadline(deadline, "OpenCode stage")
+            wait = None if deadline is None else max(0, deadline - time.monotonic())
+            if cancel_event is not None:
+                wait = .1 if wait is None else min(.1, wait)
+            try:
+                code = proc.wait(timeout=wait)
+                _check_cancel(cancel_event)
+                break
+            except subprocess.TimeoutExpired:
+                _ensure_deadline(deadline, "OpenCode stage")
     except BaseException as exc:
         cancelled = isinstance(exc, StageInterrupted) or (
             cancel_event is not None and cancel_event.is_set())
-        if proc is not None and proc.poll() is None:
+        if os.name == "nt" and getattr(proc, "stop_windows_tree", None):
+            proc.stop_windows_tree()
+        elif proc is not None and proc.poll() is None:
             proc.terminate()
             try:
                 proc.wait(timeout=5)
@@ -707,17 +801,69 @@ def discover_gateway(gateway_port: int | None = None, password: str | None = Non
     raise WorkbuddyGatewayError("Gateway 未就绪：未发现可用的 WorkBuddy prewarm 端口")
 
 
+class _GatewayReader(io.RawIOBase):
+    """Wait between socket reads without timing out a partially buffered HTTP line."""
+    def __init__(self, raw, cancel_event, deadline):
+        self.raw = raw
+        self.cancel_event = cancel_event
+        self.deadline = deadline
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        while True:
+            _check_cancel(self.cancel_event)
+            remaining = self.deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("WorkBuddy Gateway request timed out")
+            wait = min(.1, remaining) if self.cancel_event is not None else remaining
+            if select.select([self.raw], [], [], wait)[0]:
+                return self.raw.readinto(buffer)
+
+    def close(self):
+        self.raw.close()
+        super().close()
+
+
 class WorkbuddyGatewayAcp:
     """HTTP + SSE client for WorkBuddy prewarm Gateway `/api/v1/acp`."""
 
-    def __init__(self, base_url: str, password: str, *, opener=None):
+    def __init__(self, base_url: str, password: str, *, opener=None, cancel_event=None):
         self.base_url = base_url.rstrip("/")
         self.password = password
         self.opener = opener or urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self._local_http = opener is None and self.base_url.startswith("http://")
+        self.cancel_event = cancel_event
         self.connection_id: str | None = None
         self.session_token: str | None = None
         self.chunks: list[str] = []
         self.rpc_diagnostics: dict = {}
+
+    @contextmanager
+    def _open(self, req, timeout, *, cleanup=False):
+        cancel = None if cleanup else self.cancel_event
+        _check_cancel(cancel)
+        if not self._local_http:
+            with self.opener.open(req, timeout=timeout) as response:
+                yield response
+            return
+        url = urllib.parse.urlsplit(req.full_url)
+        deadline = time.monotonic() + timeout
+        def response_reader(sock, **options):
+            response = http.client.HTTPResponse(sock, **options)
+            # Install the raw-reader boundary before HTTPResponse.begin() reads headers.
+            response.fp = io.BufferedReader(_GatewayReader(response.fp.detach(), cancel, deadline))
+            return response
+
+        with closing(http.client.HTTPConnection(url.hostname, url.port, timeout=timeout)) as conn:
+            conn.response_class = response_reader
+            conn.request(req.get_method(), req.selector, req.data, dict(req.header_items()))
+            with conn.getresponse() as response:
+                if not 200 <= response.status < 300:
+                    raise urllib.error.HTTPError(req.full_url, response.status, response.reason,
+                                                 response.headers, None)
+                yield response
 
     def _headers(self, extra: dict | None = None) -> dict[str, str]:
         hdrs = {
@@ -737,7 +883,7 @@ class WorkbuddyGatewayAcp:
     def status(self, timeout: float = 5.0, *, deadline: float | None = None) -> dict:
         effective = _bounded_timeout(deadline, timeout, "WorkBuddy Gateway status")
         req = urllib.request.Request(f"{self.base_url}/api/v1/status", headers=self._headers(), method="GET")
-        with self.opener.open(req, timeout=effective) as resp:
+        with self._open(req, effective) as resp:
             return json.loads(resp.read().decode("utf-8", errors="replace"))
 
     def wait_until_idle(self, timeout: float = 15.0, *, deadline: float | None = None) -> None:
@@ -748,6 +894,7 @@ class WorkbuddyGatewayAcp:
         last_status: dict | None = None
         last_error: Exception | None = None
         while time.monotonic() < end:
+            _check_cancel(self.cancel_event)
             try:
                 st = self.status(timeout=min(5.0, max(0.05, end - time.monotonic())), deadline=end)
             except StageInterrupted:
@@ -778,7 +925,7 @@ class WorkbuddyGatewayAcp:
             headers=self._headers(),
             method="POST",
         )
-        with self.opener.open(req, timeout=effective) as resp:
+        with self._open(req, effective) as resp:
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
         self.connection_id = data.get("connectionId")
         self.session_token = data.get("sessionToken")
@@ -798,7 +945,7 @@ class WorkbuddyGatewayAcp:
             headers=self._headers(),
             method="POST",
         )
-        with self.opener.open(req, timeout=effective) as resp:
+        with self._open(req, effective) as resp:
             self.rpc_diagnostics["response_opened"] = True
             ctype = (resp.headers.get("Content-Type") or "").lower()
             self.rpc_diagnostics["sse"] = "text/event-stream" in ctype
@@ -809,6 +956,7 @@ class WorkbuddyGatewayAcp:
                     raise RuntimeError(f"WorkBuddy Gateway ACP error: {msg['error']}")
                 return msg.get("result") or {}
             while True:
+                _check_cancel(self.cancel_event)
                 _ensure_deadline(deadline, f"WorkBuddy Gateway {method}")
                 raw_line = resp.readline()
                 if not raw_line:
@@ -864,13 +1012,24 @@ class WorkbuddyGatewayAcp:
 
     def prompt(self, session_id: str, text: str, timeout: float = 180.0,
                *, deadline: float | None = None) -> dict:
-        return self.rpc(
-            "session/prompt",
-            {"sessionId": session_id, "prompt": [{"type": "text", "text": text}]},
-            5,
-            timeout=timeout,
-            deadline=deadline,
-        )
+        try:
+            return self.rpc(
+                "session/prompt",
+                {"sessionId": session_id, "prompt": [{"type": "text", "text": text}]},
+                5,
+                timeout=timeout,
+                deadline=deadline,
+            )
+        except StageInterrupted:
+            payload = {"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session_id}}
+            req = urllib.request.Request(f"{self.base_url}/api/v1/acp", data=json.dumps(payload).encode(),
+                                         headers=self._headers(), method="POST")
+            try:
+                with self._open(req, .4, cleanup=True):
+                    pass
+            except (OSError, http.client.HTTPException):
+                pass
+            raise
 
     def close(self) -> None:
         if not self.connection_id:
@@ -881,7 +1040,8 @@ class WorkbuddyGatewayAcp:
             method="DELETE",
         )
         try:
-            with self.opener.open(req, timeout=3.0):
+            timeout = .4 if self.cancel_event is not None and self.cancel_event.is_set() else 3.0
+            with self._open(req, timeout, cleanup=True):
                 pass
         except Exception:
             pass
@@ -938,7 +1098,7 @@ def run_workbuddy_gateway_stage(
     started = time.monotonic()
     total_timeout = float(timeout) if timeout > 0 else 180.0
     deadline = started + total_timeout if timeout > 0 else None
-    client = WorkbuddyGatewayAcp(base_url, pw)
+    client = WorkbuddyGatewayAcp(base_url, pw, cancel_event=cancel_event)
     ok = False
     err = ""
     prompt_sent = False
@@ -1085,63 +1245,84 @@ def run_workbuddy_stage(
         )
     except (WorkbuddyGatewayError, urllib.error.URLError, OSError) as gw_exc:
         reason = str(gw_exc).strip() or type(gw_exc).__name__
-        # The named-pipe bridge is created by the already-logged-in desktop
-        # host, so it carries credentials without any external password.
-        try:
-            import workbuddy_native_stage as wns
-            if wns.available(wb_home, wb_profile):
-                native = wns.run_workbuddy_native_stage(
-                    project_root,
-                    stage,
-                    handoff,
-                    ledger_project=ledger_project,
-                    timeout=timeout,
-                    ledger=ledger,
-                    call_id=call_id,
-                    task_id=task_id,
-                    attempt=attempt,
-                    cancel_event=cancel_event,
-                    home=wb_home,
-                    profile=wb_profile,
-                )
-                note = f"[Gateway降级→原生管道: {reason}]"
-                if native.get("ok"):
-                    output = str(native.get("output") or "")
-                    native["output"] = f"{output}\n\n{note}".strip()
-                else:
-                    error = str(native.get("error") or "")
-                    native["error"] = f"{error} {note}".strip()
-                native["gateway_fallback_reason"] = reason
-                return native
-        except Exception:
-            pass  # native bridge unavailable -> keep the existing stdio fallback
-        fallback = run_workbuddy_acp_stage(
-            project_root,
-            stage,
-            handoff,
-            ledger_project=ledger_project,
-            wb_home=wb_home,
-            wb_profile=wb_profile,
-            timeout=timeout,
-            ledger=ledger,
-            call_id=call_id,
-            task_id=task_id,
-            attempt=attempt,
-            cancel_event=cancel_event,
+        return run_workbuddy_fallback(
+            project_root, stage, handoff, reason=reason, ledger_project=ledger_project,
+            wb_home=wb_home, wb_profile=wb_profile, timeout=timeout, ledger=ledger,
+            call_id=call_id, task_id=task_id, attempt=attempt, cancel_event=cancel_event,
         )
-        note = f"[Gateway降级: {reason}]"
-        if fallback.get("ok"):
-            output = str(fallback.get("output") or "")
-            fallback["output"] = f"{output}\n\n{note}".strip()
-        else:
-            error = str(fallback.get("error") or "")
-            fallback["error"] = f"{error} {note}".strip()
-        fallback["gateway_fallback_reason"] = reason
-        fallback["transport"] = "stdio_fallback"
-        return fallback
     result["transport"] = "gateway"
     result.setdefault("gateway_fallback_reason", "")
     return result
+
+
+def run_workbuddy_fallback(
+    project_root, stage, handoff, *, reason, wb_home, wb_profile, ledger=None,
+    ledger_project=None, timeout=180, call_id=None, task_id=None, attempt=1, cancel_event=None,
+):
+    """Continue a pre-prompt gateway failure on the selected project's native transports."""
+    # The named-pipe bridge is created by the already-logged-in desktop
+    # host, so it carries credentials without any external password.
+    _check_cancel(cancel_event)
+    try:
+        import workbuddy_native_stage as wns
+    except ImportError:
+        wns = None
+    if wns is not None and wns.available(wb_home, wb_profile):
+        try:
+            native = wns.run_workbuddy_native_stage(
+                project_root,
+                stage,
+                handoff,
+                ledger_project=ledger_project,
+                timeout=timeout,
+                ledger=ledger,
+                call_id=call_id,
+                task_id=task_id,
+                attempt=attempt,
+                cancel_event=cancel_event,
+                home=wb_home,
+                profile=wb_profile,
+            )
+        except StageInterrupted:
+            raise
+        except Exception as exc:
+            # A native call may already have sent the prompt before bookkeeping failed.
+            return dict(ok=False, output="", error=f"原生管道结果未知：{type(exc).__name__}",
+                        result_unknown=True, transport="native_pipe", gateway_fallback_reason=reason)
+        note = f"[Gateway降级→原生管道: {reason}]"
+        if native.get("ok"):
+            output = str(native.get("output") or "")
+            native["output"] = f"{output}\n\n{note}".strip()
+        else:
+            error = str(native.get("error") or "")
+            native["error"] = f"{error} {note}".strip()
+        native["gateway_fallback_reason"] = reason
+        return native
+    _check_cancel(cancel_event)
+    fallback = run_workbuddy_acp_stage(
+        project_root,
+        stage,
+        handoff,
+        ledger_project=ledger_project,
+        wb_home=wb_home,
+        wb_profile=wb_profile,
+        timeout=timeout,
+        ledger=ledger,
+        call_id=call_id,
+        task_id=task_id,
+        attempt=attempt,
+        cancel_event=cancel_event,
+    )
+    note = f"[Gateway降级: {reason}]"
+    if fallback.get("ok"):
+        output = str(fallback.get("output") or "")
+        fallback["output"] = f"{output}\n\n{note}".strip()
+    else:
+        error = str(fallback.get("error") or "")
+        fallback["error"] = f"{error} {note}".strip()
+    fallback["gateway_fallback_reason"] = reason
+    fallback["transport"] = "stdio_fallback"
+    return fallback
 
 
 def run_workbuddy_acp_stage(
@@ -1238,7 +1419,7 @@ def run_workbuddy_acp_stage(
     proc = None
     cancelled = False
     try:
-        proc = subprocess.Popen(
+        proc = TaskProcess(
             args,
             cwd=str(proj),
             env=env,
@@ -1259,7 +1440,7 @@ def run_workbuddy_acp_stage(
             proc.stdin.flush()
             while True:
                 _check_cancel(cancel_event)
-                line = _next_line(lines, deadline, f"WorkBuddy ACP {method}")
+                line = _next_line(lines, deadline, f"WorkBuddy ACP {method}", cancel_event)
                 if line is None:
                     raise RuntimeError("WorkBuddy ACP closed unexpectedly")
                 line = line.strip()
@@ -1331,54 +1512,6 @@ def run_workbuddy_acp_stage(
     }
 
 
-def _run_with_cancel(cmd: list[str], prompt: str, timeout: int, cancel_event):
-    """Run a CLI process while allowing a caller to terminate it."""
-    proc = subprocess.Popen(
-        cmd, env=_opencode_proxy_env(),
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    collected: dict[str, str] = {}
-
-    def communicate() -> None:
-        try:
-            out, err = proc.communicate(prompt)
-            collected["stdout"] = out or ""
-            collected["stderr"] = err or ""
-        except BaseException as exc:  # process was terminated or pipe closed
-            collected["error"] = f"{type(exc).__name__}: {exc}"
-
-    worker = Thread(target=communicate, daemon=True)
-    worker.start()
-    deadline = time.monotonic() + timeout if timeout and timeout > 0 else None
-    while worker.is_alive():
-        if cancel_event is not None and cancel_event.is_set():
-            proc.terminate()
-            try:
-                proc.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-            worker.join(1)
-            raise StageInterrupted("用户取消运行")
-        if deadline is not None and time.monotonic() >= deadline:
-            proc.terminate()
-            try:
-                proc.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-            worker.join(1)
-            raise TimeoutError("codex timed out")
-        worker.join(0.05)
-    if "error" in collected:
-        raise RuntimeError(collected["error"])
-    return proc.returncode, collected.get("stdout") or "", collected.get("stderr") or ""
-
-
 def run_codex_stage(
     project_root: str | Path,
     stage: dict,
@@ -1444,25 +1577,16 @@ def run_codex_stage(
     ]
     cancelled = False
     try:
-        if cancel_event is None:
-            proc = subprocess.run(
-                cmd, env=_opencode_proxy_env(),
-                input=prompt,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-            out = (proc.stdout or "").strip()
-            ok = proc.returncode == 0 and bool(out)
-            err = "" if ok else (proc.stderr or f"codex exit={proc.returncode}")[:400]
-        else:
-            returncode, stdout, stderr = _run_with_cancel(cmd, prompt, timeout, cancel_event)
-            out = (stdout or "").strip()
-            ok = returncode == 0 and bool(out)
-            err = "" if ok else (stderr or f"codex exit={returncode}")[:400]
+        # Legacy cancellable calls use a non-positive timeout for no deadline.
+        deadline_seconds = None if cancel_event is not None and timeout is not None and timeout <= 0 else timeout
+        proc = run_task(
+            cmd, env=_opencode_proxy_env(), input=prompt, capture_output=True,
+            text=True, encoding="utf-8", errors="replace", timeout=deadline_seconds,
+            cancel_event=cancel_event, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        out = (proc.stdout or "").strip()
+        ok = proc.returncode == 0 and bool(out)
+        err = "" if ok else (proc.stderr or f"codex exit={proc.returncode}")[:400]
     except BaseException as exc:
         cancelled = isinstance(exc, StageInterrupted) or (
             cancel_event is not None and cancel_event.is_set())

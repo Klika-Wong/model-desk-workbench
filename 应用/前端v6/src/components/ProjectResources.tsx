@@ -1,4 +1,4 @@
-import { uiText } from '../i18n';
+import { uiError, uiText } from '../i18n';
 import { useEffect, useState } from 'react';
 import { enc, request } from '../api/client';
 
@@ -75,23 +75,23 @@ export default function ProjectResources({project, openMemory, openUsage, view, 
         <button key={id} aria-pressed={view === id} onClick={() => setView(id)}>{uiText(label)}</button>)}
     </nav>
     <div className="resource-links"><button onClick={openUsage}>{uiText("采集用量 ↗")}</button><button onClick={openMemory}>{uiText("项目记忆 ↗")}</button></div>
-    {view !== 'tasks' && (error ? <p role="alert">{error}</p> : loading ? <p>{uiText("正在读取…")}</p> : <>
+    {view !== 'tasks' && (error ? <p role="alert">{uiError(error)}</p> : loading ? <p>{uiText("正在读取…")}</p> : <>
       {view === 'skills' && <><input aria-label={uiText("搜索技能")} placeholder={uiText("搜索技能名称或来源")} value={query} onChange={e => setQuery(e.target.value)}/>
         <p>{uiText("匹配")}{filtered.length} / {skills.length}{uiText(" 个技能文件")}</p>
         <div className="source-list scroll" style={{maxHeight: 270}}>{filtered.map(s => {
           const item = shared[skillTarget + '/' + s.name];
           const managed = item?.source === s.path;
-          return <details key={s.path}><summary>{s.name} · {s.scope} · {s.source}</summary><code>{s.path}</code>
-            {(s.scope === '项目' || s.scope === '工作台') && <div className="row wrap"><label>共享到
+          return <details key={s.path}><summary>{s.name} · {uiText(s.scope)} · {s.source === '工作台' && s.scope === '工作台' ? uiText('工作台') : s.source}</summary><code>{s.path}</code>
+            {(s.scope === '项目' || s.scope === '工作台') && <div className="row wrap"><label>{uiText('共享到')}
               <select value={skillTarget} onChange={e => setSkillTarget(e.target.value)}>
                 {['antigravity','codex','claude','gemini','opencode','workbuddy'].map(name => <option key={name} value={name}>{name}</option>)}
               </select></label>
-              {managed ? <><span>{{ready: '已共享', update: '可更新', changed: '目标已变动'}[item.status] || item.status}</span><button disabled={saving || item.status === 'changed'} onClick={() => void changeSkill(s.path, skillTarget, 'update')}>更新</button>
-                <button disabled={saving} onClick={() => void changeSkill(s.path, skillTarget, 'unshare')}>取消共享</button></>
-                : <button disabled={saving || !!item} onClick={() => void changeSkill(s.path, skillTarget, 'share')}>共享</button>}
-              {item && !managed && <span>目标已有同名共享</span>}</div>}
+              {managed ? <><span>{uiText({ready: '已共享', update: '可更新', changed: '目标已变动'}[item.status]) || item.status}</span><button disabled={saving || item.status === 'changed'} onClick={() => void changeSkill(s.path, skillTarget, 'update')}>{uiText('更新')}</button>
+                <button disabled={saving} onClick={() => void changeSkill(s.path, skillTarget, 'unshare')}>{uiText('取消共享')}</button></>
+                : <button disabled={saving || !!item} onClick={() => void changeSkill(s.path, skillTarget, 'share')}>{uiText('共享')}</button>}
+              {item && !managed && <span>{uiText('目标已有同名共享')}</span>}</div>}
           </details>;
-        })}</div>{saveError && <p role="alert">{saveError}</p>}</>}
+        })}</div>{saveError && <p role="alert">{uiError(saveError)}</p>}</>}
       {view === 'magpie' && magpie && <><p>{magpie.registered ? uiText('本项目已登记') : uiText('本项目尚未登记')}{uiText(" · 技能库")}{magpie.available.length}{uiText(" 项")}</p>
         <div className="source-list scroll" style={{maxHeight: 270}}>{magpie.available.map(name =>
           <div key={name}>{name} · {magpie.assigned[name]?.join('、') || uiText('未分配到本项目')} <button disabled={saving} onClick={() => {
@@ -100,7 +100,7 @@ export default function ProjectResources({project, openMemory, openUsage, view, 
         {editing && <form onSubmit={e => {e.preventDefault(); void saveAssignment();}}>
           <label>{editing}{uiText(" 的客户端 ID（逗号分隔，留空解除分配）")}<input value={targets} onChange={e => setTargets(e.target.value)}/></label>
           <button disabled={saving}>{uiText("保存分配")}</button><button type="button" disabled={saving} onClick={() => edit('')}>{uiText("取消")}</button>
-          {saveError && <p role="alert">{saveError}</p>}
+          {saveError && <p role="alert">{uiError(saveError)}</p>}
         </form>}</>}
       {view === 'calls' && calls && <><p>{uiText("当前项目共 ")}{calls.total}{uiText(" 条调用记录")}</p>
         <div className="source-list scroll" style={{maxHeight: 300}}>{calls.calls.map(c => <details key={c.id}>

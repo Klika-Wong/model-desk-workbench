@@ -78,7 +78,7 @@ class Fixture(SimpleHTTPRequestHandler):
                         by_model=[dict(host="workbuddy", model="fixture-model", calls=1, tokens=16)],
                         baseline=None, token_range=None, saving=None, completion_delta=None)
         if route == "workspace/resources/skills":
-            data = {"skills": [{"name": "fixture-skill", "source": ".agents", "scope": "项目", "path": "example/skills/fixture-skill/SKILL.md"}]}
+            data = {"shared": {}, "skills": [{"name": "fixture-skill", "source": ".agents", "scope": "项目", "path": "example/skills/fixture-skill/SKILL.md"}]}
         if route == "workspace/resources/calls":
             data = {"total": 1, "calls": [{"id":"call-ui","at":"2026-12-06","task":"ui","host":"codex","model":"fixture","observations":[]}]}
         if route.endswith("/diff"):
@@ -193,7 +193,15 @@ def check():
     assert js("getComputedStyle(document.querySelector('#project-chat')).position!=='absolute'")
     resize(800)
     assert js("document.querySelector('.workspace-hub').inert && getComputedStyle(document.querySelector('#project-chat')).position==='absolute'")
-    click('.chat-backdrop')
+    # Click an exposed backdrop pixel as a pointer user would.
+    assert js('''(() => {
+        const backdrop = document.querySelector('.chat-backdrop');
+        const r = backdrop.getBoundingClientRect();
+        const target = document.elementFromPoint(r.left + 2, r.top + r.height / 2);
+        if (target !== backdrop) return false;
+        target.click(); return true;
+    })()'''), "chat backdrop is covered"
+    wait(100)
     assert not js("document.querySelector('.workspace-hub').inert")
     resize(1001)
     click('button[data-workspace="1"]')
@@ -247,6 +255,10 @@ def check():
         check_draft()
         if turn == 0:
             assert js("!!document.querySelector('.follow-button')")
+            assert js("""(() => {
+                const b = document.querySelector('.follow-button'), r = b.getBoundingClientRect();
+                return b.contains(document.elementFromPoint(r.left + r.width/2, r.top + r.height/2));
+            })()"""), "follow button is covered"
             held = js("o.scrollTop")
             append_output("paused output")
             assert js("o.scrollTop") == held
@@ -259,6 +271,12 @@ def check():
     resize(980)
     click("button[data-pane=queue]")
     assert abs(json.loads(js("snap()"))["row"] - 22) <= 1
+    assert js("o.clientHeight") == 0
+    js("o.dispatchEvent(new Event('scroll'))")
+    click("button[data-pane=execution]")
+    check_reading()
+    assert js("!!document.querySelector('.follow-button')")
+    click("button[data-pane=queue]")
     js("document.querySelector('button[data-pane=queue]').focus()")
     visited=[]
     for _ in range(22):
@@ -305,7 +323,27 @@ def check():
         print("following distance",width,distance,flush=True)
         assert abs(distance) < 1 and not js("!!document.querySelector('.follow-button')")
 
+    view.setZoomFactor(1.25)
+    resize(980)
+    def hit_control(selector):
+        assert js(f"""(() => {{
+            const el=document.querySelector({json.dumps(selector)});
+            el.scrollIntoView({{block:'nearest'}});
+            const box=el.getBoundingClientRect();
+            const hit=document.elementFromPoint(box.left+box.width/2,box.top+box.height/2);
+            if (!el.contains(hit)) return false;
+            hit.click(); return true;
+        }})()"""), selector
+        wait(100)
+    hit_control('button[data-pane=review]')
+    assert js("!document.querySelector('.review-pane').hidden")
+    hit_control('button[data-pane=execution]')
+    before = js("document.querySelector('.composer-body').hidden")
+    hit_control('.composer-fold')
+    assert js("document.querySelector('.composer-body').hidden") != before
+
 if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="backslashreplace")
     dist = Path(sys.argv[1]).resolve()
     assert (dist/"index.html").is_file()
     chunks = queue.Queue()

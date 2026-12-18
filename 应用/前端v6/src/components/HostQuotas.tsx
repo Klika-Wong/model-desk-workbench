@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { request } from '../api/client';
-import { uiText, uiLocale } from '../i18n';
+import { uiError, uiText, uiLocale } from '../i18n';
 import QuotaReading from './QuotaReading';
 import { useWorkbench } from '../store';
 
@@ -37,6 +37,6 @@ export default function HostQuotas({revision}:{revision:number}) {
         {value.budgets?.map((b,i)=><div key={i}><small>{uiText('预算')}</small><QuotaReading label={host.label+' · '+uiText('预算')} value={b.spent} max={b.limit} text={'$'+b.spent+' / $'+b.limit}/></div>)}</> :
         uiText(id==='local' ? '本地推理，无订阅额度' : '未取得额度读数')}</td><td>{value?.observed_at ?
         value.source+' · '+new Date(value.observed_at).toLocaleString(uiLocale(),{hour12:false}) :
-        uiText(host.installed ? '已检测到客户端' : '未检测到客户端')}</td></tr>;
-    })}</tbody></table>{error && <p role="alert">{error}</p>}</>;
+        uiText(host.installed == null ? '正在检测宿主' : host.installed ? '已检测到客户端' : '未检测到客户端')}</td></tr>;
+    })}</tbody></table>{error && <p role="alert">{uiError(error)}</p>}</>;
 }

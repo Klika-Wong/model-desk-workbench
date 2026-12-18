@@ -128,7 +128,7 @@ class NativeReply:
                 self.usage[field]=n
 
 
-def run(selection, cwd, prompt, emit, cancel, *, read_only, resume_id, bind, on_dispatch):
+def run(selection, cwd, prompt, emit, cancel, *, read_only, resume_id, bind, on_dispatch, on_handoff=None):
     from v6_runner import _spawn, _readers, kill_process_tree
     from first_use import proxy_env
     host, model=selection["host"],selection["model"]
@@ -171,7 +171,9 @@ def run(selection, cwd, prompt, emit, cancel, *, read_only, resume_id, bind, on_
             proc.stdin.write(prompt)
             proc.stdin.close()
         except (OSError,ValueError):
-            pass
+            return
+        if on_handoff:
+            on_handoff()
     try:
         if on_dispatch:
             on_dispatch()

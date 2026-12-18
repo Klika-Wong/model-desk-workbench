@@ -1,4 +1,4 @@
-import { uiText, uiLocale } from '../i18n';
+import { uiError, uiText, uiLocale } from '../i18n';
 import { useEffect, useState } from 'react';
 import QuotaReading from './QuotaReading';
 import HostQuotas from './HostQuotas';
@@ -47,7 +47,7 @@ export default function AntigravityQuota() {
     {quota?.groups.length ? <table className="native-table"><thead><tr><th scope="col">{uiText("模型组")}</th><th scope="col">{uiText("五小时剩余")}</th><th scope="col">{uiText("每周剩余")}</th></tr></thead>
       <tbody>{quota.groups.map(group => <tr key={group.name}><th scope="row">{group.name}</th>
         <td><QuotaReading value={group['5h']} label={group.name+' · '+uiText('五小时剩余')}/></td><td><QuotaReading value={group.weekly} label={group.name+' · '+uiText('每周剩余')}/></td></tr>)}</tbody></table>
-      : <p className="muted small" role="status">{quota?.error || uiText('正在读取桌面账号额度…')}</p>}
+      : <p className="muted small" role="status">{uiError(quota?.error || '正在读取桌面账号额度…')}</p>}
     <HostQuotas revision={revision}/>
   </section>;
 }

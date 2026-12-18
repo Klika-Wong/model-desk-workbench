@@ -123,7 +123,8 @@ def _record(call):
     result = call['result']
     if result is None:
         return call_id, metadata, None
-    if not isinstance(result, dict) or set(result) != RESULT_FIELDS:
+    route_fields = {"logical_call_id", "requested_config", "applied_config", "failover_attempts"}
+    if not isinstance(result, dict) or set(result) - route_fields != RESULT_FIELDS:
         raise ValueError('invalid terminal result schema')
     if not isinstance(result['outcome'], str) or result['outcome'] not in OUTCOMES:
         raise ValueError('invalid terminal outcome')

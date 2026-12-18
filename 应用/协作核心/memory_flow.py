@@ -1028,7 +1028,7 @@ class MemoryFlow:
     def _index_signature(self):
         _unlinked(self.events_dir)
         # Rebuild old projections once without changing the event stream.
-        stamp = ["incremental-stage-v4", self.settings["retention_days"]]
+        stamp = ["incremental-restore-stage-v5", self.settings["retention_days"]]
         for path in sorted(self.events_dir.glob("*.jsonl")):
             _unlinked(path)
             stat = path.stat()

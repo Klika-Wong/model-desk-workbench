@@ -1,7 +1,7 @@
 """Loopback-only Starlette HTTP/SSE contract for the V6 desktop workbench."""
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime
 import json
 import os
@@ -17,7 +17,7 @@ from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import FileResponse, HTMLResponse, JSONResponse
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 from sse_starlette.sse import EventSourceResponse
 import uvicorn
@@ -26,11 +26,12 @@ from antigravity_acp import AntigravityChat
 from env_resolver import resolve_environment
 from agent_memory import client_store, pool_directories
 from company_usage import CompanyUsage
+import desktop_chat_bridge
 from feedback_inbox import FeedbackInbox
 from memory_flow import _validated_project, _unlinked
 from model_cards import refresh_workbuddy_catalog_standalone
 from pool_import import scan_pool_tree, import_to_project, export_to_pool
-from stage_executors import resolve_opencode_cli
+from stage_executors import recover_stage_context, resolve_opencode_cli
 from v6_collector import NativeCollector
 from v6_runner import EventBus, RunManager, TerminalManager, compress_context
 from v6_store import V6Store, ZONE, digest, dumps, safe_relative
@@ -49,6 +50,11 @@ class WorkbenchService:
         self.root = _validated_project(project)
         self.active_project = self.root
         self.lock = threading.RLock()
+        self.project_lock = threading.RLock()  # Serialize registration, removal and cold project opens.
+        # Serialize machine configuration changes independently of project access.
+        self.network_lock = threading.Lock()
+        self._shutdown_done = False
+        self.manages_desktop_services = False
         self.projects = {}
         self.dialogue_cancellations = set()
         self.runner_override = runner_override
@@ -59,18 +65,25 @@ class WorkbenchService:
         self.sessions_root = sessions_root
         self.stats_runner = stats_runner
         workspace_hub.import_desktop_projects(self.context(self.root)["store"])
+        recover_stage_context(self.root)
 
     def context(self, project=None):
         with self.lock:
             path = project or self.active_project
             key = str(path)
-            if key not in self.projects:
-                store = V6Store(path, hosts_override=self.hosts_override)
-                bus = EventBus()
-                self.projects[key] = dict(store=store, bus=bus,
-                    runs=RunManager(store, bus, runner_override=self.runner_override, inherited_roots=self.rule_ancestors),
-                    terminal=TerminalManager(path, bus), agy=AntigravityChat(path, store))
-            return self.projects[key]
+            if key in self.projects:
+                return self.projects[key]
+        with self.project_lock:
+            if key in self.projects:
+                return self.projects[key]
+            store = V6Store(path, hosts_override=self.hosts_override)
+            bus = EventBus()
+            ctx = dict(store=store, bus=bus,
+                runs=RunManager(store, bus, runner_override=self.runner_override, inherited_roots=self.rule_ancestors),
+                terminal=TerminalManager(path, bus), agy=AntigravityChat(path, store))
+            with self.lock:
+                self.projects[key] = ctx
+            return ctx
 
     @property
     def bus(self):
@@ -88,7 +101,8 @@ class WorkbenchService:
         return [self.root, *parents]
 
     def active(self):
-        return {"name": self.active_project.name, "path": str(self.active_project)}
+        project = self.active_project
+        return {"name": project.name, "path": str(project)}
 
     def bootstrap(self):
         ctx = self.context()
@@ -99,26 +113,39 @@ class WorkbenchService:
         roots = list(worktree_runner.workspace_directory_index(self.root).values())
         active = next((r for r in roots if Path(r["path"]) == store.project),
                       {"name": store.project.name, "path": str(store.project)})
+        hosts, pool, pending = store.display_pool()
         return dict(active_project=active,
-                    projects=roots, hosts=store.hosts(), pool=store.pool(),
+                    projects=roots, hosts=hosts, pool=pool, pool_refresh_pending=pending,
                     runs=store.list_runs(), worktrees=worktree_runner.list_task_worktrees(store.project),
                     memory_counts=counts, context_status=archive_status)
 
     def has_running(self):
-        if self.dialogue_cancellations:
-            return True
-        if any(ctx["agy"].is_busy() for ctx in list(self.projects.values())):
+        with self.lock:
+            if self.dialogue_cancellations:
+                return True
+            projects = list(self.projects.values())
+        if any(ctx["agy"].is_busy() for ctx in projects):
             return True
         return any(any(s["state"] in ("running", "reviewing") for s in run["stages"])
-                   for ctx in self.projects.values() for run in ctx["store"].list_runs())
+                   for ctx in projects for run in ctx["store"].list_runs())
 
     def shutdown(self):
-        with self.lock:
+        with self.project_lock, self.lock:
+            if self._shutdown_done:
+                return
+            self._shutdown_done = True
             for event in self.dialogue_cancellations:
                 event.set()
-        for ctx in list(self.projects.values()):
+            projects = list(self.projects.values())
+        with self.network_lock:
+            if self.manages_desktop_services:
+                from workbuddy_gateway import stop_desktop_gateway
+                from magpie_offline import stop_compatible_service
+                stop_desktop_gateway(owned_only=True)
+                stop_compatible_service()
+        for ctx in projects:
             ctx["bus"].close()
-        for ctx in list(self.projects.values()):
+        for ctx in projects:
             ctx["agy"].stop()
             ctx["terminal"].shutdown()
             ctx["runs"].shutdown()
@@ -189,16 +216,19 @@ class WorkbenchService:
             return {}
         if path == "network/harness-keys" and method in ("GET", "POST"):
             import harness_keys
-            with self.lock:
+            with self.network_lock:
                 return harness_keys.status() if method == "GET" else harness_keys.save(data)
         if path == "network/compatible/start" and method == "POST":
             from magpie_offline import start_compatible_service
-            with self.lock:
+            with self.network_lock:
+                if self._shutdown_done:
+                    raise ValueError("工作台正在关闭")
+                self.manages_desktop_services = True
                 start_compatible_service()
             return dict(ready=True)
         if path == "network/compatible" and method in ("GET","POST"):
             from compatible_endpoint import state, save
-            with self.lock:
+            with self.network_lock:
                 return state() if method=="GET" else save(data.get("kind"),data.get("port"),data.get("key"))
         if path == "network/client-routes" and method in ("GET", "POST"):
             from desktop_routes import client_routes, apply_client
@@ -206,7 +236,7 @@ class WorkbenchService:
                 return client_routes()
             if "model" not in data:
                 raise ValueError("请选择型号或原生线路")
-            with self.lock:
+            with self.network_lock:
                 return apply_client(data.get("client"), data["model"])
         if path == "network/client-models" and method == "GET":
             from desktop_routes import route_models
@@ -227,7 +257,7 @@ class WorkbenchService:
             return dict(models=route_models())
         if path == "network/antigravity" and method in ("GET", "POST"):
             from desktop_routes import route_state, switch_route
-            with self.lock:
+            with self.network_lock:
                 if method == "POST" and "model" not in data:
                     raise ValueError("缺少线路选项")
                 return route_state() if method == "GET" else switch_route(data["model"])
@@ -235,16 +265,23 @@ class WorkbenchService:
             from first_use import network_state, save_network
             service_notice = ""
             if method == "POST":
-                with self.lock:
+                with self.network_lock:
                     save_network(data.get("mode"), data.get("port"), data.get("gateway"))
                     if data["gateway"]:
-                        from first_use import APP
-                        subprocess.Popen([str(APP / ".runtime/venv/Scripts/pythonw.exe"), str(APP / "launch.py"),
-                                          "--start-services"], cwd=APP, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                        from workbuddy_gateway import start_desktop_gateway, wait_for_gateway_binding
+                        if self._shutdown_done:
+                            raise ValueError("工作台正在关闭")
+                        self.manages_desktop_services = True
+                        service_notice = wait_for_gateway_binding(start_desktop_gateway())
                     else:
                         from workbuddy_gateway import stop_desktop_gateway
                         service_notice = stop_desktop_gateway()
-            settings, warning = network_state()
+                    settings, warning = network_state()
+            else:
+                settings, warning = network_state()
+                if settings.get("gateway"):
+                    from workbuddy_gateway import desktop_gateway_notice
+                    service_notice = desktop_gateway_notice()
             return dict(settings=settings, warning=warning or service_notice, gateway_url="http://127.0.0.1:18779")
         if path == "usage/companies/today" and method == "GET":
             return self.company_usage.today()
@@ -269,7 +306,7 @@ class WorkbenchService:
             requested = data.get("project")
             if not isinstance(requested, str):
                 raise ValueError("缺少连接器绑定目录。")
-            with self.lock:
+            with self.project_lock:
                 project = next((Path(r["path"]) for r in self.roots() if Path(r["path"]) == Path(requested)), None)
                 if project is None:
                     raise TaskProjectConflict("此项目未登记到当前个人中台。")
@@ -462,18 +499,25 @@ class WorkbenchService:
                 if not selected:
                     return dict(ok=False, cancelled=True, error="已取消选择")
             selected = _validated_project(selected)
-            with self.lock:
-                target_store = self.context(selected)["store"]
+            with self.project_lock:
+                target = self.projects.get(str(selected))
+                if target is None:
+                    target = self.context(selected)
+                else:
+                    target["runs"].reopen()
+                target_store = target["store"]
                 from project_setup import setup
                 registration = setup(self.root, target_store)
                 roots = worktree_runner.add_workspace_root(self.root, selected)
-                self.active_project = selected
+                recover_stage_context(selected)
+                with self.lock:
+                    self.active_project = selected
             if self.connect_claude_projects:
                 self.connect_claude_projects([selected])
             active = next(r for r in roots if Path(r["path"]) == selected)
             return dict(active_project=active, projects=roots, clients=registration)
         if path in ("projects/remove", "projects/open") and method == "POST":
-            with self.lock:
+            with self.project_lock:
                 target = Path(data.get("path") or "")
                 index = worktree_runner.workspace_directory_index(self.root)
                 if target not in index:
@@ -485,7 +529,9 @@ class WorkbenchService:
                     return dict(path=str(target))
                 roots = worktree_runner.remove_workspace_root(self.root, target)
                 if self.active_project == target:
-                    self.active_project = next((p for p in target.parents if p in index and index[p]["available"]), self.root)
+                    fallback = next((p for p in target.parents if p in index and index[p]["available"]), self.root)
+                    with self.lock:
+                        self.active_project = fallback
                 return dict(projects=roots, active_project=self.active())
         if method == "POST" and (path == "runs" or path.startswith("runs/")):
             if data.get("expected_project", str(store.project)) != str(store.project):
@@ -572,7 +618,9 @@ class WorkbenchService:
                 return import_selected(store, data.get("paths"))
             from project_setup import setup
             from claude_connection import register_projects
-            with self.lock:
+            with self.project_lock:
+                if store.project != self.active_project:
+                    raise TaskProjectConflict("项目已切换，请重新打开项目记忆")
                 clients = setup(self.root, store)
                 clients["claude-code"] = register_projects(self.root, [store.project])[str(store.project)]
             from project_connector import Exchange
@@ -580,8 +628,8 @@ class WorkbenchService:
             return dict(clients=clients, reads=Exchange(store.project).memory_reads(), project=str(store.project), priority=enabled(store.project))
         if path == "memory/priority" and method == "POST":
             from project_memory_priority import change
-            with self.lock:
-                if data.get("project") != str(store.project) or type(data.get("enabled")) is not bool:
+            with self.project_lock:
+                if self.active_project != store.project or data.get("project") != str(store.project) or type(data.get("enabled")) is not bool:
                     raise ValueError("请核对当前项目和记忆优先设置")
                 return dict(enabled=change(store.project,data["enabled"]))
         if path == "memory/merge-public" and method in ("GET","POST"):
@@ -593,7 +641,10 @@ class WorkbenchService:
                 raise ValueError("请选择预览中的记忆")
             return merge(store,values["ids"] if method=="POST" else None)
         if path == "memory/mutate" and method == "POST":
-            return store.memory_mutate(data, authenticated=True)
+            with self.lock:
+                if data.get("project") != str(store.project) or self.active_project != store.project:
+                    raise TaskProjectConflict("请切回记忆所属项目，再重新操作。")
+                return store.memory_mutate(data, authenticated=True)
         if (path, method) in {("memory/private", "GET"), ("memory/private", "POST")}:
             params = query if method == "GET" else data
             if params.get("project") != str(store.project):
@@ -726,7 +777,8 @@ def create_app(project, *, auth_nonce=None, runner_override=None, hosts_override
         worker = threading.Thread(target=scheduled_projects, args=(service, stop), daemon=True, name="history-retention")
         worker.start()
         try:
-            yield
+            with getattr(app.state, "desktop_chat", nullcontext()):
+                yield
         finally:
             stop.set()
             await run_in_threadpool(worker.join)
@@ -764,7 +816,7 @@ def create_app(project, *, auth_nonce=None, runner_override=None, hosts_override
         last_id = request.headers.get("last-event-id", "")
         if last_id and not last_id.isdecimal():
             return JSONResponse(dict(ok=False, error="事件游标格式错误"), status_code=400)
-        ctx = service.context()
+        ctx = await run_in_threadpool(service.context)
 
         def snapshot():
             return dict(runs=ctx["store"].list_runs(), terminal=ctx["terminal"].status("default"))
@@ -812,7 +864,16 @@ def create_app(project, *, auth_nonce=None, runner_override=None, hosts_override
             provided = request.cookies.get("wb_asset_nonce", "")
         trusted_origin = f"{request.url.scheme}://{request.url.netloc}"
         expected_key = auth_nonce
-        if request.url.path == "/api/v6/agy/agent" and request.method == "POST" and not origin:
+        if request.url.path == desktop_chat_bridge.CHAT_PATH and request.method == "HEAD":
+            challenge = request.headers.get("x-wb-challenge", "")
+            peer = request.client
+            if (host != "127.0.0.1" or origin is not None or not peer or peer.host != "127.0.0.1"
+                    or "x-forwarded-for" in request.headers or len(challenge) != 32
+                    or any(c not in "0123456789abcdef" for c in challenge)):
+                return Response(status_code=403)
+            proof = desktop_chat_bridge.instance_proof(app.state.chat_key, challenge, peer.port)
+            return Response(status_code=204, headers={"X-WB-Proof": proof, "Cache-Control": "no-store"})
+        if request.url.path == desktop_chat_bridge.CHAT_PATH and request.method == "POST" and not origin:
             provided = request.headers.get("x-wb-chat") or ""
             expected_key = app.state.chat_key
         if host != "127.0.0.1" or (origin and origin != trusted_origin) or not secrets.compare_digest(
@@ -830,16 +891,20 @@ def create_app(project, *, auth_nonce=None, runner_override=None, hosts_override
 
 class ServerHandle:
     """Reserve the listening socket before the UI loads; no free-port race."""
-    def __init__(self, project, *, port=0, **kwargs):
+    def __init__(self, project, *, port=0, desktop_chat=False, **kwargs):
         self.app = create_app(project, **kwargs)
         self.auth_nonce = self.app.state.auth_nonce
         self.socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.socket.bind(("127.0.0.1", port))
         self.socket.listen(128)
         self.port = self.socket.getsockname()[1]
+        if desktop_chat:
+            self.app.state.service.manages_desktop_services = True
+            self.app.state.desktop_chat = desktop_chat_bridge.DesktopPublication(self.port, self.app.state.chat_key)
         # pythonw (the desktop shortcut) has no stdout/stderr for isatty().
         config = uvicorn.Config(self.app, host="127.0.0.1", port=self.port, log_level="warning",
-                                access_log=False, use_colors=False)
+                                access_log=False, use_colors=False,
+                                loop="windows_http_loop:create_loop" if os.name == "nt" else "auto")
         self.server = uvicorn.Server(config)
         self.thread = threading.Thread(target=self.server.run, kwargs={"sockets": [self.socket]}, daemon=True)
 
@@ -847,11 +912,18 @@ class ServerHandle:
         self.thread.start()
         return self
 
+    def request_stop(self):
+        try:
+            if publication := getattr(self.app.state, "desktop_chat", None):
+                publication.close()
+        finally:
+            self.server.should_exit = True
+            self.app.state.service.shutdown()
+
     def stop(self):
-        self.app.state.service.shutdown()
-        self.server.should_exit = True
+        self.request_stop()
         if self.thread.is_alive():
-            self.thread.join(5)
+            self.thread.join()
         self.socket.close()
 
     shutdown = stop

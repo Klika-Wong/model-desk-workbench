@@ -1,4 +1,4 @@
-import { uiText, uiLocale } from '../i18n';
+import { uiError, uiText, uiLocale } from '../i18n';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { FileText, RefreshCw, Link2, PanelRightClose } from 'lucide-react';
 import { enc, request, readLocal, saveLocal } from '../api/client';
@@ -30,7 +30,7 @@ function CooperativeBenefits({project, selected, select, discuss, focusRequest}:
       picker.current.scrollIntoView({block:'nearest'});
     }
   }, [tasks, focusRequest]);
-  if (error) return <p role="alert">{error}</p>;
+  if (error) return <p role="alert">{uiError(error)}</p>;
   if (!tasks?.length) return <p className="muted">{tasks ? uiText('此项目暂无协作任务。') : uiText('正在读取协作任务…')}</p>;
   return <section><label>{uiText("协作任务收益")}<select ref={picker} aria-label={uiText("查看协作任务收益")} value={selected} onChange={e => select(e.target.value)}>
     <option value="">{uiText("选择任务")}</option>{tasks.map(t => <option key={t.id} value={t.id}>{t.title}</option>)}
@@ -49,8 +49,16 @@ export default function WorkspaceHub({active, chatOpen, openChat, closeChat, ope
   const { data, act } = useWorkbench();
   const [info, setInfo] = useState<Overview | null>(null), [path, setPath] = useState(''), [selected, setSelected] = useState<Source | null>(null);
   const [files, setFiles] = useState<{ path: string; size: number; archive: boolean }[]>([]), [preview, setPreview] = useState(''), [busy, setBusy] = useState(false);
-  const load = useCallback(async () => setInfo(await request<Overview>('/workspace')), []);
-  useEffect(() => { if (data?.active_project.path) void act(load); }, [act, load, data?.active_project.path]);
+  const load = useCallback(async (signal?: AbortSignal) => {
+    const next = await request<Overview>('/workspace', undefined, signal);
+    if (!signal?.aborted) setInfo(next);
+  }, []);
+  useEffect(() => {
+    if (!data?.active_project.path) return;
+    const ctrl = new AbortController();
+    void load(ctrl.signal).catch(e => { if (!ctrl.signal.aborted) void act(() => Promise.reject(e)); });
+    return () => ctrl.abort();
+  }, [act, load, data?.active_project.path]);
   const sectionKey = 'hub-section:' + (data?.active_project.path || '');
   const [section, setSection] = useState(() => readLocal(sectionKey, '项目文档'));
   const [resourceView, setResourceView] = useState<'skills' | 'magpie' | 'calls' | 'tasks'>('skills');
@@ -62,6 +70,8 @@ export default function WorkspaceHub({active, chatOpen, openChat, closeChat, ope
     if (id !== undefined) { setChatTask(id); saveLocal(chatKey, id); }
   }
   const [draft, setDraft] = useState('');
+  const guideCtrl = useRef<AbortController | null>(null);
+  useEffect(() => () => { guideCtrl.current?.abort(); }, [data?.active_project.path]);
   const [focusRequest, requestFocus] = useState(0);
   const [narrow, setNarrow] = useState(() => typeof matchMedia !== 'undefined' && matchMedia('(max-width: 1119px)').matches);
   useEffect(() => {
@@ -144,7 +154,7 @@ export default function WorkspaceHub({active, chatOpen, openChat, closeChat, ope
           <p className="small muted">{s.path}{!s.exists && uiText('（路径缺失）')}</p>
           {s.native_status && <p className="small muted">{s.native_status === 'registered' ? (uiText("OpenCode 原生引用：") + (s.alias)) : uiText('OpenCode 有现存 JSONC 配置，合并片段已写入 .workbench/opencode-reference.json。')}</p>}
         </article>)}</div>
-        {selected && <div className="source-browser"><strong>{selected.name}{uiText(" / 原文件")}</strong><div className="source-files scroll">{files.map(f => <button key={f.path} disabled={f.archive} onClick={() => readSource(selected, f.path)}>{f.path}<span>{f.archive ? uiText('快照包') : `${f.size.toLocaleString()} B`}</span></button>)}</div>
+        {selected && <div className="source-browser"><strong>{selected.name}{uiText(" / 原文件")}</strong><div className="source-files scroll">{files.map(f => <button key={f.path} disabled={f.archive} onClick={() => readSource(selected, f.path)}>{f.path}<span>{f.archive ? uiText('快照包') : `${f.size.toLocaleString(uiLocale())} B`}</span></button>)}</div>
           {preview && <pre className="source-preview scroll select-text">{preview}</pre>}</div>}
       </section>
     </div>
@@ -152,14 +162,21 @@ export default function WorkspaceHub({active, chatOpen, openChat, closeChat, ope
       const open = e.currentTarget.open;
       setGuideOpen(open);
       const project = data?.active_project.path;
-      if (open && !guide && project) void act(async () => setGuide((await request<{content: string}>(`/workspace/guide?project=${enc(project)}`)).content));
+      if (open && !guide && project) {
+        guideCtrl.current?.abort();
+        const ctrl = new AbortController();
+        guideCtrl.current = ctrl;
+        void request<{content: string}>(`/workspace/guide?project=${enc(project)}`, undefined, ctrl.signal)
+          .then(res => { if (!ctrl.signal.aborted) setGuide(res.content); })
+          .catch(e => { if (!ctrl.signal.aborted) void act(() => Promise.reject(e)); });
+      }
     }}>
       <summary>{uiText("工作台功能与目录")}</summary>
       {guideOpen && <ProjectDocument content={guide || '正在读取…'}/>}
     </details>
     <section hidden={section !== '记录来源'} className="record-inventory"><div className="section-heading"><h2>{uiText("记录来源核对")}</h2><span className="small muted">{uiText("脚本只读计数，原库保持原位")}</span></div>
       {info?.inventory.map(item => <details className="inventory-record" key={item.path}><summary>{item.path}</summary><div className="row wrap">{Object.entries(item.counts).map(([label, count]) => <span key={label}>{uiText(label)}：<strong>{count == null ? uiText('未找到或未识别') : count}</strong></span>)}</div>{item.errors.map(e => <p key={e} className="small danger">{uiText(e)}</p>)}</details>)}
-      {info?.migrations?.map((r,i) => <details key={i}><summary>{uiText("迁移收据 ·")}{new Date(r.at).toLocaleDateString(uiLocale())}</summary>{Object.entries(r.counts).map(([key,value]) => <p key={key}>{({calls:'调用',feedback:'反馈',memory:'记忆事件'} as Record<string,string>)[key]}{uiText(" · 已导入")}{value.imported ?? value.imported_events ?? uiText('未知')}{uiText(" · 冲突")}{value.conflicts ?? uiText('未知')}</p>)}<p>{uiText("归档任务")}{r.archived_tasks ?? uiText('未知')}{uiText(" 条")}</p></details>)}
+      {info?.migrations?.map((r,i) => <details key={i}><summary>{uiText("迁移收据 ·")}{new Date(r.at).toLocaleDateString(uiLocale())}</summary>{Object.entries(r.counts).map(([key,value]) => <p key={key}>{uiText(({calls:'调用',feedback:'反馈',memory:'记忆事件'} as Record<string,string>)[key]) || key}{uiText(" · 已导入")}{value.imported ?? value.imported_events ?? uiText('未知')}{uiText(" · 冲突")}{value.conflicts ?? uiText('未知')}</p>)}<p>{uiText("归档任务")}{r.archived_tasks ?? uiText('未知')}{(uiLocale()==='en' ? uiText(' 条归档记录') : ' 条')}</p></details>)}
     </section>
     </div>
     {chatOpen && narrow && <button className="chat-backdrop" aria-label={uiText("收起对话并返回阅读")} onClick={returnToReading}/>}

@@ -1,4 +1,4 @@
-import { uiText } from '../i18n';
+import { uiLocale, uiText } from '../i18n';
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, ArrowRight, Boxes, ChevronLeft, ChevronRight, Download, Plus, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import { refreshUsage } from '../api/nativeUsage';
@@ -11,8 +11,49 @@ import CollaborationMap from './CollaborationMap';
 const metrics = [['output_tokens', '输出 Token'], ['input_tokens', '输入 Token'], ['reasoning_tokens', '推理 Token'], ['requests', '请求数'], ['duration_ms', '耗时']];
 export default function PoolMetering({ useModel, policy }: { useModel: (entry: PoolEntry) => void; policy:boolean }) {
   const {data,act,refresh}=useWorkbench();
-  const [workflow,setWorkflow]=useState<Workflow|null>(null),[busy,setBusy]=useState(false);
-  useEffect(()=>setWorkflow(data?.pool.workflow || null),[data?.pool.workflow]);
+  const serverWorkflow = data?.pool.workflow;
+  const [draft, setDraft] = useState<Partial<Omit<Workflow, 'max_model_calls' | 'task_budget_cny' | 'daily_budget_cny'>> &
+    Partial<Record<'max_model_calls' | 'task_budget_cny' | 'daily_budget_cny', string>>>({});
+  const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState<{source: Workflow; value: Workflow} | null>(null);
+  const baseline = saved && saved.source === serverWorkflow ? saved.value : serverWorkflow;
+  const workflow = baseline && { ...baseline, ...draft };
+  const limits = [
+    ['max_model_calls', '每日调用上限'],
+    ['task_budget_cny', '单任务预算 ¥'],
+    ['daily_budget_cny', '每日预算 ¥'],
+  ] as const;
+  function limitEnabled(key: typeof limits[number][0]) {
+    return workflow?.enabled && (key === 'max_model_calls' ? workflow.enforce_model_call_limit : workflow.enforce_paid_budget);
+  }
+  const invalid = limits.some(([key]) => {
+    if (!limitEnabled(key) || draft[key] === undefined) return false;
+    const n = Number(draft[key]);
+    return !draft[key]?.trim() || !Number.isFinite(n) || n < 0 || (key === 'max_model_calls' && !Number.isSafeInteger(n));
+  });
+  const dirty = Object.keys(draft).length > 0;
+
+  async function saveWorkflow() {
+    if (!serverWorkflow || invalid || !dirty || busy) return;
+    const settings: Record<string, unknown> = { ...draft };
+    for (const [key] of limits) {
+      if (!limitEnabled(key)) delete settings[key];
+      else if (draft[key] !== undefined) settings[key] = Number(draft[key]);
+    }
+    setBusy(true);
+    try {
+      const result = await act(() => request<{workflow: Workflow}>('/pool/workflow', {
+        ...settings, project: data?.active_project.path,
+      }), '工作流门禁已保存');
+      if (result) {
+        setSaved({source: serverWorkflow, value: result.workflow});
+        setDraft({});
+        await refresh();
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
   const update:SaveModel=async fields=>{
     const {id,host,model,tier,default_effort,account_ref,priority,enabled}=fields;
     return !!await act(async()=>{
@@ -21,7 +62,27 @@ export default function PoolMetering({ useModel, policy }: { useModel: (entry: P
     },'已更新项目模型');
   };
   if(!policy)return <ModelHosts save={update} useModel={useModel}/>;
-  return <div className="policy-view"><CollaborationMap/><section>{workflow && <div className="workflow-panel"><div className="section-heading"><strong><ShieldCheck size={15}/>{uiText("工作流门禁")}</strong><Badge state={workflow.enabled ? 'active' : 'discarded'}/></div><div className="workflow-switches">{([['enabled', '启用工作流'], ['paid_allowed', '允许付费模型'], ['enforce_model_call_limit', '启用调用次数上限'], ['enforce_paid_budget', '启用付费预算门禁']] as const).map(([key, label]) => <label key={key}>{uiText(label)}<input type="checkbox" role="switch" checked={workflow[key]} onChange={e => setWorkflow({ ...workflow, [key]: e.target.checked })}/></label>)}</div><div className="row spread small"><span className="muted">{uiText("今日实测调用")}</span><span className="mono">{number(workflow.today_calls_actual)} / {workflow.max_model_calls}</span></div><div className="progress-track"><i style={{ width: `${Math.min(100, ((workflow.today_calls_actual || 0) / Math.max(1, workflow.max_model_calls)) * 100)}%` }}/></div><div className="form-grid">{([['max_model_calls', '每日调用上限'], ['task_budget_cny', '单任务预算 ¥'], ['daily_budget_cny', '每日预算 ¥']] as const).map(([key, label]) => <label key={key}>{uiText(label)}<input type="number" disabled={!workflow.enabled || (key==='max_model_calls' ? !workflow.enforce_model_call_limit : !workflow.enforce_paid_budget)} min={0} step={key === 'max_model_calls' ? 1 : 0.1} value={workflow[key]} onChange={e => setWorkflow({ ...workflow, [key]: Math.max(0, Number(e.target.value)) })}/></label>)}<label>{uiText("模型范围")}<select value={workflow.model_scope} onChange={e => setWorkflow({ ...workflow, model_scope: e.target.value })}><option value="all">{uiText("全部模型")}</option><option value="paid_only">{uiText("仅付费模型")}</option></select></label></div><div className="settings-actions"><button disabled={busy || !data?.pool.workflow} onClick={() => setWorkflow(data?.pool.workflow || null)}>{uiText("还原未保存修改")}</button><button className="primary" disabled={busy} onClick={async () => { setBusy(true); await act(async () => { const { today_calls_actual, today_tokens_actual, ...settings } = workflow; await request('/pool/workflow', {...settings, project:data?.active_project.path}); await refresh(); }, '工作流门禁已保存'); setBusy(false); }}>{uiText("保存门禁设置")}</button></div></div>}</section></div>;
+  return <div className="policy-view"><CollaborationMap/><section>{workflow && <div className="workflow-panel">
+    <div className="section-heading"><strong><ShieldCheck size={15}/>{uiText("工作流门禁")}</strong>
+      <Badge state={workflow.enabled ? 'active' : 'discarded'}/></div>
+    <div className="workflow-switches">{([['enabled', '启用工作流'], ['paid_allowed', '允许付费模型'],
+      ['enforce_model_call_limit', '启用调用次数上限'], ['enforce_paid_budget', '启用付费预算门禁']] as const).map(([key, label]) =>
+      <label key={key}>{uiText(label)}<input type="checkbox" role="switch" disabled={busy} checked={workflow[key]}
+        onChange={e => setDraft({...draft, [key]: e.target.checked})}/></label>)}</div>
+    <div className="row spread small"><span className="muted">{uiText("今日实测调用")}</span>
+      <span className="mono">{number(workflow.today_calls_actual)} / {workflow.max_model_calls === '' ? '—' : workflow.max_model_calls}</span></div>
+    <div className="progress-track"><i style={{width: Math.min(100, (workflow.today_calls_actual || 0) / Math.max(1, Number(workflow.max_model_calls) || 1) * 100) + '%'}}/></div>
+    <div className="form-grid">{limits.map(([key, label]) => <label key={key}>{uiText(label)}
+      <input type="number" disabled={busy || !limitEnabled(key)}
+        min={0} step={key === 'max_model_calls' ? 1 : 'any'} value={workflow[key] ?? ''}
+        onChange={e => setDraft({...draft, [key]: e.target.value})}/></label>)}
+      <label>{uiText("模型范围")}<select disabled={busy} value={workflow.model_scope}
+        onChange={e => setDraft({...draft, model_scope: e.target.value})}>
+        <option value="all">{uiText("全部模型")}</option><option value="paid_only">{uiText("仅付费模型")}</option></select></label></div>
+    {invalid && <p role="status">{uiText("请输入非负预算金额和非负整数调用上限。")}</p>}
+    <div className="settings-actions"><button disabled={busy || !dirty} onClick={() => setDraft({})}>{uiText("还原未保存修改")}</button>
+      <button className="primary" disabled={busy || !dirty || invalid} onClick={saveWorkflow}>{uiText("保存门禁设置")}</button></div>
+  </div>}</section></div>;
 }
 function localDate(date: Date) { return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`; }
 export function UsageMeter() {
@@ -77,8 +138,9 @@ export function HourChart({ hours, groups, onHour, estimated=false, metricLabel 
     {metricLabel && peakHour>=0 && <p className="chart-peak">{estimated?uiText('估算峰值'):uiText('已计量峰值')} · {hourText(peakHour)}–{String(peakHour).padStart(2,'0')}:59 · {uiText(metricLabel)} {number(peakValue)}</p>}
     <svg viewBox="0 0 760 170" aria-label={uiText("24 小时模型用量曲线")} role="img" onDoubleClick={()=>{if(hover!==null)onHour?.(hover);}} onMouseMove={e => { const rect = e.currentTarget.getBoundingClientRect(); setHover(Math.max(0, Math.min(23, Math.round(((e.clientX - rect.left) / rect.width * 760 - 40) / 690 * 23)))); }}>{[0, .5, 1].map(v => <g key={v}><line x1="40" x2="730" y1={y(v * max)} y2={y(v * max)} className="chart-grid"/><text x="32" y={y(v * max) + 4} textAnchor="end">{v === 0 ? '0' : Intl.NumberFormat('en', { notation: 'compact' }).format(max * v)}</text></g>)}{[0, 4, 8, 12, 16, 20, 23].map(h => <text key={h} x={x(h)} y="163" textAnchor="middle">{String(h).padStart(2, '0')}:00</text>)}{series.map(g => { const segments: Point[][] = []; let current: Point[] = []; g.values.forEach((v, hour) => { if (v == null) { if (current.length) segments.push(current); current = []; } else current.push({ x: x(hour), y: y(v) }); }); if (current.length) segments.push(current); return <g key={g.key}>{segments.map((points, i) => <path key={i} d={smoothPath(points)} fill="none" stroke={g.color} strokeDasharray={g.dash} strokeWidth="2"/>)}{g.values.map((v, h) => v == null ? null : <circle key={h} cx={x(h)} cy={y(v)} r={hover === h ? 4 : 2} fill={g.color}/>)}</g>; })}{hover !== null && <line x1={x(hover)} x2={x(hover)} y1="12" y2="142" className="chart-crosshair"/>}{!series.some(g => g.values.some(v => v != null)) && <text x="385" y="80" textAnchor="middle">{estimated?uiText("暂无逐时估算"):uiText("暂无实测逐时数据")}{uiText(" · 空白时段保留")}</text>}</svg>{hover !== null && <div className="chart-tooltip" style={{ left: `${Math.min(65, hover / 23 * 80)}%` }}><strong>{String(hover).padStart(2, '0')}:00–{String(hover).padStart(2, '0')}:59</strong>{!ranked.length && <div>{uiText("该小时无记录")}</div>}{ranked.map(g=>{
     const bucket = g.buckets.get(hover)!;
-    const missing = number(bucket.missing)+' 条'+(estimated?'无估算':'未计量');
-    const value = bucket.value===null ? missing : number(bucket.value)+(bucket.missing?'（'+missing+'）':'');
+    const missing = number(bucket.missing)+uiText(estimated?' 条无估算':' 条未计量');
+    const note = uiLocale()==='en' ? ' ('+missing+')' : '（'+missing+'）';
+    const value = bucket.value===null ? missing : number(bucket.value)+(bucket.missing?note:'');
     return <div key={g.key}><i style={{background:g.color}}/>{g.model}<span>{value}</span></div>;
   })}</div>}</div>;
 }

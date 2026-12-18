@@ -686,8 +686,9 @@ class MemoryCleanPanel(QWidget):
     def _query_finished(self, job, generation, entries, error):
         # loaded is emitted just before run returns; do not destroy a live thread.
         job.wait()
-        if self._query_job is job:
-            self._query_job = None
+        if self._query_job is not job:
+            return
+        self._query_job = None
         if generation != self._query_generation or Path(job.project).resolve() != Path(self.project_getter()).resolve():
             self.refresh_all()
             return

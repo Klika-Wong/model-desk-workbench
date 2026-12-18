@@ -82,10 +82,11 @@ async def relay(request):
     if request.headers.get("host") != f"127.0.0.1:{PORT}" or request.headers.get("origin"):
         return failure(403, "permission_error", "仅接受本机客户端")
     supplied = request.headers.get("x-api-key") or request.headers.get("authorization", "").removeprefix("Bearer ")
-    if not hmac.compare_digest(supplied.encode(), relay_key().encode()):
+    expected_key = await run_in_threadpool(relay_key)
+    if not hmac.compare_digest(supplied.encode(), expected_key.encode()):
         return failure(401, "authentication_error", "需要本机网关凭据")
     from first_use import gateway_disabled
-    if not getattr(app.state, "standalone", False) and gateway_disabled():
+    if not getattr(app.state, "standalone", False) and await run_in_threadpool(gateway_disabled):
         return failure(503, "api_error", "本机模型网关已在设置中关闭")
     if request.url.path == "/workbuddy/desktop-models":
         return JSONResponse(await run_in_threadpool(desktop_models))
@@ -97,7 +98,7 @@ async def relay(request):
         return unavailable
     if request.method == "POST":
         try:
-            authorize()
+            await run_in_threadpool(authorize)
         except ValueError as exc:
             return failure(403, "permission_error", str(exc))
     headers = {k: request.headers[k] for k in ("anthropic-version", "anthropic-beta", "content-type", "content-length", "accept")
@@ -107,19 +108,21 @@ async def relay(request):
     try:
         from compatible_endpoint import local_key
         from urllib.parse import urlsplit
-        key = magpie_key() if base == MAGPIE else local_key(urlsplit(base).port)
+        key = await run_in_threadpool(
+            lambda: magpie_key() if base == MAGPIE else local_key(urlsplit(base).port)
+        )
         if key:
             headers["x-api-key"] = key
-    except (ValueError,OSError,pywintypes.error):
+    except (ValueError, OSError, pywintypes.error):
         return failure(503, "api_error", "本机上游凭据不可用")
-    client = httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(180, connect=8))
+    client = await run_in_threadpool(httpx.AsyncClient, trust_env=False, timeout=httpx.Timeout(180, connect=8))
     try:
         req = client.build_request(request.method, base + request.url.path, params=request.query_params.multi_items(),
                                    headers=headers, content=request.stream() if request.method == "POST" else None)
         result = await client.send(req, stream=True)
     except httpx.RequestError as exc:
         from network_monitor import issue
-        issue("relay",type(exc).__name__)
+        await run_in_threadpool(issue, "relay", type(exc).__name__)
         await client.aclose()
         return failure(502, "api_error", "WorkBuddy 上游连接失败")
     except BaseException:
@@ -127,10 +130,15 @@ async def relay(request):
         raise
     if result.status_code >= 400:
         from network_monitor import issue
-        issue("relay","upstream_response",result.status_code)
+        await run_in_threadpool(issue, "relay", "upstream_response", result.status_code)
     async def body():
-        async for block in result.aiter_bytes():
-            yield block
+        try:
+            async for block in result.aiter_bytes():
+                yield block
+        except httpx.HTTPError as exc:
+            from network_monitor import issue
+            await run_in_threadpool(issue, "relay", type(exc).__name__)
+            raise  # Terminate the downstream stream without signalling a clean EOF.
 
     passed = {k: result.headers[k] for k in ("content-type", "request-id", "retry-after") if k in result.headers}
     async def stream(scope, receive, send):
@@ -149,10 +157,11 @@ def magpie_key():
 
 def desktop_models():
     picker = Path(__file__).with_name("workbuddy_gui.py")
-    python = ROOT / ".runtime/venv/Scripts/python.exe"
+    venv_python = ROOT / ".runtime/venv/Scripts/python.exe"
+    python = str(venv_python) if venv_python.is_file() else sys.executable
     try:
-        result = subprocess.run([str(python), str(picker), "list"], capture_output=True,
-                                timeout=15, creationflags=subprocess.CREATE_NO_WINDOW)
+        result = subprocess.run([python, str(picker), "list"], capture_output=True,
+                                timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         return {"source": "desktop", **json.loads(result.stdout)}
     except subprocess.TimeoutExpired:
         return {"source": "desktop", "state": "picker_timeout"}
@@ -229,7 +238,72 @@ def _event_prefix():
     return "Local\\ModelDeskGateway-" + hashlib.sha256(identity.encode()).hexdigest()
 
 
-def stop_desktop_gateway():
+_desktop_process = None
+_desktop_lock = threading.Lock()
+
+
+def gateway_exit_notice(code):
+    if code == 2:
+        return "本机网关端口已被占用，请检查已有监听程序。"
+    return "本机网关启动失败，请检查网关配置。" if code else ""
+
+
+def gateway_binding_exists():
+    try:
+        event = win32event.OpenEvent(win32con.SYNCHRONIZE, False, _event_prefix() + "-bound")
+    except pywintypes.error as exc:
+        if exc.winerror != winerror.ERROR_FILE_NOT_FOUND:
+            raise
+        return False
+    event.Close()
+    return True
+
+
+def wait_for_gateway_binding(process, timeout=8):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        code = process.poll()
+        notice = gateway_exit_notice(code)
+        if notice:
+            return notice
+        if gateway_binding_exists():
+            return ""
+        if code is not None:
+            return "桌面网关已经退出，当前未确认可用的网关实例。"
+        time.sleep(.05)
+    return "尚未确认桌面网关已绑定端口，请检查网关状态。"
+
+
+def desktop_gateway_notice():
+    with _desktop_lock:
+        code = _desktop_process.poll() if _desktop_process is not None else None
+    notice = gateway_exit_notice(code)
+    if notice:
+        return notice
+    if code is not None and not gateway_binding_exists():
+        return "桌面网关已经退出，当前未确认可用的网关实例。"
+    return ""
+
+
+def start_desktop_gateway():
+    from task_process import TaskProcess
+    global _desktop_process
+    with _desktop_lock:
+        if _desktop_process is None or _desktop_process.poll() is not None:
+            _desktop_process = TaskProcess(
+                [sys.executable, str(Path(__file__).resolve()), "serve"], cwd=ROOT,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return _desktop_process
+
+
+def stop_desktop_gateway(*, owned_only=False):
+    if owned_only:
+        with _desktop_lock:
+            if _desktop_process is not None:
+                _desktop_process.stop_windows_tree()
+        return ""
+
     prefix = _event_prefix()
     try:
         stopped = win32event.OpenEvent(win32con.SYNCHRONIZE, False, prefix + "-stopped")
@@ -254,6 +328,19 @@ def stop_desktop_gateway():
     return ""
 
 
+def _bind_gateway_socket():
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        sock.bind(("127.0.0.1", PORT))
+        sock.listen(128)
+        return sock
+    except OSError:
+        sock.close()
+        return None
+
+
 def serve(*, standalone=False):
     import uvicorn
     app.state.standalone = standalone
@@ -262,7 +349,13 @@ def serve(*, standalone=False):
                             proxy_headers=False, log_config=None)
     server = uvicorn.Server(config)
     if standalone:
-        server.run()
+        sock = _bind_gateway_socket()
+        if sock is None:
+            raise SystemExit("本机网关端口已被占用。请检查已开的网关或占用端口的程序。")
+        try:
+            server.run(sockets=[sock])
+        finally:
+            sock.close()
         return
 
     from first_use import network
@@ -276,16 +369,24 @@ def serve(*, standalone=False):
         try:
             if not network()["gateway"]:
                 return
+            sock = _bind_gateway_socket()
+            if sock is None:
+                raise SystemExit(2)
             def wait_for_stop():
                 win32event.WaitForSingleObject(stop, win32event.INFINITE)
                 server.should_exit = True
             watcher = threading.Thread(target=wait_for_stop, daemon=True)
             watcher.start()
             try:
-                server.run()
+                bound = win32event.CreateEvent(None, True, True, prefix + "-bound")
+                try:
+                    server.run(sockets=[sock])
+                finally:
+                    bound.Close()
             finally:
                 win32event.SetEvent(stop)
                 watcher.join()
+                sock.close()
         finally:
             stop.Close()
     finally:

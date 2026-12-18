@@ -6,7 +6,7 @@ import os
 import sys
 import tempfile
 from unittest import SkipTest, TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = Path(__file__).resolve().parents[1]
@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "桌面程序"))
 sys.path.insert(0, str(ROOT / "协作核心"))
 
 try:
+    from PySide6.QtCore import QThread
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QDialog, QInputDialog
 except ImportError as exc:
@@ -35,6 +36,35 @@ class DesktopStageTests(TestCase):
         self.addCleanup(self.window.close)
         self.panel = self.window.stages_panel
         self.window.task_tabs.setCurrentWidget(self.panel)
+
+    def test_close_defers_while_panel_threads_are_running(self):
+        import time
+        self.window.show()
+        single = QThread(self.window.tasks_panel)
+        scan = QThread(self.window.files_panel)
+        single.start()
+        scan.start()
+        try:
+            self.assertFalse(self.window.close())
+            single.quit()
+            self.assertTrue(single.wait(2000))
+            QTest.qWait(200)
+            self.assertTrue(self.window.isVisible())
+        finally:
+            for job in (single, scan):
+                job.quit()
+                self.assertTrue(job.wait(2000))
+        deadline = time.monotonic() + 5
+        while self.window.isVisible() and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(.025)
+        self.assertFalse(self.window.isVisible())
+
+    def test_superseded_memory_result_does_not_restart_current_query(self):
+        panel = self.window.memory_panel
+        with patch.object(panel, "refresh_all") as refresh:
+            panel._query_finished(Mock(), panel._query_generation - 1, [], None)
+        refresh.assert_not_called()
 
     def _new_goal(self):
         def fill(dialog):
@@ -62,15 +92,82 @@ class DesktopStageTests(TestCase):
             QTest.qWait(10)
         self.fail("stage job did not report completion")
 
+    def test_cancel_quiet_opencode_before_it_writes_to_project(self):
+        import time
+        from task_process import TaskProcess
+        from call_ledger import CallLedger
+
+        ctrl = StageController(self.root)
+        ctrl.create_goal("quiet", "quiet", [dict(
+            stage_id="s1", title="silent CLI", executor="opencode",
+            model="opencode-go/deepseek-v4.1-flash", effort="medium",
+            prompt="offline", expected_artifacts=[])])
+        self.panel.refresh_all()
+        script = ("from pathlib import Path\nimport time\nPath('started').touch()\n"
+                  "time.sleep(2)\nPath('late-write').touch()\n")
+        processes = []
+
+        def launch(_args, **kwargs):
+            proc = TaskProcess([sys.executable, "-c", script], **kwargs)
+            processes.append(proc)
+            return proc
+
+        with patch.object(stage_executors, "TaskProcess", launch), \
+             patch.object(stage_executors, "resolve_opencode_cli", return_value=sys.executable), \
+             patch("panels_stages.evaluate_dispatch", return_value={"allow": True}), \
+             patch.object(QInputDialog, "getMultiLineText", return_value=("stop", True)):
+            self._click("运行就绪阶段")
+            deadline = time.monotonic() + 8
+            try:
+                while not (self.root / "started").exists() and time.monotonic() < deadline:
+                    self.app.processEvents()
+                    time.sleep(.01)
+                self.assertTrue((self.root / "started").exists())
+                start = time.monotonic()
+                self._click("取消阶段…")
+            finally:
+                while self.panel.job is not None and time.monotonic() < deadline:
+                    self.app.processEvents()
+                    time.sleep(.01)
+            elapsed = time.monotonic() - start
+        self.assertIsNone(self.panel.job)
+        self.assertEqual(len(processes), 1)
+        self.assertIsNotNone(processes[0].poll())
+        reopened = StageController(self.root)
+        reopened.recover_after_restart()
+        goal = reopened.get_goal("quiet")
+        self.assertEqual(goal["stages"][0]["state"], "cancelled")
+        self.assertEqual([d["status"] for d in goal["dispatches"]], ["cancelled"])
+        self.assertFalse((self.root / "late-write").exists(), f"CLI wrote after stop ({elapsed:.3f}s)")
+        self.assertEqual([c["result"]["outcome"] for c in CallLedger(self.root).export()["calls"]],
+                         ["interrupted"])
+        self.assertLess(elapsed, 1.5, f"stop took {elapsed:.3f}s")
+
+    def test_codex_and_workbuddy_jobs_forward_their_stop_event(self):
+        from panels_stages import StageJob
+        ctrl = StageController(self.root)
+        for host in ("codex", "workbuddy"):
+            with self.subTest(host=host):
+                ctrl.create_goal(host, host, [dict(stage_id="s1", title=host, executor=host,
+                    model="fixture", effort="medium", prompt="offline", expected_artifacts=[])])
+                job = StageJob(ctrl, host, "s1", self.panel)
+                with patch("panels_stages.evaluate_dispatch", return_value={"allow": True}), \
+                     patch.object(stage_executors, f"run_{host}_stage",
+                                  return_value={"ok": True, "output": "done"}) as run:
+                    job.run()
+                run.assert_called_once()
+                self.assertIs(run.call_args.kwargs.get("cancel_event"), job.cancel_event)
+
+
     def test_task_tab_waits_for_review_then_blocks_stale_handoff(self):
         self.assertEqual(self.window.task_tabs.tabText(1), "协作阶段")
         goal_id = self._new_goal()
         ctrl = StageController(self.root)
         self.assertEqual([s["state"] for s in ctrl.get_goal(goal_id)["stages"]], ["ready", "waiting"])
 
-        def runner(root, stage, handoff):
+        def runner(root, stage, handoff, *, cancel_event):
             (root / "stage1.md").write_text("实测产物", encoding="utf-8")
-            return {"ok": True, "output": "阶段一执行结束"}
+            return {"ok": True, "output": "阶段一执行结束", "context_audit": {"block_ids": ["fixture-block"]}}
 
         with patch.object(stage_executors, "run_opencode_stage", side_effect=runner) as mock:
             self._click("运行就绪阶段")
@@ -82,6 +179,9 @@ class DesktopStageTests(TestCase):
         outputs = list((self.root / ".workbench" / "stage-outputs" / goal_id / "s1").glob("*.md"))
         self.assertEqual(len(outputs), 1)
         self.assertEqual(outputs[0].read_text(encoding="utf-8"), "阶段一执行结束")
+        audit = stage_executors.load_context_audit(self.root, goal_id, "s1", outputs[0].stem)
+        self.assertEqual(audit["dispatch_id"], outputs[0].stem)
+        self.assertEqual(audit["block_ids"], ["fixture-block"])
         self.panel.stages.setCurrentRow(1)
         self.assertFalse(self.panel.actions["运行就绪阶段"][0].isEnabled())
         self.panel.stages.setCurrentRow(0)
@@ -147,7 +247,7 @@ class DesktopStageTests(TestCase):
                 "codebuddy.ai/errorMessage": json.dumps({"category": "auth"}),
             }}},
         ]
-        with patch.object(stage_executors.subprocess, "Popen") as popen:
+        with patch.object(stage_executors, "TaskProcess") as popen:
             proc = popen.return_value
             proc.stdout = io.StringIO("\n".join(map(json.dumps, messages)))
             proc.stdin = io.StringIO()

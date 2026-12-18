@@ -1,6 +1,6 @@
 .workspace-shell {
   grid-template-rows: minmax(0, 1fr);
-  font-family: "Segoe UI Variable", "Microsoft YaHei UI", sans-serif;
+
 }
 .workspace-topbar { height: 48px; gap: 12px; padding-inline: 16px; }
 .workspace-topbar > span:first-child { font-size: 1rem; }
@@ -215,7 +215,7 @@ html[data-theme="light"] .terminal-toggle { color: #243244; background: #edf1f6;
 }
 
 body, .workspace-shell, .workspace-shell .project-document {
-  font-family: var(--wb-latin, "Segoe UI Variable"), var(--wb-cjk, "Microsoft YaHei UI"), sans-serif;
+  font-family: var(--wb-latin, Inter, "Segoe UI"), var(--wb-cjk, "PingFang SC", "Microsoft YaHei UI"), sans-serif;
 }
 .workspace-shell :is(button, input, textarea, select) {font-family:inherit;}
 html[lang="en"] .workspace-tabs button {white-space:normal;line-height:1.2;text-align:left;}
@@ -254,3 +254,115 @@ html[lang="en"] .task-filters .segmented { flex-wrap:wrap; }
 }
 .agy-chat header label { flex-wrap: nowrap; }
 .agy-chat header select, .route-choice select { inline-size: 15rem; max-inline-size: 100%; }
+/* The usage and collaboration workspaces share the 58 reporting palette. */
+:is(.usage-workspace, .mission) {
+  --bg: #191c22;
+  --surface: #232a34;
+  --line: #3b4656;
+  --text: #eef1f5;
+  --muted: #b4bdcb;
+  --accent: #bac9df;
+  --hover: #303b4b;
+  --on-accent: #191c22;
+  color: var(--text);
+  background: var(--bg);
+}
+html[data-theme="light"] :is(.usage-workspace, .mission) {
+  --bg: #f8f7f4;
+  --surface: #fff;
+  --line: #dedfd9;
+  --text: #18201e;
+  --muted: #535b57;
+  --accent: #155438;
+  --hover: #ecf2ed;
+  --on-accent: #fff;
+}
+:is(.usage-workspace, .mission) :is(.primary:not(.subtle), .stage-number.dot-running) {
+  color: var(--on-accent);
+}
+:is(.usage-workspace, .mission) input[role="switch"]:checked::before {
+  background: var(--on-accent);
+}
+.contributions header h1 {
+  font-size: 1.5rem;
+  line-height: 1.28;
+  font-weight: 650;
+}
+:is(.contrib-card, .native-usage, .collaboration-map, .workflow-panel) :is(h2, h3) {
+  font-size: 1rem;
+  font-weight: 650;
+  line-height: 1.45;
+}
+.contributions .contrib-card {
+  padding: clamp(.75rem, 1.3vw, 1.25rem);
+}
+:is(.atlas-table, .native-table) thead th {
+  color: var(--muted);
+  font-weight: 600;
+}
+.workflow-switches label, .route-model strong, .atlas-filters select {
+  font-size: .8125rem;
+}
+.collaboration-map details > p {
+  border-top: 1px solid var(--line);
+  padding-block: .5rem;
+  margin: 0;
+}
+
+.atlas-token-summary {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: .65rem 2rem;
+  padding: .85rem 0;
+  margin-bottom: .8rem;
+  border-block: 1px solid var(--line);
+}
+.atlas-token-summary h2 { margin: 0; font-size: .95rem; }
+.atlas-token-summary dl { display: flex; flex-wrap: wrap; gap: .65rem 2rem; margin: 0; }
+.atlas-token-summary dl > div { display: flex; align-items: baseline; gap: .5rem; }
+.atlas-token-summary dt, .atlas-token-summary small { color: var(--muted); }
+.atlas-token-summary dd { margin: 0; font-weight: 650; font-variant-numeric: tabular-nums; }
+.atlas-token-summary p { margin: 0; }
+.atlas-token-sources summary { cursor: pointer; color: var(--accent); }
+.atlas-token-sources[open] { flex-basis: 100%; min-width: 0; }
+.atlas-token-sources p { margin: .5rem 0; }
+.atlas-token-sources table { width: 100%; max-width: 48rem; border-collapse: collapse; }
+.atlas-token-sources th, .atlas-token-sources td {
+  padding: .35rem .5rem;
+  border-bottom: 1px solid var(--line);
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+.atlas-token-sources th:first-child { text-align: start; overflow-wrap: anywhere; }
+.atlas-token-sources td small { display: block; }
+
+.contributions .atlas-token-summary {
+  display: block; padding: 1rem 1.2rem .8rem; background: var(--surface);
+  border: 1px solid var(--line); border-radius: 6px;
+}
+.atlas-token-summary > h2 { margin-bottom: .7rem; }
+.usage-periods { display: flex; gap: .25rem; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
+.contributions .usage-periods button {
+  display:flex; flex-direction:column; align-items:flex-start; gap:.2rem;
+  flex: 1 1 10rem; text-align: start; background: transparent; padding: .6rem .8rem .85rem;
+  color: var(--text); border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+}
+.contributions .usage-periods button[aria-pressed=true] { background: color-mix(in srgb,var(--accent) 10%,var(--surface)); border-bottom-color: var(--accent); }
+.usage-periods button:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+.usage-periods button > span { display: flex; align-items: baseline; gap: .5rem; color: var(--muted); }
+.usage-periods button strong { display: block; font-size: clamp(1.2rem,2.1vw,1.85rem); font-weight:650; font-variant-numeric:tabular-nums; }
+.usage-periods small { font-size:.75rem; }
+.usage-breakdown { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,19rem),1fr)); gap:1rem 2rem; margin:.8rem 0; }
+.usage-breakdown h3 { margin:0 0 .5rem; font-size:.85rem; }
+.usage-measures dl { display:flex; gap:.5rem 1.25rem; }
+.usage-measures dl > div { display:block; }
+.usage-measures dt,.usage-share li { font-size:.8rem; }
+.usage-measures dd { margin-top:.2rem; }
+.usage-share ul { margin:0; padding:0; }
+.usage-share li { display:grid; grid-template-columns:minmax(6rem,auto) minmax(2rem,1fr) 3.6rem; align-items:center; gap:.6rem; margin:.18rem 0; }
+.usage-share li > span { overflow-wrap:anywhere; }
+.usage-share li i { background:var(--line); height:.33rem; }
+.usage-share li b { display:block; height:100%; background:var(--accent); }
+.usage-share li strong { text-align:end; font-weight:500; font-variant-numeric:tabular-nums; }
+.atlas-token-summary > .atlas-token-sources { margin-top:.45rem; }

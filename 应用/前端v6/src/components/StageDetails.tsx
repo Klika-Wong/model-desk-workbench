@@ -1,4 +1,4 @@
-import { uiText } from '../i18n';
+import { uiError, uiText } from '../i18n';
 import { useEffect, useRef, useState } from 'react';
 import { enc, request } from '../api/client';
 import type { Run, Stage } from '../types/v6';
@@ -64,6 +64,6 @@ function Changes({ runId, stage }: { runId: string; stage: Stage }) {
     {stage.changed_files?.length ? <ul>{stage.changed_files.map(file => <li key={file.path}>
       <code>{file.path}</code>{file.sha256 && <small>SHA-256 · {file.sha256}</small>}</li>)}</ul> : <p>{uiText("此阶段尚无文件记录。")}</p>}
     <h3>{uiText("任务工作区 Diff")}</h3>
-    {error ? <p role="alert">{error}</p> : diff === null ? <p role="status">{uiText("正在读取变更…")}</p>
+    {error ? <p role="alert">{uiError(error)}</p> : diff === null ? <p role="status">{uiText("正在读取变更…")}</p>
       : diff ? <pre className="stage-diff">{diff}</pre> : <p>{uiText("当前无可显示的 Diff。")}</p>}</>;
 }

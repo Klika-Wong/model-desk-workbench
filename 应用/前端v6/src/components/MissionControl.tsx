@@ -1,4 +1,4 @@
-import { uiText } from '../i18n';
+import { uiError, uiText } from '../i18n';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowDown, Check, Copy, FileCode2, Folder, GitBranch, ListFilter, PanelRightClose, PanelRightOpen, Play, Plus, RefreshCw, Search, ShieldCheck, Square } from 'lucide-react';
 import { useWorkbench } from '../store';
@@ -35,7 +35,11 @@ export default function MissionControl({ preferred }: { preferred?: PoolEntry })
       const selectedTop = selectedRow?.getBoundingClientRect().top ?? -Infinity;
       const row = selectedTop >= rect.top && selectedTop < rect.bottom ? selectedRow
         : document.elementFromPoint(rect.left + 12, rect.top + 2)?.closest<HTMLElement>('.task-item');
-      queueReading.current = row && list.contains(row) ? { row, offset: row.getBoundingClientRect().top - rect.top } : null;
+      queueReading.current = row && list.contains(row) ? { row, offset: row.getBoundingClientRect().top - rect.top, top: list.scrollTop } : null;
+    }
+    if (pinned.current) {
+      outputReading.current = null;
+      return;
     }
     if (output?.clientHeight && outputReading.current?.top !== output.scrollTop) {
       const rect = output.getBoundingClientRect();
@@ -43,7 +47,7 @@ export default function MissionControl({ preferred }: { preferred?: PoolEntry })
       const text = document.caretRangeFromPoint(x, rect.top + 8);
       outputReading.current = null;
       const node = text?.startContainer;
-      if (!pinned.current && text && node instanceof Text && output.contains(node)) {
+      if (text && node instanceof Text && output.contains(node)) {
         const hit = text.startOffset;
         const start = hit ? node.data.lastIndexOf('\n', hit - 1) + 1 : 0;
         const newline = node.data.indexOf('\n', hit);
@@ -58,7 +62,7 @@ export default function MissionControl({ preferred }: { preferred?: PoolEntry })
         }
         text.setStart(node, index);
         text.setEnd(node, Math.min(index + 1, node.length));
-        outputReading.current = { node, index, offset: text.getBoundingClientRect().top - rect.top };
+        outputReading.current = { node, index, offset: text.getBoundingClientRect().top - rect.top, top: output.scrollTop };
       }
     }
   }
@@ -152,7 +156,7 @@ export default function MissionControl({ preferred }: { preferred?: PoolEntry })
         <div className="segmented">{['全部', '运行中', '待处理', '待复审', '已完成'].map(s => <button key={s} aria-pressed={filter === s} className={filter === s ? 'active' : ''} onClick={() => setFilter(s)}>{uiText(s)}</button>)}</div>
         <div className="search-field"><Search size={13}/><input data-task-filter aria-label={uiText("筛选任务")} placeholder={uiText("筛选任务…")} value={q} onChange={e => setQ(e.target.value)}/><kbd>/</kbd></div>
       </div>
-      <div ref={queue} className="scroll task-list">{filtered.map(r => <button className={`task-item ${selected === r.run_id ? 'selected' : ''}`} key={r.run_id} onClick={() => { setSelected(r.run_id); setStageId(''); openExecution(); }}>
+      <div ref={queue} onScroll={rememberReading} className="scroll task-list">{filtered.map(r => <button className={`task-item ${selected === r.run_id ? 'selected' : ''}`} key={r.run_id} onClick={() => { setSelected(r.run_id); setStageId(''); openExecution(); }}>
         <div className="row spread"><Badge state={r.state}/><span className="small muted">{time(r.updated_at)}</span></div>
         <strong title={r.title}>{r.title}</strong>
         <div className="task-meta"><span className="tag">{r.kind === 'single' ? uiText('单次') : ((r.stages.length) + uiText(" 阶段"))}</span><span className="mono truncate"><GitBranch size={11}/>{r.worktree_branch || uiText('项目工作区')}</span></div>
@@ -184,7 +188,7 @@ export default function MissionControl({ preferred }: { preferred?: PoolEntry })
         <div className="execution-meta">
           <div className="row spread">
             <Badge state={stage.state}/><span className="mono muted">{uiText("第")}{stage.attempt || 1}{uiText(" 轮")}{stage.duration_ms != null && ` · ${(stage.duration_ms / 1000).toFixed(1)}s`}</span>
-            {stage.state === 'submitted' && (compact || fold) && <button onClick={() => { setFold(false); if (compact) setPane('review'); }}>{uiText('查看交付并验收')}</button>}
+            {stage.state === 'submitted' && !run.worktree_closed && run.state !== 'cancelled' && (compact || fold) && <button onClick={() => { setFold(false); if (compact) setPane('review'); }}>{uiText('查看交付并验收')}</button>}
             {stage.state === 'ready' && <button disabled={busy || executing || run.state === 'cancelled' || run.worktree_closed} onClick={() => void stageAction('start', { allow_failover: run.allow_failover })}><Play size={12}/>{uiText("启动此阶段")}</button>}
             {['running', 'reviewing'].includes(stage.state) && <button className="danger" disabled={busy} onClick={() => void stageAction('cancel', { reason: '用户停止' })}><Square size={12}/>{uiText("停止")}</button>}
           </div>
@@ -194,7 +198,7 @@ export default function MissionControl({ preferred }: { preferred?: PoolEntry })
           {!!stage.failover_attempts?.length && <details><summary>{uiText("故障转移轨迹 ·")}{stage.failover_attempts.length}</summary><pre>{JSON.stringify(stage.failover_attempts, null, 2)}</pre></details>}
         </div>
       </>}
-      <div className="execution-output scroll select-text" ref={scroller} onScroll={e => { const el = e.currentTarget; pinned.current = el.scrollHeight - el.clientHeight - el.scrollTop < 36; setFollowing(pinned.current); }}>
+      <div className="execution-output scroll select-text" ref={scroller} onScroll={e => { const el = e.currentTarget; if (!el.clientHeight) return; pinned.current = el.scrollHeight - el.clientHeight - el.scrollTop < 36; setFollowing(pinned.current); rememberReading(); }}>
         {run && stage ? <>
           {stage.prompt && <div className="stage-instruction"><strong><WorkbenchIcon name="task" size={14}/>{uiText("阶段指令")}</strong><p>{stage.prompt}</p></div>}
           <div className="output-label" role="heading" aria-level={2}><WorkbenchIcon name="execution" size={15}/>{uiText("执行端输出")}<strong>{stage.applied_config?.host || stage.host}</strong></div>
@@ -241,12 +245,14 @@ function ReviewPanel({ run, stage, fold, stageAction, busy }: { run?: Run; stage
   const [diffError, setDiffError] = useState('');
   const [revision, setRevision] = useState(0);
   const [notes, setNotes] = useState(''), [merge, setMerge] = useState(false), [reviewOpen, setReviewOpen] = useState(false), [reviewer, setReviewer] = useState<Config>({ host: '', model: '', effort: 'default' });
+  const fileReadCtrl = useRef<AbortController | null>(null);
+  useEffect(() => () => { fileReadCtrl.current?.abort(); }, [run?.run_id, stage?.stage_id, stage?.attempt, tab]);
   useEffect(() => { setPath(''); setNotes(''); setMerge(false); setDiff(null); }, [run?.run_id, stage?.stage_id, stage?.attempt]);
   useEffect(() => {
     const controller = new AbortController();
     setDiff(null); setDiffError('');
     if (tab === 0 && run) void request<Diff>(`/runs/${enc(run.run_id)}/diff?path=${enc(path)}`, undefined, controller.signal).then(result => { if (!controller.signal.aborted) setDiff(result); }).catch(e => { if (!controller.signal.aborted) setDiffError((e as Error).message); });
-    else if (tab === 1) void request<FileTree>('/files/tree?only_changed=false', undefined, controller.signal).then(setTree).catch(e => { if (!controller.signal.aborted) void act(() => Promise.reject(e)); });
+    else if (tab === 1) void request<FileTree>('/files/tree?only_changed=false', undefined, controller.signal).then(result => { if (!controller.signal.aborted) setTree(result); }).catch(e => { if (!controller.signal.aborted) void act(() => Promise.reject(e)); });
     return () => controller.abort();
   }, [run?.run_id, run?.updated_at, stage?.stage_id, path, tab, act, revision]);
   useEffect(() => {
@@ -254,7 +260,7 @@ function ReviewPanel({ run, stage, fold, stageAction, busy }: { run?: Run; stage
     const entry = data?.pool.entries.find(e => e.enabled && e.dispatch_allowed && e.host !== executor?.host);
     setReviewer({ host: entry?.host || '', model: entry?.model || '', effort: entry?.default_effort || 'default' });
   }, [stage?.stage_id, stage?.host, stage?.applied_config?.host, data]);
-  const reviewable = run?.state !== 'cancelled' && stage && ['submitted', 'reviewing'].includes(stage.state);
+  const reviewable = !run?.worktree_closed && run?.state !== 'cancelled' && stage && ['submitted', 'reviewing'].includes(stage.state);
   const staleReview = stage?.review?.stale || (diff && stage?.review?.snapshot && stage.review.snapshot !== diff.snapshot);
   const canMerge = !!run?.worktree_path && run.stages.every(s => s.stage_id === stage?.stage_id || s.state === 'accepted');
   return <>
@@ -269,6 +275,7 @@ function ReviewPanel({ run, stage, fold, stageAction, busy }: { run?: Run; stage
           <p>{run.cleanup_error || run.worktree_path}</p>
           <button disabled={busy} onClick={() => void stageAction('cleanup', {})}>{uiText("重试清理")}</button>
         </div>}
+        {run?.worktree_closed && <p className="small muted">{uiText("隔离工作区已关闭，只能查看历史变更。")}</p>}
         {reviewable && <div className="acceptance">
           <div className="row"><ShieldCheck size={16}/><strong>{uiText("独立验收")}</strong><Badge state={stage.state}/></div>
           <button className="full" onClick={() => setReviewOpen(!reviewOpen)}>{uiText("派发独立 Agent 复审")}<span>⌄</span></button>
@@ -287,17 +294,25 @@ function ReviewPanel({ run, stage, fold, stageAction, busy }: { run?: Run; stage
           </div>
         </div>}
         {stage?.review && <div className="review-result"><strong>{uiText("复审结论 ·")}{staleReview ? uiText('已过期') : stage.review.verdict}</strong><p>{stage.review.summary}</p><small className="mono">{stage.review.reviewer_host} / {stage.review.reviewer_model}</small><div className="hash">evidence_sha256<br/>{stage.review.evidence_sha256}</div></div>}
-        {diff?.files.map(f => <button key={f.path} className={`file-row ${path === f.path ? 'selected' : ''}`} onClick={() => setPath(f.path)}><span className={`file-status status-${f.status}`}>{f.status}</span><span className="truncate mono">{f.path}</span><span className="success">+{f.additions}</span><span className="danger">−{f.deletions}</span></button>)}
+        {diff?.files.map(f => <button key={f.path} className={`file-row ${path === f.path ? 'selected' : ''}`} onClick={() => { if (f.path !== path) { setDiff(null); setPath(f.path); } }}><span className={`file-status status-${f.status}`}>{f.status}</span><span className="truncate mono">{f.path}</span><span className="success">+{f.additions}</span><span className="danger">−{f.deletions}</span></button>)}
       </div>
       {run && !!diff?.files.length ? <>
-        <div className="code-toolbar"><span className="truncate mono">{path || uiText('全部变更')}</span><button onClick={() => setSource(!source)}>{source ? uiText('查看 Diff') : uiText('完整源码')}</button></div>
-        <div className="code-view scroll select-text">{source ? <pre>{diff?.content || uiText('选择文件以查看源码。')}</pre> : (diff?.diff || '').split('\n').map((line, i) => <div className={line.startsWith('+') ? 'diff-add' : line.startsWith('-') ? 'diff-remove' : line.startsWith('@@') ? 'diff-hunk' : ''} key={i}><span className="line-number">{i + 1}</span><code>{line || ' '}</code></div>)}</div>
+        <div className="code-toolbar"><span className="truncate mono">{path || uiText('全部变更')}</span>{!run.worktree_closed && <button onClick={() => setSource(!source)}>{source ? uiText('查看 Diff') : uiText('完整源码')}</button>}</div>
+        <div className="code-view scroll select-text">{source && !run.worktree_closed ? <pre>{diff?.content || uiText('选择文件以查看源码。')}</pre> : (diff?.diff || '').split('\n').map((line, i) => <div className={line.startsWith('+') ? 'diff-add' : line.startsWith('-') ? 'diff-remove' : line.startsWith('@@') ? 'diff-hunk' : ''} key={i}><span className="line-number">{i + 1}</span><code>{line || ' '}</code></div>)}</div>
       </> : <Empty icon={<GitBranch size={28}/>} title={!run ? uiText('变更与证据，一处审查') : diffError ? uiText('未能读取变更') : !diff ? uiText('正在读取变更…') : uiText('暂无文件变更')}>
-        {!run ? uiText('选择任务后查看 Diff。') : diffError ? <>{diffError} {!reviewable && <button onClick={() => setRevision(n => n + 1)}>{uiText("重新读取")}</button>}</> :
+        {!run ? uiText('选择任务后查看 Diff。') : diffError ? <>{uiError(diffError)} {!reviewable && <button onClick={() => setRevision(n => n + 1)}>{uiText("重新读取")}</button>}</> :
           diff ? uiText('当前任务暂无可展示的文件差异。') : uiText('正在核对当前任务的变更记录。')}
       </Empty>}
     </> : <>
-      <div className="file-tree scroll">{tree?.entries.map(f => <button key={f.path} className={`file-row ${path === f.path ? 'selected' : ''}`} style={{ paddingLeft: 12 + f.depth * 14 }} disabled={f.kind === 'directory'} onClick={() => { setPath(f.path); void act(async () => setContent((await request<{ content: string }>(`/files/read?path=${enc(f.path)}`)).content)); }}>{f.kind === 'directory' ? <Folder size={13}/> : <FileCode2 size={13}/>}<span className="truncate">{f.name}</span><span className="success">{f.status}</span></button>)}{!tree?.entries.length && <Empty title={uiText("暂无项目文件")}>{uiText("挂载本地项目目录后浏览。")}</Empty>}</div>
+      <div className="file-tree scroll">{tree?.entries.map(f => <button key={f.path} className={`file-row ${path === f.path ? 'selected' : ''}`} style={{ paddingLeft: 12 + f.depth * 14 }} disabled={f.kind === 'directory'} onClick={() => {
+        fileReadCtrl.current?.abort();
+        const ctrl = new AbortController();
+        fileReadCtrl.current = ctrl;
+        setPath(f.path);
+        void request<{ content: string }>(`/files/read?path=${enc(f.path)}`, undefined, ctrl.signal)
+          .then(res => { if (!ctrl.signal.aborted) setContent(res.content); })
+          .catch(e => { if (!ctrl.signal.aborted) void act(() => Promise.reject(e)); });
+      }}>{f.kind === 'directory' ? <Folder size={13}/> : <FileCode2 size={13}/>}<span className="truncate">{f.name}</span><span className="success">{f.status}</span></button>)}{!tree?.entries.length && <Empty title={uiText("暂无项目文件")}>{uiText("挂载本地项目目录后浏览。")}</Empty>}</div>
       {path && <div className="code-view scroll select-text"><div className="code-toolbar mono">{path}</div><pre>{content}</pre></div>}
     </>}
   </>;

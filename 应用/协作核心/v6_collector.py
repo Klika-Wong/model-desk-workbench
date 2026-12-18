@@ -61,6 +61,38 @@ def _envelope_type(raw):
     return b""
 
 
+_DAMAGED_ROW = object()
+
+
+def _bad_google_line(issues, number):
+    if issues.get("last_bad") != number:
+        issues["bad"] = issues.get("bad", 0) + 1
+        issues.setdefault("first", number)
+        issues["last_bad"] = number
+
+
+def _google_jsonl_rows(stream, issues):
+    for number, raw in enumerate(stream, 1):
+        if not raw.strip():
+            continue
+        try:
+            text = raw.decode("utf-8-sig" if number == 1 else "utf-8")
+            yield number, json.loads(text)
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            if raw.endswith(b"\n"):
+                _bad_google_line(issues, number)
+            else:
+                issues["tail"] = number
+            yield number, _DAMAGED_ROW
+
+
+def _scan_notes(warnings):
+    if not warnings:
+        return ""
+    extra = f"；另有 {len(warnings) - 5} 份" if len(warnings) > 5 else ""
+    return "；" + "；".join(warnings[:5]) + extra
+
+
 class NativeCollector:
     def __init__(self, store, *, sessions_root=None, stats_runner=None):
         self.store = store if isinstance(store, V6Store) else V6Store(store)
@@ -287,7 +319,7 @@ class NativeCollector:
             # A missing or incomplete native file is retried by normal project collection.
             return
 
-    def _google_file(self, path, agent, session_id=None, *, owned_only=False):
+    def _google_file(self, path, agent, session_id=None, *, owned_only=False, warnings=None):
         """Rescan changed files; stable message IDs also handle native rewrites."""
         _unlinked(path)
         stat = path.stat()
@@ -295,13 +327,20 @@ class NativeCollector:
         key = ("agy_turn_file_v1:" if agent == "antigravity" else "google_scope_file_v1:") + digest(str(path))
         if owned_only:
             key += ":linked"
-        if stat.st_nlink != 1 or self.store.get_value(key) == stamp:
+        previous = self.store.get_value(key)
+        if isinstance(previous, dict) and previous.get("stamp") == stamp:
+            if warnings is not None:
+                warnings.append(previous["warning"])
+            return 0
+        if stat.st_nlink != 1 or previous == stamp:
             return 0
         added = 0
         profile = dict(agent=agent)
         owner_session = None
         workbench_owned = False
-        with path.open(encoding="utf-8-sig") as stream, self.store.ledger.exchange.connect() as db:
+        issues = {}
+        source = path.open(encoding="utf-8-sig") if path.suffix == ".json" else path.open("rb")
+        with source as stream, self.store.ledger.exchange.connect() as db:
             turns = set()
             turn = None
             seen_turns = set()
@@ -311,10 +350,15 @@ class NativeCollector:
             if path.suffix == ".json":
                 history = json.load(stream)
                 session_id = history.get("sessionId")
-                rows = history.get("messages", [])
+                rows = ((None, msg) for msg in history.get("messages", []))
             else:
-                rows = (json.loads(line) for line in stream if line.strip())
-            for row in rows:
+                rows = _google_jsonl_rows(stream, issues)
+            for line_number, row in rows:
+                if row is _DAMAGED_ROW:
+                    # The unreadable row could have introduced another turn.
+                    turn = None
+                    profile["exclude"] = True
+                    continue
                 if not isinstance(row, dict):
                     continue
                 if agent == "gemini":
@@ -375,7 +419,15 @@ class NativeCollector:
                     missing = all(v is None for v in values.values())
                     if not session_id or ident is None or not isinstance(ts, str) or (missing and not (turn and msg.get("type") == "PLANNER_RESPONSE")):
                         continue
-                    if datetime.fromisoformat(ts.replace("Z", "+00:00")).tzinfo is None:
+                    try:
+                        stamp_time = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+                    except ValueError:
+                        if line_number is None:
+                            raise
+                        _bad_google_line(issues, line_number)
+                        profile["exclude"] = True
+                        continue
+                    if stamp_time.tzinfo is None:
                         continue
                     event_id = agent + "-native-" + digest([session_id, ident])[:48]
                     if workbench_owned:
@@ -400,7 +452,19 @@ class NativeCollector:
                         db.execute("INSERT OR IGNORE INTO agy_turn_calls VALUES(?,?)", (event_id, turn))
         if session_id and not owned_only:
             self.store.set_value(PREFIX + agent + ":" + session_id, dict(profile, sid=session_id))
-        self.store.set_value(key, stamp)
+        if issues:
+            parts = []
+            if "bad" in issues:
+                parts.append(f"已跳过 {issues['bad']} 个坏行（首个在第 {issues['first']} 行）")
+            if "tail" in issues:
+                parts.append(f"第 {issues['tail']} 行未结束，等待追加")
+            name = path.relative_to(self.google_root) if path.is_relative_to(self.google_root) else path.name
+            warning = f"{name}：" + "，".join(parts)
+            self.store.set_value(key, dict(stamp=stamp, warning=warning))
+            if warnings is not None:
+                warnings.append(warning)
+        else:
+            self.store.set_value(key, stamp)
         return added
 
     def collect_gemini(self):
@@ -408,6 +472,7 @@ class NativeCollector:
         if not root.is_dir():
             return 0, "未找到本机会话目录"
         _unlinked(root)
+        warnings = []
         count = sessions = failures = 0
         for marker in root.glob("*/.project_root"):
             _unlinked(marker)
@@ -418,10 +483,10 @@ class NativeCollector:
                     continue
                 sessions += 1
                 try:
-                    count += self._google_file(path, "gemini")
+                    count += self._google_file(path, "gemini", warnings=warnings)
                 except (OSError, ValueError, TypeError):
                     failures += 1
-        return count, f"匹配 {sessions} 份会话记录" + (f"，{failures} 份待重读" if failures else "")
+        return count, f"匹配 {sessions} 份会话记录" + (f"，{failures} 份待重读" if failures else "") + _scan_notes(warnings)
 
     def _agy_sources(self):
         expected = unquote(self.store.project.as_uri()).casefold()
@@ -469,6 +534,7 @@ class NativeCollector:
         sessions, ambiguous, indexes = self._agy_sources()
         if not indexes:
             return 0, "未找到本机会话索引"
+        warnings = []
         count = missing = skipped = 0
         unowned = set()
         if ambiguous:
@@ -480,7 +546,7 @@ class NativeCollector:
                 skipped += 1
                 continue
             try:
-                count += self._google_file(path, "antigravity", sid, owned_only=sid in ambiguous)
+                count += self._google_file(path, "antigravity", sid, owned_only=sid in ambiguous, warnings=warnings)
             except (OSError, ValueError, TypeError):
                 missing += 1
         note = f"匹配 {len(sessions) - skipped} 个会话"
@@ -488,7 +554,7 @@ class NativeCollector:
             note += f"，跳过 {skipped} 个未关联任务的多目录会话"
         if missing:
             note += f"，{missing} 份日志待重读"
-        return count, note
+        return count, note + _scan_notes(warnings)
 
     def collect(self):
         rows = []

@@ -17,7 +17,7 @@ from magpie_offline import environment, require_listener, require_offline
 def cli(*args):
     require_offline()
     result = subprocess.run([str(local_settings() / "magpie.exe"), *map(str, args)],
-                            env=environment(), capture_output=True, timeout=25, creationflags=subprocess.CREATE_NO_WINDOW)
+                            env=environment(), capture_output=True, timeout=25, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if result.returncode:
         raise ValueError(f"Magpie 操作失败（{args[0]}，退出码 {result.returncode}）")
     return result.stdout.decode("utf-8-sig")
