@@ -1,9 +1,10 @@
 """Reversible, project-local startup pointers for native clients."""
 import argparse
 import os
+import stat
 from pathlib import Path
 from uuid import uuid4
-from memory_flow import _unlinked, _validated_project
+from memory_flow import MemoryFlowError, _unlinked, _validated_project
 
 FILES = ("AGENTS.md", "CLAUDE.md", "GEMINI.md")
 START = "<!-- personal-workbench:memory-priority:"
@@ -17,10 +18,40 @@ def block(created):
     tag = "created" if created else "appended"
     return (("\n\n" if not created else "") + START + tag + " -->\n" + GUIDE + "\n" + END + "\n").encode()
 
+def _guide_state(path):
+    # Read-only status must not prevent the MCP server from starting when an
+    # individual client guide is unsafe or unreadable. Never follow a link.
+    try:
+        _unlinked(path)
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return "disabled"
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            return "needs_review"
+        contents = path.read_bytes()
+    except (MemoryFlowError, OSError):
+        return "needs_review"
+    present = any(b in contents for b in (block(True), block(False)))
+    if present and contents.count(START.encode()) == 1 and contents.count(END.encode()) == 1:
+        return "enabled"
+    if START.encode() in contents or END.encode() in contents:
+        return "needs_review"
+    return "disabled"
+
+
+def priority_status(project):
+    """Current managed guide state; partial/edited guides are not fully enabled."""
+    clients = {name: _guide_state(project / name) for name in FILES}
+    all_enabled = all(state == "enabled" for state in clients.values())
+    all_disabled = all(state == "disabled" for state in clients.values())
+    return dict(enabled=all_enabled,
+                state="enabled" if all_enabled else "disabled" if all_disabled else "partial",
+                clients=clients)
+
+
 def enabled(project):
-    path = project / FILES[0]
-    _unlinked(path)
-    return path.is_file() and any(b in path.read_bytes() for b in (block(True), block(False)))
+    return priority_status(project)["enabled"]
 
 def change(project, enable):
     # Validate all managed sections before editing any file. Repeat is idempotent.
@@ -33,7 +64,8 @@ def change(project, enable):
             raise ValueError("项目指引不是独立普通文件")
         old = path.read_bytes() if exists else b""
         present = [b for b in (block(False),block(True)) if b in old]
-        if START.encode() in old and (not present or old.count(START.encode()) != 1):
+        if (START.encode() in old or END.encode() in old) and (
+                not present or old.count(START.encode()) != 1 or old.count(END.encode()) != 1):
             raise ValueError(f"{name} 中的工作台指引已被编辑，请先核对")
         if enable and not present:
             actions.append((path,exists,old,old+block(not exists)))
