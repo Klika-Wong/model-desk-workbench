@@ -894,14 +894,18 @@ class WorkbenchService:
                 clients = setup(self.root, store)
                 clients["claude-code"] = register_projects(self.root, [store.project])[str(store.project)]
             from project_connector import Exchange
-            from project_memory_priority import enabled
-            return dict(clients=clients, reads=Exchange(store.project).memory_reads(), project=str(store.project), priority=enabled(store.project))
+            from project_memory_priority import priority_status
+            priority = priority_status(store.project)
+            return dict(clients=clients, reads=Exchange(store.project).memory_reads(), project=str(store.project),
+                        priority=priority["enabled"], priority_status=priority)
         if path == "memory/priority" and method == "POST":
-            from project_memory_priority import change
+            from project_memory_priority import change, priority_status
             with self.project_lock:
                 if self.active_project != store.project or data.get("project") != str(store.project) or type(data.get("enabled")) is not bool:
                     raise ValueError("请核对当前项目和记忆优先设置")
-                return dict(enabled=change(store.project,data["enabled"]))
+                change(store.project,data["enabled"])
+                priority = priority_status(store.project)
+                return dict(enabled=priority["enabled"], priority_status=priority)
         if path == "memory/merge-public" and method in ("GET","POST"):
             from merge_pool import merge
             values = data if method == "POST" else query

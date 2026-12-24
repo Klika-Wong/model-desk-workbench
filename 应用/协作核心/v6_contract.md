@@ -464,7 +464,7 @@ GET machine/resources 返回 CPU、物理内存、活动网卡上下行字节/�
 
 GET memory/merge-public?project= 返回只读来源对照 review（文件、相同条目、同题差异、共同引用）并生成预览，POST memory/merge-public 接收 project 和选中 ids，重新校验后写入公共池并返回写入与已存在数量。
 
-项目记忆优先开关：POST memory/priority，字段 project、enabled，回执 enabled。配置读取见 memory/setup 的 priority。
+项目记忆优先开关：POST memory/priority，字段 project、enabled，回执 enabled。配置读取见 memory/setup 的 priority。 enabled / priority 仅在 AGENTS.md、CLAUDE.md、GEMINI.md 三个托管指引均有效时为 true；新增 priority_status（enabled、state、clients），state 为 enabled / partial / disabled，clients 按文件名给出 enabled / disabled / needs_review。链接、不可读和非普通文件指引仅报告 needs_review，不阻断连接查询，修改仍拒绝。旧前端仍只展示布尔值，不新增部分开启指示；部分开启可重新启用补齐缺失指引，也可通过 API 明确关闭，已编辑或不安全指引需先核对。MCP workbench_connection 每次查询当前状态（project_memory_priority、project_memory_priority_status），project_memory_priority_reconnect_required 为 true 时表示启动指引与当前全局开关不同，应重新连接；这不会撤回模型已读取的上下文。
 
 ## 项目 MCP 管理
 GET workspace/mcp 返回当前项目的 servers、hosts 及最近 50 条 calls。POST 必须携带当前 project、name 和 action。add 传 kind=stdio（command 绝对路径及 args 数组）或 http（url），env 只接收变量名数组，HTTP 可指定一个 Bearer 来源。发现工具后默认停用。test、grant、delete 需附最新 revision。grant 传 enabled、hosts、allowed，授权仅适用于本项目。test 重新发现时移除已消失或只读标记变化的授权。每次更新使旧中继失效。每项目保存最近 500 条调用元数据，不保存参数、输出或凭据。项目对话按授权工具调用，V6 只读阶段额外校验 readOnlyHint，限定输入和进程隔离不注入。常驻 ACP 连接修改授权后需重连。

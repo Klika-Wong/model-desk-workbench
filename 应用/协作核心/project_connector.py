@@ -395,10 +395,11 @@ def serve(exchange, client=None, execution_dir=None, agent_id=None):
     from mcp.server.fastmcp import FastMCP
     from project_brief import read_brief
     from model_guide import topics
-    from project_memory_priority import GUIDE, enabled
-    priority = enabled(exchange.project)
-    server = FastMCP("personal-workbench", instructions=((GUIDE + "\n" if priority else "") +
-        "Call workbench_connection first. Follow its handoff guide. Never edit exchange storage. "
+    from project_memory_priority import GUIDE, priority_status
+    startup_priority = priority_status(exchange.project)["enabled"]
+    server = FastMCP("personal-workbench", instructions=((GUIDE + "\n" if startup_priority else "") +
+        "Call workbench_connection first. Check the current project memory priority status; reconnect if the tool reports that the startup guide is stale. "
+        "Follow its handoff guide. Never edit exchange storage. "
         "Only if needed, plan context then read one hash-pinned routed source. No project scans. "
         "Claim one assigned task within scope. Submit for independent controller review. "
         "Resume desktop chats via workbench_antigravity when available."), log_level="ERROR")
@@ -407,9 +408,13 @@ def serve(exchange, client=None, execution_dir=None, agent_id=None):
     def workbench_connection() -> dict:
         """Get the bound project, next tool and WorkBuddy gateway status without sending a prompt."""
         from claude_connection import desktop_gateway
+        priority = priority_status(exchange.project)
         return dict(project=str(exchange.project), memory_client=client, agent_id=agent_id, collaboration_guide=topics()["协作交接"], handbook="workbench_handbook",
                     next_tool="workbench_context_plan",
-                    when_no_task="workbench_project_brief", project_memory_priority=priority, workbuddy_gateway=desktop_gateway(),
+                    when_no_task="workbench_project_brief", project_memory_priority=priority["enabled"],
+                    project_memory_priority_status=priority,
+                    project_memory_priority_reconnect_required=(priority["enabled"] != startup_priority),
+                    workbuddy_gateway=desktop_gateway(),
                     workbuddy_discovery="workbench_workbuddy_models",
                     skill_catalog="workbench_skill_catalog", invocations="workbench_invocations",
                     magpie_skills="workbench_magpie_skills", magpie_image="workbench_magpie_image_status")
