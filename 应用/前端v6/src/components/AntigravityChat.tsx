@@ -1,4 +1,7 @@
+import PermissionChoices, { type Permission } from './PermissionChoices';
 import TaskProgress, {useContextMode} from './TaskProgress';
+import SaveToKnowledge from './SaveToKnowledge';
+import ExecutionSteps from './ExecutionSteps';
 import { pollWhileVisible } from '../pollWhileVisible';
 import { useWorkbench } from '../store';
 import { uiError, uiText } from '../i18n';
@@ -7,7 +10,7 @@ import { request } from '../api/client';
 
 type Option = { id: string; name: string };
 type Message = { role: 'user' | 'agent' | 'tool'; text: string; detail?: string; status?: string };
-type Permission = { receipt?: string; id: string | number; title: string; detail: string; options: Option[] };
+
 type Chat = {
   phase: string; connection_step?: string; network_route?: string; scoped?: boolean; workdir?: string; session: string; topic?: string; models: Option[]; model: string; messages: Message[];
   omitted_route_chars?: number;
@@ -18,6 +21,25 @@ const phases: Record<string, string> = {
   offline: '未连接', connecting: '正在连接个人账号', selecting: '正在切换型号',
   ready: '已连接', running: '正在执行', cancelling: '正在停止', error: '连接异常',
 };
+
+export function Transcript({messages, live}: {messages: Message[]; live: boolean}) {
+  const current = messages.map(m => m.role).lastIndexOf('user');
+  const rows = [];
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (m.role === 'tool') {
+      const start = i;
+      while (messages[i+1]?.role === 'tool') i++;
+      const steps = messages.slice(start, i+1).map(t => ({label:t.text, status:t.status, detail:t.detail}));
+      rows.push(<ExecutionSteps key={start} steps={steps} live={live && start > current}/>);
+    } else {
+      rows.push(<article key={i}><strong>{m.role === 'user' ? uiText('你') : 'Antigravity'}</strong><pre>{m.text}</pre>
+        {m.role === 'agent' && m.text && <SaveToKnowledge title={m.text.slice(0,64)} text={m.text} source="Antigravity"/>}
+      </article>);
+    }
+  }
+  return <>{rows}</>;
+}
 
 export default function AntigravityChat({ active, project, openQuota, selectedTask, selectTask, showTask, input, setInput }: {
   active: boolean; project: string; openQuota: () => void; selectedTask?: string; selectTask: (id?: string) => void;
@@ -30,6 +52,7 @@ export default function AntigravityChat({ active, project, openQuota, selectedTa
   const [taskError, setTaskError] = useState('');
   const boundTask = tasks.find(t => t.id === state?.topic)?.id || '';
   const task = selectedTask ?? boundTask;
+  const context = useContextMode(project,task,'antigravity');
   const [workdirs, setWorkdirs] = useState<string[]>([]);
   const [scopedDirs, setScopedDirs] = useState<string[]>([]);
   const [localRelay, setLocalRelay] = useState(false);
@@ -53,7 +76,6 @@ export default function AntigravityChat({ active, project, openQuota, selectedTa
       .catch(e => { if (!ctrl.signal.aborted) setTaskError(String(e)); });
     return () => ctrl.abort();
   }, [project]);
-  const context = useContextMode(project,task,'antigravity');
   const [busy, setBusy] = useState(false);
   const sequence = useRef(0);
   const acting = useRef(false);
@@ -68,9 +90,8 @@ export default function AntigravityChat({ active, project, openQuota, selectedTa
     return () => { mounted.current = false; };
   }, []);
   const { connected } = useWorkbench();
-  const offline = state?.phase === 'offline';
   useEffect(() => {
-    if (!active || !connected || offline) return;
+    if (!active || !connected) return;
     return pollWhileVisible(async signal => {
       if (acting.current) return 800;
       const ticket = sequence.current;
@@ -78,9 +99,9 @@ export default function AntigravityChat({ active, project, openQuota, selectedTa
       if (signal.aborted || ticket !== sequence.current) return 800;
       setState(next);
       setConnectionError('');
-      if (next.phase !== 'offline') return next.phase === 'error' ? 4000 : 800;
+      return ['offline','error'].includes(next.phase) ? 4000 : 800;
     }, e => setConnectionError(e.message), 800);
-  }, [project, active, connected, offline]);
+  }, [project, active, connected]);
   useEffect(() => {
     if (follow.current && output.current) output.current.scrollTop = output.current.scrollHeight;
   }, [state?.messages.length, state?.messages[state.messages.length - 1]?.text.length]);
@@ -138,24 +159,22 @@ export default function AntigravityChat({ active, project, openQuota, selectedTa
       <button onClick={openQuota}>{uiText("查看账号额度")}</button>
       {state?.usage?.size ? <small>{uiText("上下文")}{state.usage.used ?? '—'} / {state.usage.size}</small> : null}
     </header>
+    {!!task && tasks.some(t=>t.id===task) && <TaskProgress {...context} key={JSON.stringify([project,task])} project={project} task={task}
+      host="antigravity" active={active && connected} change={phase}/>}
     {state?.workdir === workdir && phase !== 'offline' && <small className="muted">{uiText(state?.scoped ? "此工作树仅使用 Windows 项目隔离身份连接。" : "权限范围：原生文件工具可读取执行目录以外的文件。")}</small>}
     {!!state?.omitted_route_chars && <small>{uiText("本轮省去的重复指引字符")} · {state.omitted_route_chars}</small>}
     {state?.last_turn && <small className="muted">{uiText('首字')} {state.last_turn.first_ms == null ? '—' : (state.last_turn.first_ms / 1000).toFixed(2) + ' s'} · {uiText('输入')} {state.last_turn.usage.input_tokens ?? '—'} · {uiText('输出')} {state.last_turn.usage.output_tokens ?? '—'}</small>}
     {connectionError && <p role="alert" className="error-inline">{uiError(connectionError)}</p>}
     {(error || state?.error) && <p role="alert" className="error-inline">{uiError(error || state?.error)}</p>}
-    {!!task && tasks.some(t=>t.id===task) && <TaskProgress {...context} key={JSON.stringify([project,task])} project={project} task={task}
-      host="antigravity" active={active} change={phase}/>}
     <div className="agy-transcript scroll" ref={output} onScroll={e => {
       const el = e.currentTarget; follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
     }}>
-      {state?.messages.map((m,i) => m.role === 'tool'
-        ? <details key={i}><summary>{m.text} {m.status}</summary><pre>{m.detail}</pre></details>
-        : <article key={i}><strong>{m.role === 'user' ? uiText('你') : 'Antigravity'}</strong><pre>{m.text}</pre></article>)}
+      {state && <Transcript messages={state.messages} live={phase === 'running' && connected && !connectionError}/>}
     </div>
-    {state?.permissions.map(p => <section className="agy-permission" key={p.id} aria-label={uiText("工具授权")}>
+    {state?.permissions.map(p => <section className="agy-permission" key={p.receipt || p.id} aria-label={uiText("工具授权")}>
       <strong>{uiText("请求授权 ·")}{p.title}</strong>{p.detail && <pre>{p.detail}</pre>}
-      <div className="row wrap">{p.options.map(o => <button key={o.id} disabled={busy} onClick={() => void act('permission', {id:p.id, receipt:p.receipt, choice:o.id})}>{o.name}</button>)}
-      <button disabled={busy} onClick={() => void act('permission', {id:p.id, receipt:p.receipt, choice:null})}>{uiText("取消此次操作")}</button></div>
+      <PermissionChoices item={p} busy={busy} decide={(choice,scope) => void act('permission', {
+        id:p.id, receipt:p.receipt, turn:p.turn, workdir:state.workdir, choice, scope })}/>
     </section>)}
     <form className="row" onSubmit={e => { e.preventDefault(); if (!changeSession && input.trim()) void act('prompt', { model:state?.model, text:input, task_id: task, context_mode:context.mode }); }}>
       <textarea ref={inputRef} aria-label={uiText("项目消息")} placeholder={uiText("向当前模型描述当前项目的任务")} value={input} onChange={e => setInput(e.target.value)}/>

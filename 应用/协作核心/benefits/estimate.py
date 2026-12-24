@@ -42,7 +42,8 @@ def historical_samples(db, state, scope, config, efforts, cutoff):
             matches.pop()
     samples = []
     for (negative_rank, _), p in matches:
-        rows = db.execute("""SELECT result FROM call_records WHERE json_extract(metadata,'$.task_id')=?
+        rows = db.execute("""SELECT result,additional_native_usage,resume_baseline
+            FROM dialogue_measured_calls WHERE json_extract(metadata,'$.task_id')=?
             AND json_extract(metadata,'$.record_origin')=?""",
             ("native:" + p["sid"], p["agent"] + "-native-jsonl"))
         samples.append(dict(session=p["sid"], similarity=round(-negative_rank, 2),

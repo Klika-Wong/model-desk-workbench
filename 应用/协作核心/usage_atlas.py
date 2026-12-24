@@ -6,7 +6,7 @@ import calendar
 import json
 import sqlite3
 
-from call_ledger import apply_usage_corrections, executed_candidates
+from call_ledger import apply_usage_corrections, executed_candidates, undispatched
 from memory_flow import _unlinked
 from token_periods import period_starts, token_report
 
@@ -73,6 +73,12 @@ def usage_atlas(roots, query):
         where += " AND CAST(strftime('%H',recorded_at,'+8 hours') AS INTEGER)=?"
         args.append(hour)
 
+    # Exclude only explicit zero-request reservations from usage views. Keep the
+    # underlying receipts in the ledger and skip Python decoding for native logs.
+    if source == "workbench":
+        where += """ AND CASE WHEN instr(result,'v6-executor') > 0
+                    THEN NOT undispatched(result) ELSE 1 END"""
+
     def observed(metric, document="result"):
         return f"""(SELECT SUM(json_extract(value,'$.value')) FROM json_each({document},'$.observations')
                     WHERE json_extract(value,'$.quality')='{quality}' AND json_extract(value,'$.metric')='{metric}')"""
@@ -109,6 +115,7 @@ def usage_atlas(roots, query):
                         CASE WHEN resume_baseline IS NULL AND {extra} IS NULL THEN result
                              ELSE correct_usage(result,{extra},resume_baseline) END AS result FROM {source_table})"""
                 conn.create_function("route_label", 2, _route_label, deterministic=True)
+                conn.create_function("undispatched", 1, lambda raw: undispatched(json.loads(raw)), deterministic=True)
                 route_json = """CASE WHEN json_extract(metadata,'$.record_origin')='single_run'
                     THEN json_extract(result,'$.failover_attempts') END"""
 

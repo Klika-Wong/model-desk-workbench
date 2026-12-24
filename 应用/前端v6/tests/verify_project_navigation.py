@@ -116,6 +116,39 @@ if __name__ == "__main__":
                 until("!document.querySelector('.permission-notice')")
                 assert send.call_args.kwargs["result"]["outcome"]["optionId"] == "one"
             assert service.active_project == roots[0] and not other_chat.state["permissions"]
+            with patch.object(other_chat, "send") as send, patch("antigravity_acp.check_personal_route"):
+                other_chat.state.update(phase="ready",model="fixture",models=[dict(id="fixture")])
+                other_chat.action("prompt",dict(session="fixture-native",model="fixture",text="demo"))
+                def ask(n):
+                    with other_chat.lock:
+                        other_chat.incoming(dict(method="session/request_permission",id=n,params=dict(
+                            sessionId="fixture-native",toolCall=dict(kind="execute",toolCallId=str(n),title="Step "+str(n)),
+                            options=[dict(optionId="allow",name="Allow",kind="allow_once")])))
+                ask(1)
+                until("!!document.querySelector('.permission-notice button')")
+                js("if (!document.querySelector('.pending-list')) document.querySelector('.permission-notice button').click()")
+                until("document.querySelector('.pending-list .primary')?.textContent.includes('本任务都允许')")
+                js("document.querySelector('.pending-list .primary').click()")
+                until("document.querySelector('.pending-list')?.textContent.includes('撤回本任务授权')")
+                ask(2)
+                assert not other_chat.state["permissions"]
+                assert send.call_args.kwargs["id"] == 2
+                with other_chat.lock:
+                    other_chat.update(dict(sessionUpdate="tool_call_update",toolCallId="2",status="completed"))
+                until("document.querySelector('.pending-list [data-step=completed]')?.textContent.includes('Step 2')")
+                assert js("document.querySelector('.pending-list').textContent.includes('自动允许')")
+                js("Array.from(document.querySelectorAll('.pending-list button')).find(b=>b.textContent.includes('撤回本任务授权')).click()")
+                until("!document.querySelector('.pending-list').textContent.includes('撤回本任务授权')")
+                ask(3)
+                until("!!document.querySelector('.pending-list .primary')")
+                assert len(other_chat.state["permissions"]) == 1
+                with other_chat.lock:
+                    other_chat.finished(dict(stopReason="cancelled"))
+                until("document.querySelector('.permission-notice')?.textContent.includes('已取消')")
+                js("document.querySelector('.permission-notice button:last-child').click()")
+                until("!document.querySelector('.permission-notice')")
+                assert service.active_project == roots[0]
+                print("Cross-project turn grant, automatic reply, live steps, revoke and close passed.",flush=True)
             js("""window.buttons=Array.from(document.querySelectorAll('.rail-projects .directory-select'));
                 window.hub=document.querySelector('.workspace-hub');window.empty=0;
                 new MutationObserver(()=>{if(!document.querySelector('.rail-projects button'))empty++})

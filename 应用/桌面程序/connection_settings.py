@@ -69,6 +69,7 @@ class ConnectionSettings(QObject):
         self.opened_at = None
         self.generation = 0
         self.busy = False
+        self._stopped = False
         self.warned_until = 0
         self.timer = QTimer(self)
         self.timer.setInterval(30000)
@@ -185,8 +186,12 @@ class ConnectionSettings(QObject):
         else:
             self.timer.stop()
 
+    def stop(self):
+        self._stopped = True
+        self.timer.stop()
+
     def check(self):
-        if self.busy or not self.toggle.isChecked():
+        if self._stopped or self.busy or not self.toggle.isChecked():
             return
         self.busy = True
         generation = self.generation
@@ -200,6 +205,8 @@ class ConnectionSettings(QObject):
 
     def display(self, generation, data):
         self.busy = False
+        if self._stopped:
+            return
         if generation != self.generation:
             self.check()
             return

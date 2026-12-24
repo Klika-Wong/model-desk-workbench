@@ -17,15 +17,42 @@ def window():
 
 
 class SaveCloseTest(unittest.TestCase):
-    def test_running_task_requires_one_confirmation(self):
+    def test_close_with_work_backgrounds_without_quitting(self):
+        host = window()
+        host.server.app.state.service.has_running.return_value = True
+        event = Mock()
+        with patch.object(v6_window.QMessageBox, "question") as question:
+            v6_window.WorkbenchV6Window.closeEvent(host, event)
+        question.assert_not_called()
+        event.ignore.assert_called_once()
+        host._background.assert_called_once()
+        host.server.request_stop.assert_not_called()
+
+    def test_work_arriving_during_save_prevents_idle_exit(self):
+        host = window()
+        host.server.app.state.service.prepare_exit.return_value = False
+        v6_window.WorkbenchV6Window._close_saved_page(host)
+        host._background.assert_called_once()
+        host.close.assert_not_called()
+        self.assertFalse(host._page_saved_for_close)
+
+    def test_no_tray_minimizes_instead_of_hiding(self):
+        host = window()
+        host.usage_tray.icon.isSystemTrayAvailable.return_value = False
+        v6_window.WorkbenchV6Window._background(host)
+        host.showMinimized.assert_called_once()
+        host.hide.assert_not_called()
+
+    def test_explicit_exit_requires_one_confirmation(self):
         host = window()
         host.server.app.state.service.has_running.return_value = True
         host._begin_close.side_effect = lambda: setattr(host, "_closing", True)
-        host._close_saved_page.side_effect = lambda: v6_window.WorkbenchV6Window._close_saved_page(host)
+        host._close_saved_page.side_effect = lambda **kw: v6_window.WorkbenchV6Window._close_saved_page(host, **kw)
         host.close.side_effect = lambda: v6_window.WorkbenchV6Window.closeEvent(host, Mock())
         host._save_page.side_effect = lambda continuation: continuation()
         with patch.object(v6_window.QMessageBox, "question", return_value=v6_window.QMessageBox.StandardButton.Yes) as question:
-            v6_window.WorkbenchV6Window.closeEvent(host, Mock())
+            v6_window.WorkbenchV6Window.request_exit(host)
+        host.server.app.state.service.prepare_exit.assert_called_once_with(confirmed=True)
         self.assertEqual(question.call_count, 1)
         host.server.stop.assert_called_once()
 

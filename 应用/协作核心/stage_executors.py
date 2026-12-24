@@ -56,12 +56,23 @@ def _check_cancel(cancel_event) -> None:
         raise StageInterrupted("用户取消运行")
 
 
-def _read_lines(stream) -> Queue:
+def _read_lines(stream, *, budget=None) -> Queue:
     lines = Queue()
 
     def collect():
         try:
-            for line in stream:
+            if budget is None:
+                for line in stream:
+                    lines.put(line)
+                return
+            # Bound the ACP envelope as well as the decoded output. A stream
+            # without newlines must not grow the reader or its queue forever.
+            remaining = budget.remaining * 2 + 65536
+            while line := stream.readline(remaining + 1):
+                remaining -= max(128, len(line.encode("utf-8", "replace")))
+                if remaining < 0:
+                    budget.reason = "output_limit"
+                    break
                 lines.put(line)
         finally:
             lines.put(None)
@@ -839,6 +850,19 @@ class WorkbuddyGatewayAcp:
         self.session_token: str | None = None
         self.chunks: list[str] = []
         self.rpc_diagnostics: dict = {}
+        self.wire_remaining = None
+        self.output_budget = None
+
+    def _read_response(self, resp, *, line=False):
+        read = resp.readline if line else resp.read
+        if self.wire_remaining is None:
+            return read()
+        block = read(self.wire_remaining + 1)
+        self.wire_remaining -= len(block)
+        if self.wire_remaining < 0:
+            self.output_budget.reason = "output_limit"
+            raise StageInterrupted("网关响应达到上限")
+        return block
 
     @contextmanager
     def _open(self, req, timeout, *, cleanup=False):
@@ -884,7 +908,7 @@ class WorkbuddyGatewayAcp:
         effective = _bounded_timeout(deadline, timeout, "WorkBuddy Gateway status")
         req = urllib.request.Request(f"{self.base_url}/api/v1/status", headers=self._headers(), method="GET")
         with self._open(req, effective) as resp:
-            return json.loads(resp.read().decode("utf-8", errors="replace"))
+            return json.loads(self._read_response(resp).decode("utf-8", errors="replace"))
 
     def wait_until_idle(self, timeout: float = 15.0, *, deadline: float | None = None) -> None:
         """Wait for an idle Gateway, but never proceed while it is still busy."""
@@ -926,7 +950,7 @@ class WorkbuddyGatewayAcp:
             method="POST",
         )
         with self._open(req, effective) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            data = json.loads(self._read_response(resp).decode("utf-8", errors="replace"))
         self.connection_id = data.get("connectionId")
         self.session_token = data.get("sessionToken")
         if not self.connection_id or not self.session_token:
@@ -950,7 +974,7 @@ class WorkbuddyGatewayAcp:
             ctype = (resp.headers.get("Content-Type") or "").lower()
             self.rpc_diagnostics["sse"] = "text/event-stream" in ctype
             if "application/json" in ctype and "text/event-stream" not in ctype:
-                msg = json.loads(resp.read().decode("utf-8", errors="replace"))
+                msg = json.loads(self._read_response(resp).decode("utf-8", errors="replace"))
                 self.rpc_diagnostics["rpc_response_received"] = True
                 if msg.get("error"):
                     raise RuntimeError(f"WorkBuddy Gateway ACP error: {msg['error']}")
@@ -958,7 +982,7 @@ class WorkbuddyGatewayAcp:
             while True:
                 _check_cancel(self.cancel_event)
                 _ensure_deadline(deadline, f"WorkBuddy Gateway {method}")
-                raw_line = resp.readline()
+                raw_line = self._read_response(resp, line=True)
                 if not raw_line:
                     break
                 self.rpc_diagnostics["lines_received"] += 1
@@ -1020,7 +1044,7 @@ class WorkbuddyGatewayAcp:
                 timeout=timeout,
                 deadline=deadline,
             )
-        except StageInterrupted:
+        except (StageInterrupted, TimeoutError):
             payload = {"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session_id}}
             req = urllib.request.Request(f"{self.base_url}/api/v1/acp", data=json.dumps(payload).encode(),
                                          headers=self._headers(), method="POST")
@@ -1419,8 +1443,10 @@ def run_workbuddy_acp_stage(
     proc = None
     cancelled = False
     try:
+        from task_policy import active_attempt
         proc = TaskProcess(
             args,
+            task_attempt=active_attempt(),
             cwd=str(proj),
             env=env,
             stdin=subprocess.PIPE,
@@ -1432,7 +1458,7 @@ def run_workbuddy_acp_stage(
         )
         assert proc.stdin is not None and proc.stdout is not None
         deadline = started + timeout if timeout > 0 else None
-        lines = _read_lines(proc.stdout)
+        lines = _read_lines(proc.stdout, budget=active_attempt())
 
         def _rpc(req_id: int, method: str, params: dict) -> dict:
             _check_cancel(cancel_event)

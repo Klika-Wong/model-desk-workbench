@@ -266,6 +266,36 @@ class ProjectConnectorCase(unittest.TestCase):
 class AuxiliaryContractCase(unittest.TestCase):
     """Invariants other tests rely on (guards against silent drift)."""
 
+    def test_optional_reference_lookup_is_bounded_and_skips_details(self):
+        from project_resources import reference_examples, skill_catalog
+        from skill_sharing import manage
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            library = base / "library"
+            skill = library / "workbench-reference"
+            index = skill / "references/index.json"
+            index.parent.mkdir(parents=True)
+            (skill / "SKILL.md").write_text("fixture", encoding="utf8")
+            (skill / "references/one.md").write_text("private example details", encoding="utf8")
+            project = base / "example"
+            project.mkdir()
+            cases = [dict(start=str(i), end="goal", shortcut="example", tags=["用量", tag],
+                          detail="references/one.md") for i, tag in enumerate(["a", "b", "handoff"])]
+            with patch("skill_sharing.LIBRARY", library):
+                self.assertEqual(reference_examples("missing"), [])
+                index.write_text(json.dumps(cases), encoding="utf8")
+                self.assertEqual(skill_catalog(project, home=base)[0]["name"], "workbench-reference")
+                hints = reference_examples("用量 HANDOFF")
+                self.assertEqual([h["start"] for h in hints], ["2", "0"])
+                self.assertEqual(set(hints[0]), {"start","end","shortcut","detail"})
+                self.assertEqual(reference_examples("无关"), [])
+                manage(project, str(skill / "SKILL.md"), "codex", "share")
+                self.assertTrue((project / ".codex/skills/workbench-reference/references/one.md").is_file())
+                index.write_text("[" + " " * 33000 + "]", encoding="utf8")
+                self.assertEqual(reference_examples(), [])
+                index.write_text("broken", encoding="utf8")
+                self.assertEqual(reference_examples(), [])
+
     def test_evidence_manifest_roundtrip_on_temp_project(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = make_project(Path(tmp).resolve())
@@ -313,6 +343,12 @@ class McpStdioCase(unittest.TestCase):
                         payload = result.structuredContent or json.loads(result.content[0].text)
                         self.assertEqual(payload["project"], str(self.root))
                         self.assertIsInstance(payload[key], list)
+                        self.assertNotIn("examples", payload)
+                    result = await session.call_tool("workbench_skill_catalog", {"query": "参考 用量"})
+                    self.assertFalse(result.isError)
+                    payload = result.structuredContent or json.loads(result.content[0].text)
+                    self.assertLessEqual(len(payload["examples"]), 2)
+                    self.assertEqual(payload["skills"], [])
                     status = await session.call_tool("workbench_status", {})
                     return init, tools, status
 

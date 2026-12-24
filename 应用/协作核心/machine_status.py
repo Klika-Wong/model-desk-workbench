@@ -77,7 +77,7 @@ def harness_enabled():
     try:
         return json.loads((settings_dir()/"harness-startup.json").read_text(encoding="utf8"))["enabled"] is True
     except FileNotFoundError:
-        return True
+        return False
     except (OSError, ValueError, TypeError, KeyError):
         return False
 
@@ -85,15 +85,13 @@ def harness_enabled():
 def harness_running():
     if not installed_harness():
         return False
-    import csv
-    tool = Path(os.environ["SystemRoot"])/"System32/tasklist.exe"
-    result = subprocess.run([str(tool), "/fi", "imagename eq DeepSeek Harness.exe", "/fo", "csv", "/nh"],
-                            capture_output=True, timeout=5,
-                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    if result.returncode:
-        raise OSError("无法读取 Harness 进程状态")
-    return any(row and row[0].casefold() == (NAME+".exe").casefold()
-               for row in csv.reader(result.stdout.decode("mbcs", "replace").splitlines()))
+    import pywintypes
+    import win32ts
+    try:
+        rows = win32ts.WTSEnumerateProcesses(win32ts.WTS_CURRENT_SERVER_HANDLE, 1, 0)
+    except pywintypes.error as exc:
+        raise OSError("无法读取 Harness 进程状态") from exc
+    return any((name or "").casefold() == (NAME + ".exe").casefold() for _, _, name, _ in rows)
 
 
 def start_harness():

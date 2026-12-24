@@ -1,3 +1,4 @@
+import { pollWhileVisible } from '../pollWhileVisible';
 import { uiError, uiText, uiLocale } from '../i18n';
 import { lazy, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
@@ -102,6 +103,7 @@ function useReport<T>(url:string,revision:number) {
 }
 
 export default function UsageAtlas({initialProject = ''}: {initialProject?: string} = {}) {
+  const [largeDays, setLargeDays] = useState(true);
   const { data,act } = useWorkbench();
   const [day,setDay] = useState(today), [project,setProject] = useState(initialProject), [source,setSource] = useState('live');
   const [metric,setMetric] = useState('requests'), [revision,setRevision] = useState(0), [offset,setOffset] = useState(0);
@@ -134,10 +136,10 @@ export default function UsageAtlas({initialProject = ''}: {initialProject?: stri
   const projects = selectedProject && !availableProjects.some(p=>p.path===project) ? [...availableProjects,selectedProject] : availableProjects;
   useEffect(()=>{
     if (source!=='live') return;
-    const refresh = () => { if (!document.hidden) setRevision(r=>r+1); };
-    const timer = window.setInterval(refresh,60000);
-    document.addEventListener('visibilitychange',refresh);
-    return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange',refresh); };
+    return pollWhileVisible(async () => {
+      setRevision(r=>r+1);
+      return 60000;
+    }, () => {}, 60000, 60000);
   },[source]);
   const hourly = useReport<Graph>('/usage/atlas?'+params+'&view=hours&metric='+metric+'&quality='+quality,revision);
   const registered = !project || !!data?.projects.some(p=>p.path===project);
@@ -216,10 +218,12 @@ export default function UsageAtlas({initialProject = ''}: {initialProject?: stri
     resize.observe(scroll);
     scroll.addEventListener('scroll',updateEdges,{passive:true});
     return ()=>{resize.disconnect();scroll.removeEventListener('scroll',updateEdges);};
-  },[graph.value,day,visible.length]);
+  },[graph.value,day,visible.length,largeDays]);
   const daily = hourly.value;
   const dailyHours = daily?.hours || [];
   const dailyCalls = dailyHours.reduce((sum,r)=>sum+r.calls,0);
+  const reviewCalls = source === 'workbench' ? 0 : dailyHours.reduce((n,r)=>
+    r.host.toLowerCase()==='codex' && r.model==='codex-auto-review' ? n+r.calls : n,0);
   const dailyProjects = new Set(dailyHours.map(r=>r.project)).size;
   const dailyBill = daily?.billing && billTotal(daily.billing);
   const billReport = billPeriod==='day' ? hourly : graph;
@@ -315,9 +319,9 @@ export default function UsageAtlas({initialProject = ''}: {initialProject?: stri
         </table> : <p>{uiText("当前范围暂无来源明细。")}</p>}
       </details>}
     </section>
-    <div className="atlas-visuals"><div className="contrib-card"><div className="row spread"><h2>{year}{uiText(" 年活动")}</h2><div className="row wrap atlas-year-buttons"><button disabled={year<=1000} onClick={()=>changeYear(year-1)}><ChevronLeft size={14}/>{uiText("上一年")}</button><button disabled={year>=9998} onClick={()=>changeYear(year+1)}>{uiText("下一年")}<ChevronRight size={14}/></button><button onClick={returnToToday}>{uiText("回到今天")}</button></div></div>
+    <div className="atlas-visuals"><div className="contrib-card"><div className="row spread"><h2>{year}{uiText(" 年活动")}</h2><div className="row wrap atlas-year-buttons"><button aria-pressed={!largeDays} onClick={()=>setLargeDays(v=>!v)}>{uiText(largeDays ? '全年概览' : '放大日期格')}</button><button disabled={year<=1000} onClick={()=>changeYear(year-1)}><ChevronLeft size={14}/>{uiText("上一年")}</button><button disabled={year>=9998} onClick={()=>changeYear(year+1)}>{uiText("下一年")}<ChevronRight size={14}/></button><button onClick={returnToToday}>{uiText("回到今天")}</button></div></div>
       {graph.error ? <p role="alert">{uiError(graph.error)}</p> : !graph.value ? <p role="status">{uiText("正在读取用量…")}</p> : <>
-      <div className="activity-overview"><div className="activity-calendar"><div className="calendar-window"><div className="contrib-scroll" ref={calendar}><div className="contrib-grid" style={{"--weeks":Math.ceil((first+dates.length)/7)} as CSSProperties}><div className="weekday-rail"><span className="weekday">{uiText("一")}</span><span className="weekday mid">{uiText("四")}</span><span className="weekday last">{uiText("日")}</span></div>
+      <div className="activity-overview"><div className="activity-calendar"><div className="calendar-window"><div className="contrib-scroll" ref={calendar}><div className="contrib-grid" data-large={largeDays} style={{"--weeks":Math.ceil((first+dates.length)/7)} as CSSProperties}><div className="weekday-rail"><span className="weekday">{uiText("一")}</span><span className="weekday mid">{uiText("四")}</span><span className="weekday last">{uiText("日")}</span></div>
       {dates.map((date,i)=>{const row=2+(i+first)%7,col=2+Math.floor((i+first)/7),d=days.get(date);
         const bands = d ? visible.flatMap(g=>{
           const band = d.get(g.key);
@@ -340,6 +344,9 @@ export default function UsageAtlas({initialProject = ''}: {initialProject?: stri
     <div className="contrib-card"><div className="row spread wrap"><h2>{uiText("当日分时 ·")}{uiText(metricLabels[metric as keyof typeof metrics])}{estimated?uiText('（估算）'):''}</h2><input aria-label={uiText("查看日期")} type="date" value={day} onChange={e=>pick(e.target.value)}/></div>
       {daily && <div className="row wrap atlas-day-summary" aria-live="polite"><strong>{day} · {dayWarning?uiText('已读取'):uiText('共')} {number(dailyCalls)} {source==='workbench'?uiText('次工作台调用'):uiText('条用量记录')}</strong>
         {source==='live' && <span title={uiText("工作台调用来自登记项目的调用台账。本机用量记录来自宿主的请求、回复或用量增量及本地执行，两项可能重叠。")}>{uiText("工作台调用：")}{!registered?uiText('未登记台账'):ledger.error?uiText('读取失败'):!ledger.value?uiText('读取中'):number(ledger.value.hours.reduce((n,r)=>n+r.calls,0))+uiText(' 次')+(partial(ledger.value)?uiText('（读取不全）'):'')}</span>}
+        {reviewCalls>0 && <span data-usage="auto-review">{uiLocale()==='en'
+          ? `Other records ${number(dailyCalls-reviewCalls)} · Codex auto-review ${number(reviewCalls)} (included, not a bill)`
+          : `非审批记录 ${number(dailyCalls-reviewCalls)} 条 · Codex 自动审批 ${number(reviewCalls)} 条（含在总量中，不代表费用）`}</span>}
         {!project && <span>{uiText("涉及")}{dailyProjects}{uiText(" 个项目")}</span>}
         {dailyBill && <span>{number(dailyBill.missing)}{uiText(" 次未提供费用")}</span>}
         {!!dailyBill?.missing && <button onClick={showDailyFees}>{uiText("看费用缺失")}</button>}

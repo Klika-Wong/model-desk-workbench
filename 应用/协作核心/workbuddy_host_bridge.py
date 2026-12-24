@@ -4,6 +4,7 @@ Only an already running, same-profile WorkBuddy sidecar is used. No PID/auth
 files, ping/userinfo endpoints, existing-session lists or bootstrap keys are
 read. The native host remains responsible for credential protection.
 """
+from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes
 import hashlib
@@ -40,6 +41,38 @@ def select_channel(profile, names):
     return '\\\\.\\pipe\\' + matches[0]
 
 
+class _NativeHandle:
+    """Defer CloseHandle until the last in-flight Windows call returns."""
+    def __init__(self, api, handle):
+        self._api = api
+        self._handle = handle
+        self._lock = threading.Lock()
+        self._users = 0
+        self._closing = False
+
+    @contextmanager
+    def use(self):
+        with self._lock:
+            handle = None if self._closing else self._handle
+            if handle is not None:
+                self._users += 1
+        try:
+            yield handle
+        finally:
+            if handle is not None:
+                with self._lock:
+                    self._users -= 1
+                    if self._closing and not self._users:
+                        self._api.CloseHandle(handle)
+
+    def close(self):
+        with self._lock:
+            if not self._closing:
+                self._closing = True
+                if not self._users:
+                    self._api.CloseHandle(self._handle)
+
+
 class WindowsPipe:
     """Bounded stream IO, with server-image verification before any RPC."""
     def __init__(self, path, executable, expected_pid=None):
@@ -66,15 +99,15 @@ class WindowsPipe:
         for name, (args, result) in signatures.items():
             fn = getattr(self.api, name)
             fn.argtypes, fn.restype = args, result
-        self.handle = self.api.CreateFileW(path, 0xC0000000, 0, None, 3, 0, None)
+        handle = self.api.CreateFileW(path, 0xC0000000, 0, None, 3, 0, None)
         self.closed = threading.Event()
         self.buffer = b''
-        if self.handle in (None, ctypes.c_void_p(-1).value):
-            self.handle = None
+        if handle in (None, ctypes.c_void_p(-1).value):
             raise HostUnavailable('Native host pipe could not be opened; no retry')
+        self._handle = _NativeHandle(self.api, handle)
         try:
             pid = wintypes.ULONG()
-            if not self.api.GetNamedPipeServerProcessId(self.handle, ctypes.byref(pid)):
+            if not self.api.GetNamedPipeServerProcessId(handle, ctypes.byref(pid)):
                 raise HostUnavailable('Cannot verify native pipe server')
             self.server_pid = pid.value
             if expected_pid is not None and self.server_pid != expected_pid:
@@ -105,8 +138,11 @@ class WindowsPipe:
             raise ValueError('Native pipe request exceeded the limit')
         buf = ctypes.create_string_buffer(data)
         written = wintypes.DWORD()
-        if not self.api.WriteFile(self.handle, buf, len(data), ctypes.byref(written), None) or written.value != len(data):
-            raise OSError('Native pipe write outcome unknown')
+        with self._handle.use() as handle:
+            if handle is None:
+                raise OSError('Native pipe closed')
+            if not self.api.WriteFile(handle, buf, len(data), ctypes.byref(written), None) or written.value != len(data):
+                raise OSError('Native pipe write outcome unknown')
         return len(text)
 
     def flush(self):
@@ -123,15 +159,16 @@ class WindowsPipe:
             if deadline is not None and time.monotonic() >= deadline:
                 raise TimeoutError('Native pipe response timeout')
             available = wintypes.DWORD()
-            if not self.api.PeekNamedPipe(self.handle, None, 0, None, ctypes.byref(available), None):
-                return ''
-            if available.value:
-                buf = ctypes.create_string_buffer(min(available.value, 65536))
-                read = wintypes.DWORD()
-                if not self.api.ReadFile(self.handle, buf, len(buf), ctypes.byref(read), None):
+            with self._handle.use() as handle:
+                if handle is None or not self.api.PeekNamedPipe(handle, None, 0, None, ctypes.byref(available), None):
                     return ''
-                self.buffer += buf.raw[:read.value]
-            else:
+                if available.value:
+                    buf = ctypes.create_string_buffer(min(available.value, 65536))
+                    read = wintypes.DWORD()
+                    if not self.api.ReadFile(handle, buf, len(buf), ctypes.byref(read), None):
+                        return ''
+                    self.buffer += buf.raw[:read.value]
+            if not available.value:
                 self.closed.wait(0.02)
         return ''
 
@@ -143,11 +180,8 @@ class WindowsPipe:
             yield line
 
     def close(self):
-        if not self.closed.is_set():
-            self.closed.set()
-            if self.handle:
-                self.api.CloseHandle(self.handle)
-                self.handle = None
+        self.closed.set()
+        self._handle.close()
 
 
 class LeaseControl:
@@ -204,7 +238,8 @@ class LeaseControl:
 class OwnedHostProcess:
     def __init__(self, control, data, child_handle, result):
         self.control, self.data = control, data
-        self.pid, self.child_handle = result['pid'], child_handle
+        self.pid = result['pid']
+        self._child = _NativeHandle(data.api, child_handle)
         self.returncode = None
         self.stdout, self.stderr = data, io.StringIO('')
         self.stdin = self.Input(data)
@@ -222,18 +257,18 @@ class OwnedHostProcess:
             self.closed = True
 
     def wait(self, timeout=None):
-        if self.child_handle is None:
-            return self.returncode
         ms = 0xFFFFFFFF if timeout is None else max(0, min(int(timeout * 1000), 0xFFFFFFFE))
-        if self.data.api.WaitForSingleObject(self.child_handle, ms) != 0:
-            raise subprocess.TimeoutExpired('task-owned WorkBuddy lease', timeout)
-        code = wintypes.DWORD()
-        self.data.api.GetExitCodeProcess(self.child_handle, ctypes.byref(code))
-        self.control.pipe.close()
-        self.data.api.CloseHandle(self.child_handle)
-        self.child_handle = None
-        self.returncode = code.value
-        self.data.close()
+        with self._child.use() as handle:
+            if handle is None:
+                return self.returncode
+            status = self.data.api.WaitForSingleObject(handle, ms)
+            if status == 258:  # WAIT_TIMEOUT
+                raise subprocess.TimeoutExpired('task-owned WorkBuddy lease', timeout)
+            code = wintypes.DWORD()
+            if status != 0 or not self.data.api.GetExitCodeProcess(handle, ctypes.byref(code)):
+                raise OSError('Cannot read native process exit status')
+            self.returncode = code.value
+        self.release()
         return self.returncode
 
     def terminate(self):
@@ -243,9 +278,7 @@ class OwnedHostProcess:
     def release(self):
         self.data.close()
         self.control.pipe.close()
-        if self.child_handle is not None:
-            self.data.api.CloseHandle(self.child_handle)
-            self.child_handle = None
+        self._child.close()
 
 
 class NativeHostClient(wb.NativeChatClient):

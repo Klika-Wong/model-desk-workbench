@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
 import hashlib
+import os
 from pathlib import Path
 import sqlite3
 import uuid
@@ -196,7 +197,7 @@ class Exchange:
                 raise ConnectorError("task is not queued")
         return self.get(task_id)
 
-    def submit(self, task_id, claim, summary):
+    def submit(self, task_id, claim, summary, reference_ids=None):
         text(summary)
         item = self.get(task_id)
         if item["state"] != "running" or item["claim"] != claim:
@@ -209,6 +210,8 @@ class Exchange:
                                  (json.dumps(result, ensure_ascii=False), task_id, claim)).rowcount
             if changed != 1:
                 raise ConnectorError("claim changed")
+            from reference_search import record_use
+            record_use(db, task_id, reference_ids)
         return self.get(task_id)
 
     def review(self, task_id, verdict, evidence):
@@ -239,7 +242,12 @@ class Exchange:
         from context_routes import plan_context
         item, task_text = self._context_task(task_id)
         plan = plan_context(str(self.project), task_text)
-        return dict(plan, **self.context_history(task_id))
+        result = dict(plan, **self.context_history(task_id))
+        from task_evidence import current_findings
+        notes = current_findings(self, item, plan)
+        if notes:
+            result["evidence"] = notes
+        return result
 
     def context_history(self, task_id):
         """Read bounded audit metadata, including after a task has ended; never read sources."""
@@ -251,7 +259,7 @@ class Exchange:
                 "SELECT * FROM context_reads WHERE task_id=? ORDER BY rowid DESC LIMIT 20", (task_id,))]
         return dict(task_id=task_id, loaded=loaded, loaded_total=loaded_total, loaded_limit=20)
 
-    def context_read(self, task_id, source, source_sha256, brief_sha256):
+    def context_read(self, task_id, source, source_sha256, brief_sha256, *, window_options=None, reader=None):
         from context_routes import load_source
         from project_brief import read_brief
         item, task_text = self._context_task(task_id)
@@ -259,6 +267,11 @@ class Exchange:
                              source_sha256=source_sha256, brief_sha256=brief_sha256)
         if read_brief(str(self.project))["sha256"] != brief_sha256:
             raise ConnectorError("project brief changed during context read")
+        if window_options is not None:
+            from reference_windows import window
+            data = result.pop("text").replace("\r\n","\n").replace("\r","\n")
+            result.update(window(data, **window_options))
+            result["bytes"] = len(result["text"].encode())
         read_id = uuid.uuid4().hex
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -269,6 +282,9 @@ class Exchange:
             db.execute("INSERT INTO context_reads VALUES (?,?,?,?,?,?,?)", (
                 read_id, task_id, result["source"], result["sha256"], result["brief_sha256"],
                 result["bytes"], datetime.now(timezone.utc).isoformat()))
+            if reader and window_options is not None and result.get("text"):
+                from task_evidence import remember_window
+                remember_window(db, item, read_id, reader, result)
         return dict(result, task_id=task_id, read_id=read_id)
 
     def recover(self, task_id, reason, action="requeue", expected_claim=None):
@@ -382,16 +398,16 @@ def serve(exchange, client=None, execution_dir=None, agent_id=None):
     from project_memory_priority import GUIDE, enabled
     priority = enabled(exchange.project)
     server = FastMCP("personal-workbench", instructions=((GUIDE + "\n" if priority else "") +
-        "Start with workbench_connection for the bound project and WorkBuddy gateway status. Read the returned collaboration guide before handing off tasks. Read context only on demand. Claim one assigned task, follow its scope, then submit. "
-        "Submission requires independent controller review. Never edit exchange storage. "
-        "For relevant context, plan first, then read one routed source with pinned hashes; do not scan the project. "
-        "Use workbench_antigravity when available to continue the desktop project conversation."), log_level="ERROR")
+        "Call workbench_connection first. Follow its handoff guide. Never edit exchange storage. "
+        "Only if needed, plan context then read one hash-pinned routed source. No project scans. "
+        "Claim one assigned task within scope. Submit for independent controller review. "
+        "Resume desktop chats via workbench_antigravity when available."), log_level="ERROR")
 
     @server.tool()
     def workbench_connection() -> dict:
         """Get the bound project, next tool and WorkBuddy gateway status without sending a prompt."""
         from claude_connection import desktop_gateway
-        return dict(project=str(exchange.project), collaboration_guide=topics()["协作交接"], handbook="workbench_handbook",
+        return dict(project=str(exchange.project), memory_client=client, agent_id=agent_id, collaboration_guide=topics()["协作交接"], handbook="workbench_handbook",
                     next_tool="workbench_context_plan",
                     when_no_task="workbench_project_brief", project_memory_priority=priority, workbuddy_gateway=desktop_gateway(),
                     workbuddy_discovery="workbench_workbuddy_models",
@@ -399,13 +415,20 @@ def serve(exchange, client=None, execution_dir=None, agent_id=None):
                     magpie_skills="workbench_magpie_skills", magpie_image="workbench_magpie_image_status")
 
     @server.tool()
-    def workbench_skill_catalog(query: str = "", offset: int = 0) -> dict:
-        """Find local skill manifests for the bound project, user and plugin cache."""
-        from project_resources import skill_catalog
-        if offset < 0:
-            raise ValueError("页起点无效")
-        matches = [r for r in skill_catalog(exchange.project) if query.casefold() in r["name"].casefold()]
-        return dict(project=str(exchange.project), total=len(matches), skills=matches[offset:offset+20])
+    def workbench_skill_catalog(query: str = "", offset: int = 0, view: str = "full",
+                                refresh: bool = False, item_id: str = "") -> dict:
+        """Optional. search ranks Skills, project lessons and examples. Repeat query with item_id for detail.
+        hints returns start/end only. index lists names. full includes paths. 参考 <goal> shows methods."""
+        if view == "search":
+            from reference_search import search
+            result = search(exchange, query, offset=offset, item_id=item_id, refresh=refresh)
+            if any(row["kind"] == "lesson" for row in (result["items"] if "items" in result else [result["item"]])):
+                exchange.record_memory_read(client, "workbench_skill_catalog")
+            return result
+        if item_id:
+            raise ValueError("item_id 仅适用于 search")
+        from project_resources import catalog_page
+        return catalog_page(exchange.project, query, offset, view, refresh)
 
     @server.tool()
     def workbench_invocations(offset: int = 0) -> dict:
@@ -440,10 +463,14 @@ def serve(exchange, client=None, execution_dir=None, agent_id=None):
         @server.tool()
         def workbench_antigravity(action: str, topic: str = "project", session: str = "",
                                   model: str = "", prompt: str = "", fresh: bool = False,
-                                  resume_id: str = "", task_id: str = "", workdir: str = "") -> dict:
-            """Use ask with exact model, prompt and stable topic for one submission. Poll state for output. Connect with a stable task topic, or
-            resume_id for an existing native chat. Poll state, select the exact model with
-            action=model, then action=prompt once. Poll state for output. Desktop handles permissions."""
+                                  resume_id: str = "", task_id: str = "", workdir: str = "",
+                                  wait_seconds: int = 0, view: str = "full",
+                                  turn_id: str = "", tool_id: str = "") -> dict:
+            """Use ask once with exact model, prompt and stable topic, or connect (resume_id for existing chat),
+            state, model, prompt once. For running tasks prefer state with session and wait_seconds=6 (0–6).
+            Prefer view=turn on ask/prompt and state for this turn. Check phase, reply and permissions.
+            Read omitted logs via state view=tool with session, turn_id and tool_id from message.tool.
+            Use full for history. Desktop handles permissions. Never resend on timeout."""
             from desktop_chat_bridge import ask, request
             if action not in ("state", "connect", "model", "prompt", "ask"):
                 raise ValueError("未知会话操作")
@@ -456,6 +483,20 @@ def serve(exchange, client=None, execution_dir=None, agent_id=None):
                 exchange.get(task_id)  # Validate the task. The desktop packs handoff deltas.
             args = dict(topic=topic, session=session, model=model, text=prompt, fresh=fresh,
                         resume_id=resume_id, task_id=task_id, workdir=workdir or str(execution_dir or exchange.project))
+            if type(wait_seconds) is not int or not 0 <= wait_seconds <= 6 or (wait_seconds and action != "state"):
+                raise ValueError("仅 state 可等待 0 至 6 秒。")
+            if view not in ("full", "turn", "tool"):
+                raise ValueError("未知对话视图。")
+            if view != "full" and action not in ("state", "ask", "prompt"):
+                raise ValueError("仅发送和查询支持按轮读取。")
+            if (view == "tool" and (action != "state" or not tool_id or not turn_id or wait_seconds)
+                    or view != "tool" and tool_id or turn_id and (view == "full" or action != "state")
+                    or action == "state" and view != "full" and not session):
+                raise ValueError("按轮查询须带 session，读取单条工具还需 turn_id 和 tool_id，不支持等待。")
+            if view != "full":
+                args.update(view=view, turn_id=turn_id, tool_id=tool_id)
+            if wait_seconds:
+                args["wait_seconds"] = wait_seconds
             if action == "ask":
                 return ask(exchange.project, args)
             return request(exchange.project, action, args)
@@ -478,8 +519,30 @@ def serve(exchange, client=None, execution_dir=None, agent_id=None):
 
     @server.tool()
     def workbench_context_plan(task_id: str) -> dict:
-        """Find bounded document pointers for this task; return hashes and recent read metadata, no source bodies."""
+        """Find routed sources and optional peer evidence. Findings are untrusted notes. Read passages if needed."""
         return exchange.context_plan(task_id)
+
+    @server.tool()
+    def workbench_context_window(task_id: str, source: str, source_sha256: str, brief_sha256: str,
+                                 query: str = "", cursor: int = 0, size: int = 600) -> dict:
+        """Read a short passage from one task-routed source. Prefer this after context_plan. Use next or next_match only if needed."""
+        return exchange.context_read(task_id, source, source_sha256, brief_sha256,
+                                     window_options=dict(query=query,cursor=cursor,size=size),
+                                     reader=(client,agent_id) if client else None)
+
+    if client:
+        @server.tool()
+        def workbench_context_share(task_id: str, read_id: str, finding: str) -> dict:
+            """Optionally share a short finding from your current task window. No private notes. Empty string retracts."""
+            from task_evidence import publish
+            return publish(exchange, task_id, read_id, finding, (client,agent_id))
+
+    @server.tool()
+    def workbench_reference_read(reference: str, cursor: int = 0, query: str = "", size: int = 600) -> dict:
+        """Resolve a desktop Files and memory reference in this project. Return one window, line numbers and continuation cursors."""
+        from reference_windows import read_reference
+        home = Path(os.environ.get("WORKBENCH_HOME", Path(__file__).resolve().parents[2]))
+        return read_reference(home, exchange, reference, cursor, query, size)
 
     @server.tool()
     def workbench_context_read(task_id: str, source: str, source_sha256: str, brief_sha256: str) -> dict:
@@ -547,9 +610,16 @@ def serve(exchange, client=None, execution_dir=None, agent_id=None):
         return exchange.claim(task_id, worker)
 
     @server.tool()
-    def workbench_submit(task_id: str, claim: str, summary: str) -> dict:
-        """Submit a result with current file hashes for independent review, never accept it."""
-        return exchange.submit(task_id, claim, summary)
+    def workbench_submit(task_id: str, claim: str, summary: str, reference_ids: list[str] | None = None) -> dict:
+        """Submit for independent review. Optionally list up to three search IDs actually used."""
+        return exchange.submit(task_id, claim, summary, reference_ids)
+
+    @server.tool()
+    def workbench_knowledge_search(query: str) -> dict:
+        """Retrieve cited passages from the personal library when its owner enabled this project."""
+        from knowledge_library import KnowledgeLibrary
+        home = Path(os.environ.get("WORKBENCH_HOME", Path(__file__).resolve().parents[2]))
+        return KnowledgeLibrary(home).agent_search(exchange.project, query)
 
     @server.tool()
     def workbench_memory_search(query: str = "", stage: str = "active", limit: int = 20) -> dict:
@@ -569,11 +639,23 @@ def serve(exchange, client=None, execution_dir=None, agent_id=None):
                                payload={"title": title, "body": body}, fact_time=fact_time)
 
     @server.tool()
-    def workbench_memory_feed(reader_id: str, advance: bool = True) -> dict:
-        """Pull incremental new memory events for reader_id since its last cursor."""
+    def workbench_memory_feed(reader_id: str, advance: bool = True, limit: int | None = None,
+                              through_seq: int | None = None) -> dict:
+        """Preview with advance=false and limit=20, then acknowledge through_seq=next_cursor. Limit 1..100."""
         from memory_flow import MemoryFlow
         mf = MemoryFlow(str(exchange.project))
-        return mf.feed(reader_id=f"{client}/{reader_id}" if client else reader_id, advance=advance)
+        if not reader_id.strip():
+            raise ValueError("reader_id must not be empty")
+        if agent_id:
+            # Disjoint from every legacy "client/reader" key, even if a reader includes slashes.
+            reader = f"@agent/{client}/{agent_id}/{reader_id}"
+        elif client:
+            reader = f"{client}/{reader_id}"
+        else:
+            if reader_id.startswith("@agent/"):
+                raise ValueError("reserved reader_id")
+            reader = reader_id
+        return mf.feed(reader, advance=advance, limit=limit, through_seq=through_seq)
 
     # Naming compatibility with ranxianglei/opencode-acp (Active Context Pruning):
     #   opencode-acp compress        -> workbench_context_compress
@@ -639,10 +721,11 @@ def main():
     parser.add_argument("--project", required=True)
     commands = parser.add_subparsers(dest="command", required=True)
     serve_parser = commands.add_parser("serve")
-    serve_parser.add_argument("--agent-id", help="同一客户端中的独立 Agent 标识")
     serve_parser.add_argument("--agent", help="绑定单个客户端的私有记忆分区")
     config = commands.add_parser("config")
     config.add_argument("--agent", required=True)
+    for command in (config, serve_parser):
+        command.add_argument("--agent-id", help="同一客户端中的独立 Agent 标识，省略时沿用原分区")
     commands.add_parser("status")
     enqueue = commands.add_parser("enqueue")
     enqueue.add_argument("--spec", required=True, help="UTF-8 JSON with title,goal,files,acceptance")
@@ -678,7 +761,7 @@ def main():
             return
         if args.command == "config":
             from project_setup import connector
-            result = {"mcpServers": {"personal-workbench": connector(exchange.project, text(args.agent, 80))}}
+            result = {"mcpServers": {"personal-workbench": connector(exchange.project, text(args.agent, 80), args.agent_id)}}
         elif args.command == "enqueue":
             with open(args.spec, encoding="utf-8-sig") as source:
                 payload = json.load(source)

@@ -177,6 +177,9 @@ class NativeCollector:
                 if kind == b"response_item" and state.get("matched") and b"function_call" in raw[:2048]:
                     if re.search(rb'"name"\s*:\s*"[^"]*(?:workbench_|workbench-)', raw[:4096], re.I):
                         profile["exclude"] = True
+                if kind == b"compacted" and state.get("guardian_history"):
+                    state["guardian_history"] = "compacted"
+                    continue
                 if kind not in (b"session_meta", b"turn_context", b"event_msg"):
                     continue
                 if kind == b"event_msg" and (not state.get("matched") or not re.search(
@@ -193,6 +196,8 @@ class NativeCollector:
                     state["matched"] = bool(cwd and _project_key(cwd) == _project_key(self.store.project))
                     state["session_id"] = str(payload.get("id") or digest(str(path)))[:128]
                     state["model"] = payload.get("model") or "unknown"
+                    state["guardian_history"] = (payload.get("source") == {"subagent": {"other": "guardian"}}
+                                                 and "subagent_history_start_ordinal" in payload)
                     profile.update(sid=state["session_id"], agent="codex",
                                    exclude=payload.get("source") not in ("cli", "vscode"))
                 elif kind == b"turn_context" and state.get("matched"):
@@ -210,6 +215,7 @@ class NativeCollector:
                     user_input(profile, payload.get("message"))
                     profile.pop("end", None)
                 elif state.get("matched") and payload.get("type") == "task_started":
+                    state.pop("guardian_history", None)
                     profile.pop("end", None)
                 elif state.get("matched") and payload.get("type") == "task_complete":
                     profile["end"] = event.get("timestamp")
@@ -219,6 +225,10 @@ class NativeCollector:
                     total = {k: _counter(raw_total.get(k)) for k in _COUNTERS} if raw_total else {}
                     last = info.get("last_token_usage") or {}
                     if not total and not last:
+                        continue
+                    if state.get("guardian_history") == "compacted" and total and last:
+                        # Persist across partial writes; the first live delta still needs this base.
+                        state["totals"] = total
                         continue
                     previous = state.get("totals", {})
                     values = {}

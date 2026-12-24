@@ -1,3 +1,4 @@
+import { pollWhileVisible } from '../pollWhileVisible';
 import { uiError, uiText, uiLocale } from '../i18n';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
@@ -78,9 +79,12 @@ export default function NativeUsage() {
   }, [project, readRevision]);
   useEffect(() => {
     active.current = true;
-    if (connected) void sync();
-    const timer = window.setInterval(() => { if (connected && !document.hidden) void sync(); }, 60000);
-    return () => { active.current = false; window.clearInterval(timer); };
+    // Collection is a write. A hidden window drops its timer, never an accepted collection.
+    const stop = connected ? pollWhileVisible(async () => {
+      await sync();
+      return 60000;
+    }, () => {}, 60000) : undefined;
+    return () => { active.current = false; stop?.(); };
   }, [connected, project, sync]);
   const totals = snapshot?.stats?.tokens || (snapshot?.usage_status === 'available' ? snapshot.sessions.reduce((sum, s) => ({
     input: sum.input + s.tokens.input, output: sum.output + s.tokens.output, reasoning: sum.reasoning + s.tokens.reasoning,

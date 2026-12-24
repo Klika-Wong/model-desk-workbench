@@ -5,7 +5,7 @@ import { useWorkbench } from '../store';
 import { request } from '../api/client';
 import type { PoolEntry } from '../types/v6';
 
-const names: Record<string,string> = { workbuddy:'WorkBuddy', codex:'Codex', opencode:'OpenCode', gemini:'Gemini CLI', claude:'Claude Code', local:'Ollama' };
+const names: Record<string,string> = { workbuddy:'WorkBuddy', codex:'Codex', opencode:'OpenCode', gemini:'Gemini CLI', claude:'Claude Code', local:'Ollama / GGUF' };
 const hostLogos: Record<string,string> = {workbuddy:'workbuddy.png',codex:'openai.svg',opencode:'opencode.png',gemini:'gemini-color.svg',claude:'claude-color.svg',local:'ollama.svg'};
 export function ModelLogo({host,model=''}:{host:string;model?:string}) {
   const family = /claude/i.test(model) ? 'claude-color.svg' : /deepseek/i.test(model) ? 'deepseek-color.svg' :
@@ -26,8 +26,8 @@ function SelectedModel({entry,save,useModel}:{entry:PoolEntry;save:SaveModel;use
     <div className="model-line"><ModelLogo host={entry.host} model={entry.model}/>
       <div className="model-identity"><strong title={entry.model}>{entry.model}</strong><small>{entry.account_ref} · {entry.default_effort} · {entry.dispatch_allowed ? uiText('可派发') : uiText(entry.reason) || uiText('待核对')}</small></div>
       <button title={uiText("候选设置")} aria-label={entry.model+uiText(' 候选设置')} aria-expanded={editing} onClick={()=>{setEditing(!editing);setAccount(entry.account_ref);setPriority(entry.priority);setEffort(entry.default_effort);}}><Settings2 size={15}/></button>
-      <button title={uiText("在任务中使用")} aria-label={uiText('使用 ')+entry.model} disabled={!entry.dispatch_allowed} onClick={()=>useModel(entry)}><ArrowRight size={15}/></button>
-      <button title={uiText("从已选中移除")} aria-label={uiText('移除 ')+entry.model} disabled={busy} onClick={()=>void change({enabled:false})}><Minus size={15}/></button>
+      <button title={uiText("在任务中使用")} aria-label={uiText('使用 ')+entry.model} disabled={!entry.dispatch_allowed} onClick={()=>useModel(entry)}><ArrowRight size={15}/>{uiLocale()==='en'?'Use':'用于任务'}</button>
+      <button title={uiText("从已选中移除")} aria-label={uiText('移除 ')+entry.model} disabled={busy} onClick={()=>void change({enabled:false})}><Minus size={15}/>{uiLocale()==='en'?'Remove':'移除'}</button>
     </div>
     {editing && <form className="candidate-details" onSubmit={e=>{e.preventDefault();void change({account_ref:account,priority,default_effort:effort});}}>
       <label>{uiText("账号标识")}<input required value={account} onChange={e=>setAccount(e.target.value)}/></label>
@@ -59,7 +59,7 @@ function HostCard({host,entries,installed,efforts,project,save,useModel}:{host:s
   return <section className="model-host"><header><ModelLogo host={host}/><div><h3>{names[host] || host}</h3><small>{uiText(installed == null ? '正在检测宿主' : installed ? '已检测到宿主' : '未检测到宿主')}{uiLocale()==='en' ? ' · '+selected.length+' selected' : ' · 已选 '+selected.length+' 个'}</small></div>
     <button disabled={busy} aria-expanded={open} onClick={toggle}><Plus size={14}/>{uiText("选模型")}</button></header>
     {selected.map(e=><SelectedModel key={e.id} entry={e} save={save} useModel={useModel}/>)}
-    {!selected.length && <p className="muted small">{uiLocale()==='en' ? 'No '+(names[host] || host)+' models selected.' : '此项目尚未选用 '+(names[host] || host)+' 型号'}</p>}
+    {installed !== false && !selected.length && <p className="muted small">{uiLocale()==='en' ? 'No '+(names[host] || host)+' models selected.' : '此项目尚未选用 '+(names[host] || host)+' 型号'}</p>}
     {open && <div className="host-catalog"><label>{uiText("新增候选的账号")}<input required value={account} onChange={e=>setAccount(e.target.value)}/></label>
       {available.map(e=><button key={e.id} disabled={busy} onClick={()=>void add(e.model,e)}><Plus size={14}/>{e.model} · {e.account_ref}</button>)}
       {models.filter(m=>!entries.some(e=>e.model===m && e.account_ref===account.trim())).map(m=><button key={m} disabled={busy || !account.trim()} onClick={()=>void add(m)}><Plus size={14}/>{m}</button>)}
@@ -83,6 +83,9 @@ export function ModelHosts({save,useModel}:{save:SaveModel;useModel:(e:PoolEntry
     return ()=>observer.disconnect();
   },[hosts]);
   if(!data) return <p role="status">{uiText("正在读取当前项目模型池…")}</p>;
-  return <div className="host-grid" ref={grid}>{Object.entries(data.hosts).map(([host,info])=><HostCard key={host} host={host} installed={info.installed} efforts={info.efforts}
+  return <div className="host-grid" ref={grid}>{Object.entries(data.hosts).sort(([a],[b]) => {
+    const rank = (host: string) => data.pool.entries.some(e => e.host === host && e.enabled) ? 0 : data.hosts[host].installed ? 1 : 2;
+    return rank(a) - rank(b);
+  }).map(([host,info])=><HostCard key={host} host={host} installed={info.installed} efforts={info.efforts}
     entries={data.pool.entries.filter(e=>e.host===host)} project={data.active_project.path} save={save} useModel={useModel}/>)}</div>;
 }

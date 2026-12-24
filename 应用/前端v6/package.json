@@ -7,7 +7,9 @@
     "dev": "vite --configLoader runner",
     "build": "tsc -b && vite build --configLoader runner",
     "preview": "vite preview --configLoader runner",
-    "test": "node --test tests/contract.test.mjs"
+    "test": "node tests/run-contract.mjs",
+    "test:standard": "node --test tests/contract.test.mjs",
+    "test:diagnostic": "node --jitless --test tests/contract.test.mjs"
   },
   "dependencies": {
     "@xyflow/react": "^12.4.4",
@@ -20,6 +22,7 @@
     "@types/react": "^19.0.10",
     "@types/react-dom": "^19.0.4",
     "@vitejs/plugin-react": "^4.3.4",
+    "esbuild": "0.25.12",
     "tailwindcss": "^4.0.9",
     "typescript": "~5.7.3",
     "vite": "^6.2.0"

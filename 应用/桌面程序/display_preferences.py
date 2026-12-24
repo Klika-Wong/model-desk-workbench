@@ -18,6 +18,14 @@ def available_fonts(role):
     installed = set(QFontDatabase.families())
     return [name for name in FONT_FAMILIES[role] if name in installed]
 
+LOW_MEMORY_KEY = "appearance/lowMemoryRendering"
+
+
+def low_memory_rendering(settings=None):
+    prefs = settings if settings is not None else QSettings("PersonalWorkbench", "DesktopV5")
+    return prefs.value(LOW_MEMORY_KEY, True, type=bool)
+
+
 class ReadingSize(QObject):
     appearance_changed = Signal()
     changed = Signal(int)

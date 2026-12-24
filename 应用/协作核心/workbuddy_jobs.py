@@ -76,17 +76,22 @@ def run_workbuddy_job_stage(project_root, stage, handoff, *, ledger_project=None
         job_id = job.get("id")
         if not isinstance(job_id, str) or not job_id:
             raise ValueError("missing job id")
+        applied.update({key: job[key] for key in ("model", "effort")
+                        if isinstance(job.get(key), str) and job[key]})
         path = "/api/v1/jobs/" + urllib.parse.quote(job_id, safe="")
         phase = "poll"
         while True:
             current = request("GET", path)
             job = current.get("job", current)
+            applied.update({key: job[key] for key in ("model", "effort")
+                            if isinstance(job.get(key), str) and job[key]})
             settled = job.get("settled") is True
             alive = job.get("alive") if type(job.get("alive")) is bool else None
             lifecycle = job.get("state")
             if settled:
                 break
             time.sleep(min(0.5, max(0, deadline - time.monotonic())))
+        # Keep the latest observed route if polling or transcript retrieval fails.
         # The documented finite ACP replay avoids tailing a settled but alive worker forever.
         phase = "transcript"
         transcript = request("GET", path + "/transcript")
@@ -98,8 +103,6 @@ def run_workbuddy_job_stage(project_root, stage, handoff, *, ledger_project=None
                 if content.get("type") == "text" and isinstance(content.get("text"), str):
                     chunks.append(content["text"])
         output = "".join(chunks).strip()
-        applied["model"] = job.get("model")
-        applied["effort"] = job.get("effort")
         ok = lifecycle == "done" and bool(output)
     except Exception as exc:
         error_type = type(exc).__name__

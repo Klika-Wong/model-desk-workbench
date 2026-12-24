@@ -259,6 +259,18 @@ class FirstUseDialog(QDialog):
                 combo.setCurrentIndex(0)
         restore.clicked.connect(reset_fonts)
         form.addRow("", restore)
+        from sys import platform
+        if platform == "win32":
+            from PySide6.QtWidgets import QCheckBox
+            from display_preferences import LOW_MEMORY_KEY, low_memory_rendering
+            low_memory = QCheckBox("低内存绘制（重启后生效）")
+            low_memory.setObjectName("lowMemoryRendering")
+            low_memory.setChecked(low_memory_rendering(reader.preferences))
+            low_memory.toggled.connect(lambda enabled: reader.preferences.setValue(LOW_MEMORY_KEY, enabled))
+            form.addRow(low_memory)
+            hint = QLabel("减少常驻内存，动画可能占用更多 CPU。")
+            hint.setWordWrap(True)
+            form.addRow(hint)
         title = QLabel("正文字号")
         title.setObjectName("SectionTitle")
         panel.addWidget(title)

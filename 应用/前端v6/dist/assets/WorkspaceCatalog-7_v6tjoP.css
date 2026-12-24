@@ -1,0 +1,1 @@
+.catalog-list{list-style:none;padding:0;margin:.6rem 0}.catalog-list li{padding:.5rem 0;border-bottom:1px solid var(--border)}.catalog-list small{color:var(--muted)}.catalog-path,.catalog-text{overflow-wrap:anywhere}.catalog-text{white-space:pre-wrap}.catalog>section{margin-top:1rem}.catalog input[type=search]{flex:1;min-width:12rem}

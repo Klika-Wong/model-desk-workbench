@@ -129,9 +129,9 @@ class MergeReceiptTests(unittest.TestCase):
 
     def test_only_explicit_reject_and_discard_can_close_missing_checkout(self):
         moved = self.move_checkout_offline(Path(self.run_before["worktree_path"]))
-        with self.assertRaisesRegex(ValueError, "工作树不存在"):
+        with self.assertRaisesRegex(ValueError, "隔离工作区不存在，请先恢复原目录"):
             self.post()
-        with self.assertRaisesRegex(ValueError, "工作树不存在"):
+        with self.assertRaisesRegex(ValueError, "隔离工作区不存在，请先恢复原目录"):
             self.post(dict(action="reject", notes="keep checkout"))
         run = self.post(dict(action="reject", discard_worktree=True, notes="discard checkout"))
         self.assertEqual(run["state"], "rejected")

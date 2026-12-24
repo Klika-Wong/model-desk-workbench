@@ -6,6 +6,7 @@ import base64
 from collections import deque
 from contextlib import ExitStack, contextmanager
 import difflib
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,8 @@ import shutil
 import sqlite3
 import subprocess
 import threading
+import sys
+import tempfile
 import time
 import uuid
 
@@ -22,10 +25,11 @@ import httpx
 from pool_router import route_with_failover
 import stage_executors
 from task_process import TaskProcess
+from task_policy import Attempt, active_attempt, artifact, internal_path, policy, task_root
 from artifact_acceptance import inspect_artifacts
 import worktree_runner
 from workspace_tree import resolve_effective_rules
-from v6_store import V6Store, dependencies, digest, dumps, now, safe_relative
+from v6_store import V6Store, dependencies, digest, dumps, now
 
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 TOKEN_FIELDS = ("input_tokens", "output_tokens", "reasoning_tokens", "cache_read_tokens", "cache_write_tokens")
@@ -146,6 +150,9 @@ class EventBus:
 
 
 def kill_process_tree(proc):
+    attempt = getattr(proc, "task_attempt", None)
+    if isinstance(attempt, Attempt):
+        attempt.finished.set()
     if os.name == "nt" and isinstance(proc, TaskProcess):
         proc.stop_windows_tree()
         return
@@ -173,27 +180,53 @@ def kill_process_tree(proc):
         proc.wait(timeout=3)
 
 
-def _spawn(command, cwd, env=None):
+def _spawn(command, cwd, env=None, *, budget=None):
     if env is None:
         from harness_keys import isolate_environment
         env = isolate_environment(os.environ)
-    return TaskProcess(command, cwd=str(cwd), env=env, stdin=subprocess.PIPE,
+    attempt = budget or active_attempt()
+    if attempt is not None and Path(cwd) != attempt.cwd:
+        raise ValueError("执行目录与当前任务不符")
+    return TaskProcess(command, cwd=str(cwd), env=env, stdin=subprocess.PIPE, task_attempt=attempt,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                             encoding="utf-8", errors="replace", bufsize=1, creationflags=FLAGS,
                             start_new_session=os.name != "nt")
 
 
 def _readers(proc):
-    events = queue.Queue()
+    attempt = getattr(proc, "task_attempt", None)
+    bounded = isinstance(attempt, Attempt)
+    events = queue.Queue(maxsize=512 if bounded else 0)
     threads = []
+
+    def send(item):
+        while not bounded or not attempt.finished.is_set():
+            try:
+                events.put(item, timeout=.1)
+                return True
+            except queue.Full:
+                continue
+        return False
+
     for name in ("stdout", "stderr"):
         def read(stream=getattr(proc, name), label=name):
             try:
-                for line in stream:
-                    events.put((label, line))
+                if not bounded:
+                    for line in stream:
+                        events.put((label, line))
+                    return
+                # Bound even a single unterminated line before allocating it.
+                limit = attempt.values["output_kib"] * 1024
+                while line := stream.readline(limit + 1):
+                    if not attempt.consume(line):
+                        if proc.poll() is None:
+                            proc.kill()
+                        break
+                    if not send((label, line)):
+                        break
             finally:
                 stream.close()
-                events.put((label, None))
+                send((label, None))
         worker = threading.Thread(target=read, daemon=True)
         worker.start()
         threads.append(worker)
@@ -245,6 +278,108 @@ def codex_turn_usage(total, before):
             for key, value in total.items()}
 
 
+async def _local_reply(model, prompt, cancel, attempt):
+    """Bound time and decoded response size, including slow streams. Own only this HTTP request."""
+    seconds = min(180, attempt.values["seconds"]) if attempt else 180
+    maximum = (attempt.values["output_kib"] if attempt else 16384) * 1024
+
+    async def read():
+        async with httpx.AsyncClient(timeout=seconds, trust_env=False) as client:
+            async with client.stream("POST", "http://127.0.0.1:11434/api/generate",
+                                     json=dict(model=model, prompt=prompt, stream=False)) as response:
+                response.raise_for_status()
+                raw = bytearray()
+                async for block in response.aiter_bytes(chunk_size=16384):
+                    if len(raw) + len(block) > maximum + 65536:
+                        if attempt:
+                            attempt.reason = "output_limit"
+                        raise ValueError("模型响应过大")
+                    raw.extend(block)
+                data = json.loads(raw)
+                output = str(data.get("response") or "")
+                if attempt and not attempt.consume(output):
+                    raise ValueError("执行端输出达到上限")
+                return dict(ok=True, output=output, usage={
+                    "input_tokens": data.get("prompt_eval_count"), "output_tokens": data.get("eval_count")})
+
+    if cancel.is_set():
+        return dict(ok=False, cancelled=True, error="用户取消运行")
+    pending = asyncio.create_task(read())
+    try:
+        async with asyncio.timeout(seconds):
+            while not pending.done():
+                if cancel.is_set():
+                    return dict(ok=False, cancelled=True, result_unknown=True, error="已取消本次请求")
+                await asyncio.wait({pending}, timeout=.1)
+            return pending.result()
+    except (TimeoutError, httpx.TimeoutException):
+        if attempt:
+            attempt.reason = "timeout"
+        return dict(ok=False, result_unknown=True, error="本地模型等待超时")
+    except (ValueError, httpx.HTTPError, AttributeError) as exc:
+        return dict(ok=False, result_unknown=not isinstance(exc, httpx.ConnectError),
+                    error="本地模型请求未完成 " + type(exc).__name__)
+    finally:
+        if not pending.done():
+            pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
+
+
+def _offline_reply(model, prompt, emit, cancel, attempt, handoff):
+    import offline_model
+    import memory_guard
+    if not attempt or not attempt.values.get("process_isolation"):
+        raise ValueError("此型号必须在独立进程中运行")
+    if len(prompt.encode("utf-8")) > 16384:
+        raise ValueError("离线任务输入超过 16 KiB，请缩减指定资料")
+    if attempt.values["processes"] < 2:
+        raise ValueError("离线模式至少需要两个进程")
+    if not _offline_slot.acquire(blocking=False):
+        raise ValueError("本机已有隔离推理任务，请等待完成")
+    try:
+        source, _ = offline_model.weights(model)
+        memory_guard.admit((source.stat().st_size + 1048575) // 1048576 + 384)
+        if cancel.is_set():
+            return dict(ok=False, cancelled=True)
+        emit("tool", "隔离推理 · 本地权重与只读副本校验\n")
+        proc, child, resources = _start_isolated("", attempt.cwd, "", attempt.values, model=model, prompt=prompt)
+        attempt.processes.append(proc)
+        with resources:
+            try:
+                if handoff:
+                    handoff()
+                events, threads = _readers(proc)
+                pending, output = 2, []
+                while pending and not cancel.is_set():
+                    try:
+                        stream, line = events.get(timeout=.1)
+                    except queue.Empty:
+                        continue
+                    if line is None:
+                        pending -= 1
+                    elif stream == "stdout":
+                        output.append(line)
+                code = proc.poll()
+                if not cancel.is_set():
+                    code = proc.wait(timeout=5)
+            finally:
+                kill_process_tree(proc)
+                if child.reason:
+                    attempt.reason = child.reason
+        if code is not None and (code & 0xffffffff) == 0xc0000142:
+            return dict(ok=False, error="隔离程序初始化失败 (0xc0000142)，请从桌面启动工作台。未降级或重发。")
+        answer = "".join(output).strip()
+        if code or not answer or cancel.is_set() or child.reason:
+            return dict(ok=False, error="隔离推理未完成，请检查模型、执行预算和可用空间。未转交其他执行端。")
+        emit("stdout", answer)
+        return dict(ok=True, output=answer, usage={})
+    finally:
+        _offline_slot.release()
+
+
+_offline_slot = threading.Lock()
+
+
 class StreamingExecutor:
     """runner_override uses this signature: (selection, cwd, prompt, emit,
     cancel_event, read_only=False, on_native_session=None, on_handoff=None) -> result dict.
@@ -254,49 +389,84 @@ class StreamingExecutor:
         self.workbuddy_config = workbuddy_config
 
     def __call__(self, selection, cwd, prompt, emit, cancel_event, *,
-                 read_only=False, on_native_session=None, resume_id="", prepared_context=False, on_dispatch=None, on_handoff=None):
+                 read_only=False, on_native_session=None, resume_id="", prepared_context=False, on_dispatch=None, on_handoff=None,
+                 on_tool=None, mcp_project=None, project_chat=False):
         host, model, effort = (selection[k] for k in ("host", "model", "effort"))
         from project_memory_priority import GUIDE, enabled
-        if not prepared_context and host != "local" and enabled(Path(cwd)):
+        budget = active_attempt()
+        explicit = budget is not None and budget.values.get("explicit_inputs")
+        import offline_model
+        if offline_model.is_offline(host, model):
+            return _offline_reply(model, prompt, emit, cancel_event, budget, on_handoff)
+        if budget and budget.values.get("process_isolation"):
+            raise ValueError("当前宿主不支持进程隔离，未派发")
+        if not explicit and not prepared_context and host != "local" and enabled(Path(cwd)):
             prompt = GUIDE + "\n\n" + prompt
+        import mcp_center
+        specs = {}
+        if not explicit and host in ("codex","claude","opencode") and mcp_project:
+            specs = mcp_center.servers(mcp_project, host, restricted=read_only and not project_chat)
         if host=="claude" or (host=="gemini" and prepared_context):
             from cli_dialogue import run
             return run(selection,cwd,prompt,emit,cancel_event,read_only=read_only,resume_id=resume_id,
-                       bind=on_native_session,on_dispatch=on_dispatch,on_handoff=on_handoff)
+                       bind=on_native_session,on_dispatch=on_dispatch,on_handoff=on_handoff,on_tool=on_tool,
+                       mcp_specs=specs)
         if read_only and not (prepared_context and (resume_id or host=="opencode")):
             prompt = "只读独立审查：不得修改任何文件、不得运行写入命令。\n" + prompt
         if host == "workbuddy":
             return self._workbuddy(selection, cwd, prompt, emit, cancel_event)
         if host == "local":
             emit("tool", "请求本机 Ollama\n")
-            with httpx.Client(timeout=180, trust_env=False) as client:
-                response = client.post("http://127.0.0.1:11434/api/generate",
-                                       json=dict(model=model, prompt=prompt, stream=False))
-                response.raise_for_status()
-                data = response.json()
-            output = str(data.get("response") or "")
-            emit("stdout", output)
-            return dict(ok=not cancel_event.is_set(), output=output, usage={
-                "input_tokens": data.get("prompt_eval_count"), "output_tokens": data.get("eval_count")})
+            result = asyncio.run(_local_reply(model, prompt, cancel_event, active_attempt()))
+            if result.get("ok"):
+                emit("stdout", result["output"])
+            return result
         env = stage_executors._opencode_proxy_env()
         bound_output = None
         if host == "codex":
             from workbench_health import guard_codex
             guard_codex()
-            executable = shutil.which("codex.cmd") or shutil.which("codex")
+            import codex_cli
+            executable = codex_cli.executable()
             if not executable:
                 raise FileNotFoundError("Codex CLI 未安装")
+            mode = os.environ.get("WORKBENCH_CODEX_WARM", "auto")
+            warm = mode == "1" or (mode == "auto" and (selection.get("long_handoff") or resume_id))
+            direct = os.environ.get("WORKBENCH_CODEX_NATIVE") == "1"
+            eligible = (project_chat and read_only and prepared_context and not budget
+                        and on_native_session and on_dispatch and os.name == "nt")
+            read_specs = {}
+            if (eligible and specs and mode in ("auto", "1")
+                    and os.environ.get("WORKBENCH_CODEX_WARM_MCP", "0") == "1"):
+                read_specs = mcp_center.warm_servers(mcp_project, specs)
+                warm = bool(read_specs)
+            if eligible and (not specs or read_specs) and (warm or direct):
+                binary, child_env = codex_cli.stream_launch(executable, env)
+                if warm and binary != executable:
+                    from codex_warm import chat
+                    result = chat(binary, cwd, child_env, mcp_center.codex_config(read_specs), model, effort,
+                                  resume_id, prompt, emit, cancel_event, on_native_session, on_dispatch,
+                                  on_tool, on_handoff, servers=tuple(read_specs))
+                    if result is not None:
+                        return result
+                if direct and not specs:
+                    executable, env = binary, child_env
             command = [executable, "exec", "--json", "--skip-git-repo-check", "-s",
                        "read-only" if read_only else "workspace-write", "-C", str(cwd),
-                       "-m", model, "-c", "mcp_servers={}", "-c",
+                       "-m", model, "-c", mcp_center.codex_config(specs), "-c",
                        f'model_reasoning_effort="{effort}"', "-"]
             if resume_id:
                 if not re.fullmatch(r"[a-fA-F0-9-]{32,36}",resume_id):
                     raise ValueError("Codex 会话标识无效")
                 command = [executable,"exec","-s","read-only" if read_only else "workspace-write",
                            "-C",str(cwd),"resume","--json","--skip-git-repo-check","-m",model,
-                           "-c","mcp_servers={}","-c",f'model_reasoning_effort="{effort}"',resume_id,"-"]
+                           "-c",mcp_center.codex_config(specs),"-c",f'model_reasoning_effort="{effort}"',resume_id,"-"]
         elif host == "opencode":
+            if specs:
+                extra = json.loads(env.get("OPENCODE_CONFIG_CONTENT") or "{}")
+                extra.setdefault("mcp", {}).update({name: dict(type="local", enabled=True,
+                    command=[s["command"], *s["args"]]) for name,s in specs.items()})
+                env["OPENCODE_CONFIG_CONTENT"] = dumps(extra)
             if resume_id:
                 from opencode_observer import require_session
                 require_session(cwd, resume_id)
@@ -305,6 +475,9 @@ class StreamingExecutor:
                        *switch["cli_args"], *(["--session", resume_id] if resume_id else []), "--", prompt]
             if read_only:
                 env["OPENCODE_PERMISSION"] = dumps({"*": "deny", "read": "allow", "glob": "allow", "grep": "allow"})
+                if specs:
+                    env["OPENCODE_PERMISSION"] = dumps({**json.loads(env["OPENCODE_PERMISSION"]),
+                                                        **{name + "_*": "allow" for name in specs}})
         elif host == "gemini":
             from harness_keys import BoundOutput, launch_env
             base = env
@@ -317,7 +490,7 @@ class StreamingExecutor:
             if on_native_session:
                 on_native_session(gemini_session)
             command = [*gemini_command, "--session-id", gemini_session, "--model", model, "--output-format", "stream-json",
-                       "--approval-mode", "default"]
+                       "--approval-mode", "plan" if read_only else "default"]
         else:
             raise ValueError("不支持的执行宿主")
         before = codex_usage_before_resume(resume_id) if host == "codex" and resume_id else None
@@ -348,6 +521,7 @@ class StreamingExecutor:
         seen_usage = set()
         open_code_missing_write = False
         item_lengths = {}
+        codex_item_seen = False
         ended = set()
         started = time.monotonic()
         failure = ""
@@ -380,6 +554,9 @@ class StreamingExecutor:
                     emit("tool", bound_output.clean(line) if bound_output else line)
                     continue
                 kind = event.get("type", "")
+                attempt = active_attempt()
+                if attempt is not None:
+                    attempt.observe(host, event)
                 if host == "gemini" and kind == "init" and event.get("session_id") != gemini_session:
                     raise ValueError("Gemini 初始化了不同的原生会话")
                 if kind == "thread.started" and host == "codex":
@@ -394,6 +571,8 @@ class StreamingExecutor:
                     message = dumps(detail) if isinstance(detail, dict) else str(detail)
                     if bound_output:
                         message = bound_output.clean(message)
+                    if host=="codex" and not codex_item_seen and "not supported when using Codex with a ChatGPT account" in message:
+                        unavailable = "当前 ChatGPT 账号不支持在 Codex CLI 中使用所选型号，请切换型号。"
                     if host=="opencode" and not output:
                         if "provider.no-route" in message or "Model unavailable" in message or "Variant unavailable" in message:
                             unavailable = "OpenCode 无法使用所选模型或强度。"
@@ -407,6 +586,7 @@ class StreamingExecutor:
                 text, channel = "", "stdout"
                 if host == "codex":
                     item = event.get("item") or {}
+                    codex_item_seen |= bool(item)
                     itype = item.get("type")
                     if itype in ("agent_message", "reasoning"):
                         text = str(item.get("text") or "")
@@ -462,6 +642,8 @@ class StreamingExecutor:
                                                    output_tokens=stats.get("output_tokens")))
                         if event.get("error"):
                             failure = bound_output.clean(dumps(event["error"]))
+                if on_tool and native_confirmed and channel == "tool":
+                    on_tool(event)
                 if text and bound_output:
                     text = bound_output.feed(text) if channel == "stdout" else bound_output.clean(text)
                 if text:
@@ -506,8 +688,13 @@ class StreamingExecutor:
         # Existing host adapters use an external ledger to avoid double accounting.
         # Gateway message chunks are forwarded immediately through a list sink.
         emit("tool", "连接 WorkBuddy ACP\n")
+        attempt = active_attempt()
+        deadline = time.monotonic() + (min(180, attempt.values["seconds"]) if attempt else 180)
+
         class Chunks(list):
             def append(self, value):
+                if attempt and not attempt.consume(value):
+                    raise stage_executors.StageInterrupted("执行端输出达到上限")
                 super().append(value)
                 emit("stdout", value)
         client = None
@@ -518,7 +705,9 @@ class StreamingExecutor:
             base_url, auth_nonce = stage_executors.discover_gateway()
             client = stage_executors.WorkbuddyGatewayAcp(base_url, auth_nonce, cancel_event=cancel_event)
             client.chunks = Chunks()
-            deadline = time.monotonic() + 180
+            if attempt:
+                client.output_budget = attempt
+                client.wire_remaining = attempt.remaining * 2 + 65536
             client.wait_until_idle(deadline=deadline)
             client.connect(deadline=deadline)
             client.initialize(deadline=deadline)
@@ -534,6 +723,12 @@ class StreamingExecutor:
             ok, error = stage_executors._classify_workbuddy_result(result.get("stopReason"), result.get("_meta"), client.chunks)
             return dict(ok=ok, output="".join(client.chunks), error=error, usage={}, cancelled=cancel_event.is_set())
         except Exception as exc:
+            if attempt and attempt.reason:
+                return dict(ok=False, result_unknown=sent, error="网关响应达到上限")
+            if time.monotonic() >= deadline or (sent and isinstance(exc, TimeoutError)):
+                if sent and attempt:
+                    attempt.reason = "timeout"
+                return dict(ok=False, result_unknown=sent, error="WorkBuddy 等待超时")
             if cancel_event.is_set():
                 return dict(ok=False, cancelled=True, output="".join(client.chunks) if client else "",
                             error="用户取消运行", result_unknown=sent)
@@ -550,21 +745,100 @@ class StreamingExecutor:
             return dict(ok=False, cancelled=True, output="", error="用户取消运行")
         emit("tool", "Gateway 不可用，转为宿主原生适配器\n")
         config = self.workbuddy_config() if self.workbuddy_config else {}
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return dict(ok=False, error="连接 WorkBuddy 前已超时")
         try:
             result = stage_executors.run_workbuddy_fallback(
                 cwd, dict(selection, prompt=prompt, stage_id="v6", goal_id="v6"), None,
-                reason=reason, ledger=object(), call_id=uuid.uuid4().hex,
+                reason=reason, ledger=object(), call_id=uuid.uuid4().hex, timeout=remaining,
                 wb_home=config.get("home") or stage_executors.DEFAULT_WB_HOME,
                 wb_profile=config.get("profile") or stage_executors.DEFAULT_WB_PROFILE,
                 cancel_event=cancel_event,
             )
         except stage_executors.StageInterrupted:
             return dict(ok=False, cancelled=True, output="", error="用户取消运行")
+        if attempt and attempt.reason == "output_limit":
+            return dict(ok=False, result_unknown=True, error="执行端输出达到上限")
+        if attempt and time.monotonic() >= deadline:
+            attempt.reason = "timeout"
+            return dict(ok=False, result_unknown=True, error="WorkBuddy 等待超时")
+        if attempt and not attempt.consume(str(result.get("output") or "") + str(result.get("error") or "")):
+            return dict(ok=False, result_unknown=True, error="执行端输出达到上限")
         if result.get("output"):
             emit("stdout", result["output"])
         if result.get("error"):
             emit("stderr", result["error"])
         return result
+
+
+def _diff_blobs(root, base, paths):
+    """Read exact base bytes in path order. Bound each group to 4 MiB plus one large blob."""
+    if not paths:
+        return
+    if not re.fullmatch(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}", base):
+        raise ValueError("任务基线不是完整的提交标识")
+    if any("\n" in p or "\r" in p for p in paths):
+        raise ValueError("变更路径不能包含换行符")
+
+    def batch(option, names):
+        data = b"".join(name + b"\n" for name in names)
+        result = subprocess.run(["git", "-C", str(root), "cat-file", option],
+                                input=data, capture_output=True, creationflags=FLAGS, timeout=20)
+        if result.returncode or result.stderr:
+            raise ValueError("无法读取 Git 基线，未生成差异")
+        return result.stdout
+
+    def read_group(group):
+        ids = [oid for oid, _ in group if oid]
+        data = batch("--batch", ids) if ids else b""
+        pos = 0
+        for oid, length in group:
+            if not oid:
+                yield None
+                continue
+            header = oid + b" blob " + str(length).encode() + b"\n"
+            if not data.startswith(header, pos):
+                raise ValueError("Git 基线对象不一致")
+            pos += len(header)
+            end = pos + length
+            if data[end:end+1] != b"\n":
+                raise ValueError("Git 基线对象读取不完整")
+            yield data[pos:end]
+            pos = end + 1
+        if pos != len(data):
+            raise ValueError("Git 返回了额外的基线数据")
+
+    specs = [f"{base}:{p}".encode("utf8") for p in paths]
+    if len(paths) == 1:
+        # Avoid adding a second Git process on the common single-file path.
+        data = batch("--batch", specs)
+        if data == specs[0] + b" missing\n":
+            yield None
+            return
+        line, _, raw = data.partition(b"\n")
+        if not re.fullmatch(rb"[0-9a-f]+ blob [0-9]+", line) or not raw.endswith(b"\n") or len(raw)-1 != int(line.split()[2]):
+            raise ValueError("Git 基线对象读取不完整")
+        yield raw[:-1]
+        return
+    info = batch("--batch-check", specs).splitlines()
+    if len(info) != len(specs):
+        raise ValueError("Git 基线对象数量不符")
+    group, size = [], 0
+    for spec, row in zip(specs, info):
+        if row == spec + b" missing":
+            group.append((None, 0))
+            continue
+        if not re.fullmatch(rb"[0-9a-f]+ blob [0-9]+", row):
+            raise ValueError("Git 基线含非普通文件对象，请核对变更")
+        oid, _, count = row.split()
+        length = int(count)
+        if group and size + length > 4 * 1024 * 1024:
+            yield from read_group(group)
+            group, size = [], 0
+        group.append((oid, length))
+        size += length
+    yield from read_group(group)
 
 
 def review_payload(stage, evidence):
@@ -581,20 +855,20 @@ class RunManager:
         self.lock = threading.RLock()
         self.threads = {}
         self.cancel_events = {}
+        self.activity = {}
         self._cancel_lock = threading.Lock()
         self._cancel_watcher = None
-        for run in store.list_runs():
-            if run.get("pending_acceptance"):
+        for run_id, pending in store.recovery_candidates():
+            if pending:
                 try:
                     with worktree_runner.acceptance_lock(store.project):
-                        self._settle_acceptance(run["run_id"])
+                        self._settle_acceptance(run_id)
                 except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError):
                     # Keep the durable intent. One unavailable branch or database
                     # must not prevent opening other runs; verdict can retry it.
                     pass
-                continue
-            if any(s["state"] in ("running", "reviewing") for s in run["stages"]):
-                self._recover_if_unowned(run["run_id"])
+            else:
+                self._recover_if_unowned(run_id)
 
     def _worker_lock(self, run_id):
         path = self.store.directory / ("worker-" + digest(run_id) + ".lock")
@@ -628,7 +902,7 @@ class RunManager:
     @contextmanager
     def _execution_slot(self, run_id):
         # Check existence before creating a persistent lock file for a caller-supplied ID.
-        self.store.get_run(run_id)
+        run_title = self.store.get_run(run_id).get("title") or run_id
         held = ExitStack()
         with ExitStack() as on_error:
             on_error.callback(held.close)
@@ -643,9 +917,13 @@ class RunManager:
                             target(*args, cancel)
                         finally:
                             with self._cancel_lock:
+                                self.activity.pop(run_id, None)
                                 del self.cancel_events[run_id]
                 worker = threading.Thread(target=execute, daemon=True)
                 with self._cancel_lock:
+                    self.activity[run_id] = dict(turn=uuid.uuid4().hex, topic=run_id, project=str(self.store.project),
+                        host="工作台", model="", started=time.time(), status="running", kind="stage",
+                        task_title=run_title, steps=[])
                     self.cancel_events[run_id] = cancel
                     self.threads[run_id] = worker
                     try:
@@ -655,6 +933,7 @@ class RunManager:
                             self._cancel_watcher = watcher
                         worker.start()
                     except RuntimeError:
+                        self.activity.pop(run_id, None)
                         del self.threads[run_id]
                         del self.cancel_events[run_id]
                         raise
@@ -704,7 +983,9 @@ class RunManager:
     def create(self, data):
         if data.get("isolate_worktree", True) and not (self.store.project / ".git").exists():
             raise ValueError("Worktree 分支隔离需要 Git 仓库。请选择仓库根目录，或关闭隔离后在原目录执行。")
-        run = self.store.create_run(data)
+        run, created = self.store.create_once(data)
+        if not created:
+            return run
         self.bus.publish("run_updated", {"run": run})
         if run["auto_start"]:
             self.start(run["run_id"])
@@ -715,6 +996,7 @@ class RunManager:
             if run_id in self.threads and self.threads[run_id].is_alive():
                 raise ValueError("该任务已有阶段正在执行")
             run = self.store.get_run(run_id)
+            self.store.require_task_boundary(policy(run.get("execution_policy", {})))
             if run["state"] in ("cancelled", "accepted") or run.get("worktree_closed"):
                 raise ValueError("任务当前状态不能派发")
             if not stage_id and run["state"] in ("rejected", "pending_recovery"):
@@ -726,6 +1008,8 @@ class RunManager:
                 ready = {s["stage_id"] for s in run["stages"] if s["state"] == "accepted"}
                 if not set(dependencies(stage)) <= ready:
                     raise ValueError("上游阶段尚未验收通过")
+            if allow_failover and policy(run.get("execution_policy", {})).get("explicit_inputs"):
+                raise ValueError("仅使用指定资料的任务不能自动切换执行端")
             if allow_failover is not None:
                 self._update(run_id, lambda r: r.update(allow_failover=bool(allow_failover)))
             launch(self._run, run_id, stage_id)
@@ -764,10 +1048,28 @@ class RunManager:
                 raise ValueError("此阶段不需要恢复")
             if type(data.get("expected_attempt")) is not int or data["expected_attempt"] != stage.get("attempt", 1):
                 raise ValueError("阶段轮次已改变，请刷新后再操作")
+            override = data.get("retry_config")
+            if "retry_config" in data:
+                from v6_store import EFFORTS
+                from offline_model import is_offline
+                limits = policy(run.get("execution_policy", {}))
+                if action != "retry" or limits.get("explicit_inputs") or limits.get("process_isolation"):
+                    raise ValueError("仅普通任务重试可更换模型")
+                if (not isinstance(override, dict) or set(override) != {"host", "model", "effort"}
+                        or not all(isinstance(v, str) and v.strip() for v in override.values())
+                        or override["effort"] not in EFFORTS.get(override["host"], ())
+                        or is_offline(override["host"], override["model"])):
+                    raise ValueError("重试型号或强度不符合任务范围")
+                self.store.require_task_boundary(limits)
+                gate = self.store.gate(**override)
+                if not gate["allow"]:
+                    raise ValueError(gate["reason"])
+            unresolved = stage.get("unresolved_turn_id")
+            if action == "retry" and data.get("confirmed_turn_id") != unresolved:
+                raise ValueError("请核对原生会话已结束，刷新后再重试。")
             if run.get("worktree_closed"):
                 raise ValueError("隔离工作区已关闭，请新建任务")
-            if run["worktree_path"] and not Path(run["worktree_path"]).is_dir():
-                raise ValueError("隔离工作区不存在，请先恢复原目录")
+            task_root(self.store.project, run, executing=action == "submit")
             accepted = {s["stage_id"] for s in run["stages"] if s["state"] == "accepted"}
             if not set(dependencies(stage)) <= accepted:
                 raise ValueError("上游阶段尚未验收通过")
@@ -814,8 +1116,10 @@ class RunManager:
                     if stage["state"] == "failed" and not all(original.get(p) for p in stage["expected_artifacts"]):
                         raise ValueError("失败阶段缺少原调用的产物证据，须重新执行")
             try:
-                evidence = self.diff(run_id)
-                artifacts = inspect_artifacts(Path(run["worktree_path"] or self.store.project),
+                evidence = (self.diff(run_id, legacy_snapshot=True)
+                            if action == "submit" and reopened else self.diff(run_id))
+                legacy_digest = evidence.pop("legacy_handoff_sha256", None)
+                artifacts = inspect_artifacts(task_root(self.store.project, run, executing=True),
                                               stage["expected_artifacts"]) if action == "submit" else {}
             except PermissionError as exc:
                 failure = self._read_failure(exc)
@@ -823,7 +1127,8 @@ class RunManager:
                 raise ValueError("当前进程无法读取产物，请解除文件占用或恢复读权后重试") from exc
             if action == "submit":
                 if reopened:
-                    if stage["handoff_sha256"] != digest({"files": evidence["files"], "diff": evidence["diff"]}):
+                    current_digest = digest({"files": evidence["files"], "diff": evidence["diff"]})
+                    if stage["handoff_sha256"] not in (current_digest, legacy_digest):
                         raise ValueError("现有产物与原提交记录的哈希不一致")
                 else:
                     if not any(sha != before[rel] for rel, sha in artifacts.items()):
@@ -837,12 +1142,24 @@ class RunManager:
                 record["artifacts"] = artifacts
                 if stage.get("evidence_failure"):
                     record["evidence_failure"] = stage["evidence_failure"]
+            elif unresolved:
+                record["confirmed_turn_id"] = unresolved
             def change(r):
+                # Recovery may have spent time reading artifacts after the initial
+                # check. A later cancellation is not permission to reopen the run.
+                if r != run:
+                    raise ValueError("任务已更新，请刷新后重新操作")
                 s = self._stage(r, stage_id)
                 if action == "retry":
+                    s.pop("unresolved_turn_id", None)
                     snapshot = {k: v for k, v in s.items() if k not in ("attempt_history", "recovery_log")}
                     snapshot["archived_at"] = record["at"]
+                    s.pop("execution_stats", None)
+                    s.pop("tool_steps", None)
                     s.setdefault("attempt_history", []).append(snapshot)
+                    if override:
+                        record["retry_config"] = dict(override)
+                        s.update(**override, requested_config=dict(override))
                     s.update(attempt=s.get("attempt", 1) + 1, state="ready", call_id="", duration_ms=None,
                              output="", stderr="", error="", applied_config=None, failover_attempts=[],
                              usage={**{k: None for k in TOKEN_FIELDS}, "quality": "unknown"},
@@ -863,7 +1180,10 @@ class RunManager:
                         if other["state"] == "cancelled" and other.get("interrupted_from") in ("waiting", "ready"):
                             other.update(state="waiting", error="")
                 self._derive(r)
-            self._update(run_id, change)
+            # Reconcile only the verified implementation turn in the same
+            # transaction that advances this exact attempt. Never replay on open.
+            confirmation = (stage_id, unresolved) if action == "retry" and unresolved else None
+            self._update(run_id, change, reconcile_implementation=confirmation)
             if action == "retry":
                 launch(self._run, run_id, stage_id)
             return self.store.get_run(run_id)
@@ -901,6 +1221,11 @@ class RunManager:
             self._update(run_id, fail)
 
     def _call(self, run, stage, prompt, cancel, *, read_only=False, context_blocks=None, followup=""):
+        limits = policy(run.get("execution_policy", {}))
+        explicit = limits.get("explicit_inputs", False)
+        self.store.require_task_boundary(limits)
+        if explicit and read_only:
+            raise ValueError("该任务不向复审端转发资料，请手动验收")
         logical_id = "call-" + uuid.uuid4().hex
         attempts = []
         chunks, errors = [], []
@@ -914,13 +1239,29 @@ class RunManager:
             self.bus.publish("run_chunk", dict(run_id=rid, stage_id=sid, attempt=stage.get("attempt", 1),
                                               stream=stream, text=text, ts=now()))
         def execute(selection):
+            with self._cancel_lock:
+                if entry := self.activity.get(rid):
+                    label = stage.get("title") or sid
+                    self.activity[rid] = dict(entry, host=selection["host"], model=selection["model"],
+                        steps=[dict(label=label, status="running")], kind="review" if read_only else "stage")
             cid = logical_id + "-" + str(len(attempts) + 1)
             # Gate and ledger reservation share the project lock; concurrent V6
             # starts see the in-progress invocation before they can pass a limit.
             turn = None
             forwarded = prompt
             options = {}
-            cwd = Path(run["worktree_path"] or self.store.project)
+            cwd = task_root(self.store.project, run, executing=True)
+            if explicit and (selection["host"], selection["model"]) != (stage["host"], stage["model"]):
+                raise ValueError("本次执行端不在任务指定范围内")
+            from offline_model import is_offline
+            if bool(limits.get("process_isolation")) != is_offline(selection["host"], selection["model"]):
+                raise ValueError("执行端与任务隔离策略不符")
+            restricted = read_only or limits["read_only"]
+            if restricted and selection["host"] == "workbuddy" and isinstance(self.executor, StreamingExecutor):
+                return dict(ok=False, error="此网关不能保证只读执行，请选用具备只读模式的执行端。")
+            attempt = Attempt(limits, cwd)
+            for rel in stage["expected_artifacts"]:
+                artifact(cwd, rel)
             if cancel.is_set():
                 return dict(ok=False, cancelled=True, error="用户取消运行")
             hosts = self.store.hosts()
@@ -930,15 +1271,25 @@ class RunManager:
                 gate = self.store.gate_with_hosts(hosts, **{k:selection[k] for k in ("host","model","effort","account_ref")})
                 if not gate["allow"]:
                     return dict(ok=False, error=gate["reason"])
+                route = ""
+                if isinstance(self.executor, StreamingExecutor):
+                    from ledger_route import development_route
+                    route = development_route(self.store.project, selection["host"], f"{rid}:{sid}",
+                                              stage=True, restricted=restricted, explicit=explicit,
+                                              isolated=limits.get("process_isolation"), cwd=cwd)
+                    if route:
+                        forwarded = route + "\n\n" + forwarded
                 if context_blocks is not None and selection["host"] == "codex" and isinstance(self.executor, StreamingExecutor):
                     from task_dialogue import Turn
                     from project_memory_priority import GUIDE, enabled
                     blocks = dict(context_blocks)
-                    if enabled(cwd):
+                    if route:
+                        blocks["ledger-route"] = route
+                    if not explicit and enabled(cwd):
                         blocks["memory-route"] = GUIDE
                     try:
                         turn = Turn(self.store, f"{rid}:{sid}", "codex", selection["model"], followup, blocks,
-                                    role="implement", scope=dumps([str(cwd.resolve()),selection["account_ref"],"workspace-write"]))
+                                    role="implement", scope=dumps([str(cwd.resolve()),selection["account_ref"],"read-only" if restricted else "workspace-write"]))
                     except ValueError as exc:
                         return dict(ok=False, error=str(exc), result_unknown=True)
                     forwarded = turn.prompt
@@ -965,6 +1316,7 @@ class RunManager:
                 self._update(rid, confirm)
 
             started = time.monotonic()
+            entered_executor = False
             try:
                 def bind(ident):
                     if turn:
@@ -976,34 +1328,48 @@ class RunManager:
                         turn.visible(chunk)
                     emit(stream, chunk)
 
-                result = self.executor(selection, cwd, forwarded, publish, cancel,
-                                       read_only=read_only, on_native_session=bind, on_handoff=handoff, **options)
+                # Snapshotting artifacts and recording the reservation can take time.
+                # Recheck persisted cancellation here rather than waiting for the watcher.
+                if cancel.is_set() or self.store.cancelled_run_ids([rid]):
+                    cancel.set()
+                    result = dict(ok=False, cancelled=True, error="用户取消运行")
+                else:
+                    entered_executor = True
+                    with attempt.bind():
+                        if isinstance(self.executor, StreamingExecutor) and not explicit:
+                            options["mcp_project"] = self.store.project
+                        result = self.executor(selection, cwd, forwarded, publish, cancel,
+                                               read_only=restricted, on_native_session=bind, on_handoff=handoff, **options)
                 if not isinstance(result, dict):
                     raise ValueError("执行器返回值不是对象")
                 if result.get("ok") is True:
                     handoff()
             except Exception as exc:
-                result = dict(ok=False, output="", error=f"{type(exc).__name__}: {exc}")
+                result = dict(ok=False, output="", error=f"{type(exc).__name__}: {exc}",
+                              result_unknown=bool(attempt.processes))
+            attempt.finish(result, cancel.is_set())
             if cancel.is_set() or self.store.cancelled_run_ids([rid]):
                 cancel.set()
                 result = dict(result, ok=False, cancelled=True, error="用户取消运行")
             if turn:
-                if not result.get("ok"):
+                if entered_executor and not result.get("ok"):
                     result["result_unknown"] = True
-                turn.finish("completed" if result.get("ok") else "unknown", result.get("usage"))
+                turn.finish(("completed" if result.get("ok") else "unknown")
+                            if entered_executor else "not_sent", result.get("usage"))
             duration = round((time.monotonic() - started) * 1000)
-            attempts.append((cid, result, duration, dict(selection)))
+            attempts.append((cid, result, duration, dict(selection), entered_executor))
             return result
         route = route_with_failover(self.store.project, host=stage["host"], model=stage["model"], effort=stage["effort"],
-                                    allow_failover=run["allow_failover"] and not read_only, execute=execute,
+                                    allow_failover=run["allow_failover"] and not read_only and not explicit, execute=execute,
                                     logical_call_id=logical_id, gate=self.store.gate, pool=self.store)
-        for cid, result, duration, selection in attempts:
+        for cid, result, duration, selection, entered_executor in attempts:
             usage = result.get("usage") or {}
             obs = [dict(id=cid + ":" + k, metric=k,
                         value=usage.get(k) if type(usage.get(k)) is int and usage[k] >= 0 else None,
                         quality="actual" if type(usage.get(k)) is int and usage[k] >= 0 else "unknown",
                         source=selection["host"] + "-native") for k in TOKEN_FIELDS]
-            obs.extend([dict(id=cid + ":requests", metric="requests", value=1, quality="actual", source="v6-executor"),
+            obs.extend([dict(id=cid + ":requests", metric="requests", value=int(entered_executor),
+                             quality="actual", source="v6-executor"),
                         dict(id=cid + ":duration", metric="duration_ms", value=duration, quality="actual", source="v6-executor")])
             audit_route = {k: route[k] for k in ("logical_call_id", "requested_config", "applied_config", "failover_attempts")}
             self.store.ledger.finish(cid, "interrupted" if cancel.is_set() else "completed" if result.get("ok") else "failed",
@@ -1011,14 +1377,14 @@ class RunManager:
         result = route.get("runner_result") or {}
         result = dict(result, route=route, ok=route["ok"], call_id=attempts[-1][0] if attempts else "",
                       duration_ms=sum(a[2] for a in attempts), stderr="".join(errors) or result.get("stderr", ""),
-                      output=result.get("output") or "".join(chunks), error="" if route["ok"] else route["reason"])
+                      output=result.get("output") or "".join(chunks), error="" if route["ok"] else result.get("isolation_error") or route["reason"])
         return result
 
     @staticmethod
     def _artifacts_before(root, paths):
         result = {}
         for rel in dict.fromkeys(paths):
-            target = safe_relative(root, rel)
+            target = artifact(root, rel)
             try:
                 target.stat()
             except FileNotFoundError:
@@ -1043,32 +1409,44 @@ class RunManager:
             self._stage(r, sid)["state"] = "running"
             self._derive(r)
         self._update(rid, claim)
-        prompt = stage["prompt"] + "\n\n预期产物：" + dumps(stage["expected_artifacts"])
-        if stage.get("retry_context"):
-            prompt += "\n[本轮重做要求：先检查已有文件，在现有产物上修正]\n" + dumps(stage["retry_context"])
+        isolated = run.get("execution_policy", {}).get("process_isolation")
+        prompt = stage["prompt"]
+        if not isolated:
+            prompt += "\n\n预期产物：" + dumps(stage["expected_artifacts"])
+        explicit = policy(run.get("execution_policy", {})).get("explicit_inputs", False)
+        retry = stage.get("retry_context")
+        if explicit and retry:
+            retry = {"notes": retry.get("notes", "")}
+        if retry:
+            prefix = "本轮重做要求" if isolated else "本轮重做要求：先检查已有文件，在现有产物上修正"
+            prompt += f"\n[{prefix}]\n" + dumps(retry)
         # Snapshot the inputs actually supplied by the workbench, before dispatch.
-        folders = {Path(".")}
-        for artifact in stage["expected_artifacts"]:
-            folder = Path(artifact).parent
-            while folder != Path(".") and not (self.store.project / folder).is_dir():
-                folder = folder.parent
-            folders.add(folder)
         rules = []
-        ancestors = self.inherited_roots(self.store.project) if self.inherited_roots else ()
-        for folder in sorted(folders):
-            effective = resolve_effective_rules(self.store.project, folder.as_posix(), inherited_roots=ancestors)
-            rules.append({key: effective[key] for key in ("directory", "sources", "values")})
-        prompt += "\n[工作区配置与来源]\n" + dumps(rules)
+        if not explicit:
+            folders = {Path(".")}
+            for artifact in stage["expected_artifacts"]:
+                folder = Path(artifact).parent
+                while folder != Path(".") and not (self.store.project / folder).is_dir():
+                    folder = folder.parent
+                folders.add(folder)
+            ancestors = self.inherited_roots(self.store.project) if self.inherited_roots else ()
+            for folder in sorted(folders):
+                effective = resolve_effective_rules(self.store.project, folder.as_posix(), inherited_roots=ancestors)
+                rules.append({key: effective[key] for key in ("directory", "sources", "values")})
+            prompt += "\n[工作区配置与来源]\n" + dumps(rules)
         blocks = {"goal": stage["prompt"], "expected-artifacts": dumps(stage["expected_artifacts"])}
         blocks.update({"rules/"+rule["directory"]: dumps(rule) for rule in rules})
         audit = dict(at=now(), blocks=[], rules=rules, upstream=dependencies(stage))
         from shared_memory import pinned_context
+        if explicit:
+            audit["explicit_inputs"] = True
+        if isolated:
+            audit["process_isolation"] = True
         from context_policy import memory_budget
-        budget = memory_budget(dict(files=stage["context_block_ids"],
+        budget = 0 if explicit else memory_budget(dict(files=stage["context_block_ids"],
                                                       acceptance=audit["upstream"]), stage["prompt"])
         audit["memory_budget"] = budget
-        shared = pinned_context(self.store.memory, budget)
-
+        shared = [] if explicit else pinned_context(self.store.memory, budget)
         if shared:
             blocks.update({"memory/"+entry["id"]: dumps(entry) for entry in shared})
             audit["shared_memory"] = shared
@@ -1084,14 +1462,15 @@ class RunManager:
             if upstream["stage_id"] in dependencies(stage):
                 content = dumps({
                     "stage_id": upstream["stage_id"], "handoff_sha256": upstream["handoff_sha256"],
-                    "changed_files": upstream["changed_files"], "output": upstream["output"]})
+                    **({} if explicit else {"changed_files": upstream["changed_files"]}),
+                    "output": upstream["output"]})
                 blocks["upstream/"+upstream["stage_id"]] = content
                 prompt += "\n[上游已人工验收通过]\n" + content
         self._update(rid, lambda r: self._stage(r, sid).update(input_audit=audit))
-        followup = ("请先检查已有产物并按本轮要求修正。\n" + dumps(stage["retry_context"])
+        followup = ("请先检查已有产物并按本轮要求修正。\n" + dumps(retry)
                     if stage.get("retry_context") else "请按阶段目标和验收要求执行。")
         result = self._call(run, stage, prompt, cancel, context_blocks=blocks, followup=followup)
-        if not result.get("ok") and not cancel.is_set():
+        if not isolated and not result.get("ok") and not cancel.is_set():
             from network_monitor import execution_failure
             execution_failure(stage["host"] if stage["host"] in ("workbuddy","codex","gemini","opencode","local") else "task",
                               result.get("error") or result.get("stderr"))
@@ -1116,6 +1495,7 @@ class RunManager:
             if evidence_error and state == "submitted":
                 state = "pending_recovery"
             s.update(state=state, evidence_failure=failure, call_id=result["call_id"], duration_ms=result["duration_ms"],
+                     execution_stats=result.get("execution_stats", []), tool_steps=result.get("tool_steps", []),
                      output=result["output"], stderr=result["stderr"],
                      error=(s.get("error") if state == "cancelled" else "") or evidence_error or result["error"],
                      requested_config=route["requested_config"], applied_config=route["applied_config"],
@@ -1126,8 +1506,21 @@ class RunManager:
             self._derive(r)
         self._update(rid, finish)
 
+    @contextmanager
+    def _discard_guard(self, run_id):
+        # Serialize cancellation with explicit discard only. Do not block
+        # unrelated runs or hold a SQLite write transaction across Git commands.
+        if not self.store.get_run(run_id).get("worktree_path"):
+            yield
+            return
+        path = self.store.directory / ("discard-" + digest(run_id) + ".lock")
+        with worktree_runner._workbench_file_lock(path, "任务工作树", wait=False) as acquired:
+            if not acquired:
+                raise ValueError("任务工作树正在更新，请稍后重试")
+            yield
+
     def cancel(self, run_id, reason="用户停止"):
-        with self.lock:
+        with self.lock, self._discard_guard(run_id):
             def change(r):
                 if r["state"] in ("accepted", "rejected"):
                     raise ValueError("已验收任务不能取消")
@@ -1142,54 +1535,73 @@ class RunManager:
                     event.set()
             return run
 
-    def diff(self, run_id, path=""):
+    def diff(self, run_id, path="", *, legacy_snapshot=False):
         run = self.store.get_run(run_id)
-        root = Path(run["worktree_path"] or self.store.project)
-        if run.get("cleanup_pending") or run.get("worktree_closed") or not root.exists():
+        historical = (run.get("cleanup_pending") or run.get("worktree_closed")
+                      or (run.get("isolate_worktree") and not run.get("worktree_path")))
+        root = None if historical else task_root(self.store.project, run, allow_missing=True)
+        if root is None:
             evidence = run.get("evidence", dict(worktree_branch=run["worktree_branch"], files=[], diff="", content=""))
             # A cached diff is historical evidence, not a view into the live checkout.
             return dict(evidence, diff=self._historical_patch(evidence, path), content="")
         content = ""
         if path:
-            target = safe_relative(root, path)
+            target = artifact(root, path)
             if target.is_file():
-                content = target.read_bytes()[:2_000_000].decode("utf-8", errors="replace")
+                with target.open("rb") as stream:
+                    content = stream.read(2_000_000).decode("utf-8", errors="replace")
         base = run.get("base_commit")
         if not base:
             paths = sorted({rel for s in run["stages"] for rel in s["expected_artifacts"]})
-            existing = [p for p in paths if safe_relative(root, p).is_file()]
+            existing = [p for p in paths if artifact(root, p).is_file()]
             files = [dict(path=rel, status="文件", sha256=sha, additions=0, deletions=0)
                      for rel, sha in inspect_artifacts(root, existing).items()]
             return dict(worktree_branch=run["worktree_branch"], files=files, diff="", content=content)
         tracked = worktree_runner._git(root, "-c", "core.quotepath=false", "diff", "--name-only", "-z", base).stdout.split("\0")
         untracked = worktree_runner._git(root, "ls-files", "--others", "--exclude-standard", "-z").stdout.split("\0")
         files, patches, patch_ranges = [], [], {}
+        legacy_files, legacy_patches = [], []
         offset = 0
-        for rel in sorted(set(tracked + untracked) - {""}):
-            if rel.split("/")[0] in (".workbench", ".workbench-memory", ".workbench-connector", ".git"):
-                continue
-            target = safe_relative(root, rel)
+        paths = [rel for rel in sorted(set(tracked + untracked) - {""}) if not internal_path(rel)]
+        for rel, previous in zip(paths, _diff_blobs(root, base, paths), strict=True):
+            target = artifact(root, rel)
             raw = target.read_bytes() if target.is_file() else b""
-            previous = subprocess.run(["git", "-C", str(root), "show", f"{base}:{rel}"],
-                                      capture_output=True, creationflags=FLAGS, timeout=20)
-            old = previous.stdout if previous.returncode == 0 else b""
-            status = "D" if not target.exists() else "A" if previous.returncode else "M"
+            old = previous if previous is not None else b""
+            status = "D" if not target.exists() else "A" if previous is None else "M"
+            added = removed = 0
             if b"\0" in old or b"\0" in raw:
-                patch = f"Binary files a/{rel} and b/{rel} differ\n"
+                patch = prior_patch = f"Binary files a/{rel} and b/{rel} differ\n"
             else:
-                patch = "".join(difflib.unified_diff(old.decode("utf-8", "replace").splitlines(True),
-                    raw.decode("utf-8", "replace").splitlines(True), fromfile=f"a/{rel}", tofile=f"b/{rel}"))
+                before, after = old.decode("utf-8", "replace"), raw.decode("utf-8", "replace")
+                lines = list(difflib.unified_diff(StringIO(before).readlines(), StringIO(after).readlines(),
+                                                 fromfile=f"a/{rel}", tofile=f"b/{rel}"))
+                added = sum(line.startswith("+") for line in lines[2:])
+                removed = sum(line.startswith("-") for line in lines[2:])
+                patch = "".join(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
+                                for line in lines)
+                if legacy_snapshot:
+                    prior_patch = "".join(difflib.unified_diff(before.splitlines(True), after.splitlines(True),
+                                                                fromfile=f"a/{rel}", tofile=f"b/{rel}"))
             import hashlib
-            files.append(dict(path=rel, status=status, sha256=hashlib.sha256(raw).hexdigest() if target.is_file() else None,
-                              additions=sum(l.startswith("+") and not l.startswith("+++") for l in patch.splitlines()),
-                              deletions=sum(l.startswith("-") and not l.startswith("---") for l in patch.splitlines())))
+            file = dict(path=rel, status=status, sha256=hashlib.sha256(raw).hexdigest() if target.is_file() else None)
+            files.append(dict(file, additions=added, deletions=removed))
+            if legacy_snapshot:
+                # Compatibility for exact pre-upgrade receipts, from the same bytes
+                # as the new rendering. This fingerprint is never persisted.
+                legacy_files.append(dict(file,
+                    additions=sum(l.startswith("+") and not l.startswith("+++") for l in prior_patch.splitlines()),
+                    deletions=sum(l.startswith("-") and not l.startswith("---") for l in prior_patch.splitlines())))
+                legacy_patches.append(prior_patch)
             if not path or path.replace("\\", "/") == rel:
                 patch_ranges[rel] = [offset, offset + len(patch)]
                 offset += len(patch) + 1  # The separator in the cached combined diff.
 
                 patches.append(patch)
-        return dict(worktree_branch=run["worktree_branch"], files=files, diff="\n".join(patches),
-                    content=content, patch_ranges=patch_ranges)
+        evidence = dict(worktree_branch=run["worktree_branch"], files=files, diff="\n".join(patches),
+                        content=content, patch_ranges=patch_ranges)
+        if legacy_snapshot:
+            evidence["legacy_handoff_sha256"] = digest({"files": legacy_files, "diff": "\n".join(legacy_patches)})
+        return evidence
 
     @staticmethod
     def _historical_patch(evidence, path):
@@ -1307,13 +1719,16 @@ class RunManager:
                 raise ValueError("只能验收已提交阶段")
             if data.get("discard_worktree") and action != "reject":
                 raise ValueError("仅拒绝验收时可以丢弃 Worktree")
-            if (run.get("worktree_path") and not Path(run["worktree_path"]).is_dir()
-                    and not data.get("discard_worktree")):
-                raise ValueError("隔离工作树不存在，请核对工作目录")
+            if run.get("worktree_path") and not data.get("discard_worktree"):
+                task_root(self.store.project, run)
             evidence = self.diff(run_id)
             receipt = None
+            def require_current(r):
+                if r != run:
+                    raise ValueError("任务已更新，请刷新后重新验收")
+
             if action == "accept":
-                hashes = inspect_artifacts(Path(run["worktree_path"] or self.store.project),
+                hashes = inspect_artifacts(task_root(self.store.project, run, executing=True),
                                            [*stage["expected_artifacts"], *(data.get("artifact_paths") or [])])
                 restored = next((r for r in reversed(stage.get("recovery_log", []))
                                  if r["action"] == "submit" and r.get("attempt") == stage.get("attempt", 1)), {})
@@ -1324,8 +1739,11 @@ class RunManager:
                 if review and not review.get("stale"):
                     reviewed = digest(review_payload(stage, evidence))
                     if reviewed != review.get("evidence_sha256"):
-                        self._update(run_id, lambda r: self._stage(r, stage_id)["review"].update(
-                            stale=True, verdict="inconclusive", summary="复审后的文件已改变，请重新核对当前变更。"))
+                        def mark_stale(r):
+                            require_current(r)
+                            self._stage(r, stage_id)["review"].update(
+                                stale=True, verdict="inconclusive", summary="复审后的文件已改变，请重新核对当前变更。")
+                        self._update(run_id, mark_stale)
                         raise ValueError("复审后的文件已改变，请刷新变更或重新复审")
                 expected = data.get("expected_snapshot", digest(stage.get("changed_files", [])))
                 if snapshot != expected:
@@ -1339,7 +1757,8 @@ class RunManager:
                 if current != run.get("original_branch"):
                     raise ValueError("原分支已切换，拒绝合并")
                 if run["worktree_path"]:
-                    receipt["git_blob_ids"] = {rel: worktree_runner._git(Path(run["worktree_path"]), "hash-object",
+                    verified_root = task_root(self.store.project, run, executing=True)
+                    receipt["git_blob_ids"] = {rel: worktree_runner._git(verified_root, "hash-object",
                         "--path=" + Path(rel).as_posix(), "--", rel).stdout.strip() for rel in receipt["artifacts"]}
                     def verify_snapshot():
                         if digest(self.diff(run_id)["files"]) != snapshot:
@@ -1349,8 +1768,7 @@ class RunManager:
                             raise ValueError("原分支已切换，拒绝合并")
                         receipt.update(merged_commit=source, merge_commit=integrated)
                         def prepare(r):
-                            if r != run:
-                                raise ValueError("任务已更新，请刷新后重新验收")
+                            require_current(r)
                             r["pending_acceptance"] = dict(stage_id=stage_id, base=base, receipt=receipt,
                                                            evidence=evidence, notes=data.get("notes", ""))
                         try:
@@ -1358,13 +1776,16 @@ class RunManager:
                         except sqlite3.Error as exc:
                             raise ValueError("验收资料写入失败，本次未更新目标分支，请重试") from exc
 
-                    worktree_runner.merge_task_branch(self.store.project, run_id, verify_snapshot=verify_snapshot,
-                                                      before_publish=remember)
+                    with self._worker_lock(run_id) as acquired:
+                        if not acquired:
+                            raise ValueError("该任务已有阶段正在执行或复审")
+                        require_current(self.store.get_run(run_id))
+                        worktree_runner.merge_task_branch(self.store.project, run_id, verify_snapshot=verify_snapshot,
+                                                          before_publish=remember)
                     return self._settle_acceptance(run_id)
             discarded = bool(data.get("discard_worktree") and run["worktree_path"])
-            if discarded:
-                worktree_runner.discard_worktree(self.store.project, run_id)
             def change(r):
+                require_current(r)
                 self._stage(r, stage_id).update(state="accepted" if action == "accept" else "rejected",
                                                verdict_notes=data.get("notes", ""), acceptance_receipt=receipt, accepted_evidence_sha256=digest(evidence))
                 r["evidence"] = evidence
@@ -1372,7 +1793,15 @@ class RunManager:
                     r["worktree_path"] = ""
                     r["worktree_closed"] = True
                 self._derive(r)
-            updated = self._update(run_id, change)
+            if discarded:
+                with self._worker_lock(run_id) as acquired, self._discard_guard(run_id):
+                    if not acquired:
+                        raise ValueError("该任务已有阶段正在执行或复审")
+                    require_current(self.store.get_run(run_id))
+                    worktree_runner.discard_worktree(self.store.project, run_id)
+                    updated = self._update(run_id, change)
+            else:
+                updated = self._update(run_id, change)
             if action == "accept" and updated["auto_start"] and updated["state"] not in (
                     "pending_recovery", "rejected") and any(s["state"] == "ready" for s in updated["stages"]):
                 self.start(run_id)
@@ -1383,11 +1812,14 @@ class RunManager:
             if run_id in self.threads and self.threads[run_id].is_alive():
                 raise ValueError("任务仍在执行")
             run = self.store.get_run(run_id)
+            self.store.require_task_boundary(policy(run.get("execution_policy", {})))
             stage = self._stage(run, stage_id)
             if run.get("worktree_closed"):
                 raise ValueError("隔离工作区已关闭，只能查看历史变更。")
             if run["state"] == "cancelled" or stage["state"] != "submitted":
                 raise ValueError("请先提交阶段产物")
+            if policy(run.get("execution_policy", {})).get("explicit_inputs"):
+                raise ValueError("该任务不向复审端转发资料，请手动验收")
             applied = stage.get("applied_config") or stage
             host, model = data.get("reviewer_host"), data.get("reviewer_model")
             if not host or not model:
@@ -1428,6 +1860,7 @@ class RunManager:
                         verdict = "inconclusive"
                     # Review suggestions are not user acceptance.
                     record = dict(reviewer_host=host, reviewer_model=model, verdict=verdict,
+                                  execution_stats=result.get("execution_stats", []),
                                   summary=parsed.get("summary") or text or result["error"],
                                   evidence_sha256=sha, snapshot=digest(evidence["files"]), reviewed_at=now())
                     if changed_during_review:
@@ -1501,6 +1934,60 @@ def compress_context(store, data):
     return dict(block=store.archive.expand(block["id"]), summary_origin=origin)
 
 
+def _snapshot_input(root, name):
+    if not name:
+        return None
+    import msvcrt
+    import win32file
+    path = artifact(root, name)
+    if not path.is_file() or any(part.startswith(".") for part in Path(name).parts):
+        raise ValueError("请选择项目内的普通文件，不能挂载隐藏目录或配置文件")
+    with path.open("rb") as source:
+        handle = msvcrt.get_osfhandle(source.fileno())
+        final = win32file.GetFinalPathNameByHandle(handle, 0).removeprefix("\\\\?\\")
+        if Path(final) != path.absolute() or os.fstat(source.fileno()).st_nlink != 1:
+            raise ValueError("文件位置已改变或存在硬链接")
+        content = source.read(1024 * 1024 + 1)
+    if len(content) > 1024 * 1024:
+        raise ValueError("隔离终端仅接收 1 MiB 以内的文件")
+    return base64.b64encode(content).decode("ascii")
+
+
+def _start_isolated(command, project, input_file, values, *, model=None, prompt=None):
+    if os.name != "nt" or not sys.executable or getattr(sys, "frozen", False):
+        raise ValueError("当前平台无法启动 Windows 隔离终端")
+    if any(ch in command for ch in "\0\r\n") or len(command.encode("utf-16le")) > 16000:
+        raise ValueError("隔离 CMD 只接受单行命令，最长 8000 个 UTF-16 单元")
+    content = (_snapshot_input(project, input_file) if model is None else
+               base64.b64encode(prompt.encode("utf-8")).decode("ascii"))
+    from isolated_terminal import ContainerProfile
+    resources = ExitStack()
+    scratch = tempfile.TemporaryDirectory(prefix="wb-isolated-")
+    resources.callback(scratch.cleanup)
+    try:
+        profile = ContainerProfile()
+        resources.callback(profile.close)
+        payload = json.dumps(dict(command=command, content=content, profile=profile.name, model=model))
+        attempt = Attempt(values, scratch.name)
+        exe = Path(sys.executable).with_name("python.exe")
+        helper = Path(__file__).with_name("isolated_terminal.py").resolve(strict=True)
+        # The trusted broker receives only the runtime environment, never model credentials.
+        env = {k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR", "USERPROFILE", "LOCALAPPDATA",
+                                         "APPDATA", "TEMP", "TMP", "OLLAMA_MODELS") if k in os.environ}
+        proc = _spawn([str(exe), "-I", "-B", "-X", "utf8", str(helper)], scratch.name, env=env, budget=attempt)
+        def feed():
+            try:
+                with proc.stdin as pipe:
+                    pipe.write(payload)
+            except (OSError, ValueError):
+                pass  # early process exit or cancellation
+        threading.Thread(target=feed, daemon=True).start()
+        return proc, attempt, resources
+    except BaseException:
+        resources.close()
+        raise
+
+
 class TerminalManager:
     def __init__(self, project, bus=None):
         self.project = Path(project)
@@ -1508,7 +1995,18 @@ class TerminalManager:
         self.lock = threading.RLock()
         self.sessions = {}
 
-    def execute(self, session_id, command):
+    def execute(self, session_id, command, execution_policy=None, *, shell="powershell", input_file=""):
+        if shell not in ("powershell", "isolated_cmd") or not isinstance(input_file, str):
+            raise ValueError("不支持的终端类型或输入文件")
+        if input_file and shell != "isolated_cmd":
+            raise ValueError("只有隔离终端能挂载文件副本")
+        values = policy({} if execution_policy is None else execution_policy)
+        if values.get("process_isolation"):
+            raise ValueError("模型进程隔离不适用于终端")
+        if values.get("explicit_inputs"):
+            raise ValueError("仅使用指定资料只适用于模型任务，终端可选择隔离 CMD")
+        if values["read_only"]:
+            raise ValueError("交互式终端不能保证只读，请改用只读任务")
         if not isinstance(command, str) or not command.strip() or len(command) > 65536:
             raise ValueError("终端命令不能为空或超过 64K")
         if not isinstance(session_id, str) or not re.fullmatch(r"[\w-]{1,100}", session_id):
@@ -1518,46 +2016,103 @@ class TerminalManager:
             if state.get("thread") and state["thread"].is_alive():
                 raise ValueError("此终端仍在执行命令")
             marker = "__WB_CWD_" + uuid.uuid4().hex + "__"
-            script = ("$ProgressPreference = 'SilentlyContinue'\n"
-                      "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n"
-                      "$OutputEncoding = [Console]::OutputEncoding\n$global:LASTEXITCODE = 0\n"
-                      "$wbExit = 0\ntry {\n" + command +
-                      "\nif (-not $?) { $wbExit = 1 }; if ($LASTEXITCODE) { $wbExit = $LASTEXITCODE }\n"
-                      "} catch { [Console]::Error.WriteLine($_.ToString()); $wbExit = 1 }\n"
-                      f"[Console]::Out.WriteLine('{marker}' + (Get-Location).Path)\nexit $wbExit\n")
-            encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
-            executable = shutil.which("powershell.exe") or shutil.which("pwsh")
-            if not executable:
-                raise FileNotFoundError("PowerShell 未安装")
-            proc = _spawn([executable, "-NoLogo", "-NoProfile", "-NonInteractive",
-                           "-OutputFormat", "Text", "-EncodedCommand", encoded], state["cwd"])
-            proc.stdin.close()
+            scratch = None
+            if shell == "isolated_cmd":
+                proc, attempt, scratch = _start_isolated(command, self.project, input_file, values)
+            else:
+                script = ("$ProgressPreference = 'SilentlyContinue'\n"
+                          "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n"
+                          "$OutputEncoding = [Console]::OutputEncoding\n$global:LASTEXITCODE = 0\n"
+                          "$wbExit = 0\ntry {\n" + command +
+                          "\nif (-not $?) { $wbExit = 1 }; if ($LASTEXITCODE) { $wbExit = $LASTEXITCODE }\n"
+                          "} catch { [Console]::Error.WriteLine($_.ToString()); $wbExit = 1 }\n"
+                          f"[Console]::Out.WriteLine('{marker}' + (Get-Location).Path)\nexit $wbExit\n")
+                encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
+                executable = shutil.which("powershell.exe") or shutil.which("pwsh")
+                if not executable:
+                    raise FileNotFoundError("PowerShell 未安装")
+                try:
+                    cwd = worktree_runner._validate_dir(state["cwd"])
+                    if not cwd.is_relative_to(self.project.resolve()):
+                        raise ValueError("目录已变更")
+                except (OSError, ValueError):
+                    state["cwd"] = str(self.project)
+                    raise ValueError("终端目录已变化，请检查后重试")
+                attempt = Attempt(values, state["cwd"])
+                argv = [executable, "-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text"]
+                direct = [*argv, "-EncodedCommand", encoded]
+                # Windows limits the entire command line to 32767 UTF-16 units including NUL.
+                # Select the transport before launch, never replay an uncertain command.
+                via_pipe = os.name == "nt" and len(subprocess.list2cmdline(direct).encode("utf-16le")) >= 65534
+                if via_pipe:
+                    units = len(script.encode("utf-16le")) // 2
+                    loader = ("$reader=[IO.StreamReader]::new([Console]::OpenStandardInput(),[Text.Encoding]::UTF8);"
+                              "$body=$reader.ReadToEnd();"
+                              f"if($body.Length -ne {units}){{throw 'Incomplete terminal input'}};"
+                              "& ([ScriptBlock]::Create($body))")
+                    direct = [*argv, "-Command", loader]
+                proc = _spawn(direct, state["cwd"], budget=attempt)
+                if via_pipe:
+                    def feed_script():
+                        try:
+                            with proc.stdin:
+                                proc.stdin.buffer.write(script.encode("utf8"))
+                        except OSError:
+                            # The process may already have exited or been stopped by the job limit.
+                            return
+                    threading.Thread(target=feed_script, daemon=True).start()
+                else:
+                    proc.stdin.close()
             state["proc"] = proc
             starting_cwd = state["cwd"]
             events, readers = _readers(proc)
             def collect():
                 ended = set()
+                code = 1
                 try:
                     while len(ended) < 2:
                         stream, line = events.get()
                         if line is None:
                             ended.add(stream)
-                        elif stream == "stdout" and marker in line:
+                        elif scratch is None and stream == "stdout" and marker in line:
                             before, location = line.split(marker, 1)
                             if before:
                                 self._chunk(session_id, state, stream, before)
-                            if Path(location.strip()).is_dir():
-                                with self.lock:
-                                    state["cwd"] = location.strip()
+                            try:
+                                selected = worktree_runner._validate_dir(location.strip())
+                                if not selected.is_relative_to(self.project.resolve()):
+                                    raise ValueError("工作目录不属于此项目")
+                            except (ValueError, OSError):
+                                selected = self.project
+                                self._chunk(session_id, state, "stderr", "终端位置超出项目或不可用，下次从项目根目录启动。\n")
+                            with self.lock:
+                                state["cwd"] = str(selected)
                         else:
                             self._chunk(session_id, state, stream, line)
                     code = proc.wait()
                 finally:
-                    for reader in readers:
-                        reader.join(1)
-                self.bus.publish("terminal_exit", dict(session_id=session_id, exit_code=code, cwd=state["cwd"]))
+                    try:
+                        kill_process_tree(proc)
+                    finally:
+                        for reader in readers:
+                            reader.join(1)
+                        if scratch is not None:
+                            try:
+                                scratch.close()
+                            except OSError:
+                                self._chunk(session_id, state, "stderr", "隔离快照清理失败，请检查系统临时目录。\n")
+                        summary = {}
+                        attempt.finish(summary, False, terminal=True)
+                        if attempt.reason:
+                            code = code or 1
+                            self._chunk(session_id, state, "stderr", summary["isolation_error"] + "\n")
+                        self.bus.publish("terminal_exit", dict(session_id=session_id, exit_code=code,
+                            cwd=state["cwd"], execution_stats=summary.get("execution_stats", [])))
             worker = threading.Thread(target=collect, daemon=True)
             state["thread"] = worker
+            state["activity"] = dict(turn=uuid.uuid4().hex, topic=session_id, project=str(self.project),
+                host="PowerShell" if shell=="powershell" else "CMD", model="", kind="terminal",
+                task_title="终端命令", started=time.time(), status="running", steps=[])
             self.bus.publish("terminal_started", dict(session_id=session_id, cwd=starting_cwd))
             worker.start()
             return dict(started=True, cwd=starting_cwd)
@@ -1576,7 +2131,9 @@ class TerminalManager:
         with self.lock:
             state = self.sessions.get(session_id)
             proc = state.get("proc") if state else None
-        kill_process_tree(proc)
+            # Let collect drain the pipes and send the final event before it closes the queue.
+            if proc is not None and proc.poll() is None:
+                proc.kill()
 
     def wait(self, session_id, timeout=10):
         state = self.sessions[session_id]

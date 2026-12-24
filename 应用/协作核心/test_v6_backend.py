@@ -109,6 +109,69 @@ class V6BackendTests(unittest.TestCase):
             self.assertEqual(client.get(path).json()["items"], [])
             self.assertEqual(service.active_project, self.root)
 
+    def test_desktop_turn_grant_and_feed(self):
+        client, app = self.client()
+        chat = app.state.service.context()["agy"]
+        chat.session = "sample"
+        chat.topic = "test"
+        chat.state.update(phase="ready", model="mock", models=[dict(id="mock")])
+        path = "/api/v6/agy/pending"
+        def prompt():
+            chat.action("prompt", dict(session="sample", model="mock", text="fixture"))
+        def ask(n, kind="execute"):
+            chat.incoming(dict(method="session/request_permission", id=n, params=dict(sessionId="sample",
+                toolCall=dict(kind=kind, toolCallId=str(n), title="test", rawInput={"command":"fixture-only"}),
+                options=[dict(optionId="yes"+str(n), kind="allow_once", name="Allow"),
+                         dict(optionId="no", kind="reject_once", name="Deny"),
+                         dict(optionId="forever", kind="allow_always", name="Always")])))
+        def feed():
+            return client.get(path).json()
+        with client, patch.object(chat,"send") as send, patch("antigravity_acp.check_personal_route"):
+            prompt()
+            ask(1)
+            ask(2)
+            item = feed()["items"][0]
+            grant = dict(item, choice="yes1", scope="turn")
+            send.reset_mock()
+            for changes in (dict(turn="old"),dict(receipt="old"),dict(choice="no"),dict(choice="forever"),
+                            dict(session="old"),dict(workdir="old")):
+                self.assertFalse(client.post(path,json=grant | changes).json()["ok"])
+            send.assert_not_called()
+            self.assertTrue(client.post(path,json=grant).json()["ok"])
+            ask(3)
+            self.assertEqual([c.kwargs["result"]["outcome"]["optionId"] for c in send.call_args_list],
+                             ["yes1","yes2","yes3"])
+            self.assertFalse(feed()["items"])
+            chat.update(dict(sessionUpdate="tool_call_update", toolCallId="3", status="completed"))
+            run, = feed()["activity"]
+            self.assertTrue(run["granted"])
+            self.assertEqual(run["automatic"], 2)
+            self.assertEqual(run["steps"][-1]["status"], "completed")
+            self.assertNotIn("fixture-only", json.dumps(run))
+            ask(4, "delete")
+            self.assertFalse(feed()["items"][0]["can_grant"])
+            self.assertTrue(client.post(path,json=dict(item,action="revoke")).json()["ok"])
+            ask(5)
+            self.assertEqual(len(feed()["items"]),2)
+            chat.finished(dict(stopReason="cancelled"))
+            self.assertFalse(feed()["activity"][0]["granted"])
+            prompt()
+            ask(1)
+            self.assertFalse(client.post(path,json=grant).json()["ok"])
+            second = feed()["items"][0]
+            self.assertTrue(client.post(path,json=dict(second,choice="yes1",scope="turn")).json()["ok"])
+            chat.action("cancel",dict(session="sample"))
+            self.assertFalse(feed()["activity"][0]["granted"])
+            ask(6)
+            self.assertEqual(send.call_args.kwargs["result"]["outcome"]["outcome"],"cancelled")
+            chat.finished(dict(stopReason="cancelled"))
+            prompt()
+            ask(1)
+            self.assertEqual(len(feed()["items"]),1)
+            self.assertEqual(len(feed()["activity"][0]["steps"]),1)
+            chat.stop()
+            self.assertEqual(feed()["activity"],[])
+
     def test_registered_directory_hierarchy_and_removal(self):
         from worktree_runner import add_workspace_root
         parent = self.root.parent / "sample"
@@ -132,7 +195,10 @@ class V6BackendTests(unittest.TestCase):
             def rows():
                 return {r["path"]: r for r in client.get("/api/v6/bootstrap").json()["projects"]}
             def post(op, path):
-                return client.post("/api/v6/projects/" + op, json=dict(path=str(path)))
+                response = client.post("/api/v6/projects/" + op, json=dict(path=str(path)))
+                if "project_epoch" in response.json():
+                    client.headers["X-WB-Project-Epoch"] = str(response.json()["project_epoch"])
+                return response
             initial = rows()
             self.assertEqual(initial[str(child)]["parent_path"], str(parent))
             self.assertEqual(initial[str(child)]["relative_label"], str(child.relative_to(parent)))
@@ -161,12 +227,65 @@ class V6BackendTests(unittest.TestCase):
             self.assertTrue(post("remove", neighbor).json()["ok"])
             self.assertEqual(post("remove", child).json()["active_project"]["path"], str(self.root))
 
+    def test_project_epoch_rejects_late_http_and_stream_even_after_return(self):
+        other = Path(self.temp.name) / "epoch-other"
+        other.mkdir()
+        client, app = self.client()
+        header = "X-WB-Project-Epoch"
+        with client, patch("project_setup.setup", return_value={}):
+            initial = client.get("/api/v6/bootstrap").json()["project_epoch"]
+            self.assertEqual(initial, 0)
+            client.headers[header] = str(initial)
+            b = client.post("/api/v6/projects/select", json={"path": str(other)}).json()
+            self.assertGreater(b["project_epoch"], initial)
+            runner = app.state.service.context()["runs"]
+            with patch.object(runner, "create", return_value={}) as create:
+                for value in ("0", "", "01", "-1", "x", None):
+                    if value is None:
+                        client.headers.pop(header)
+                    else:
+                        client.headers[header] = value
+                    for route in ("runs", "files/tree", "memory", "handoff", "events?project_epoch=0"):
+                        self.assertEqual(client.get("/api/v6/" + route).status_code, 409, route)
+                    for route in ("runs", "memory/canvas", "terminal/start", "projects/remove"):
+                        self.assertEqual(client.post("/api/v6/" + route, json={}).status_code, 409, route)
+                create.assert_not_called()
+                self.assertEqual(client.get("/api/v6/bootstrap").json()["active_project"]["path"], str(other))
+                client.headers[header] = str(b["project_epoch"])
+                self.assertEqual(client.post("/api/v6/runs", json={}).status_code, 200)
+                create.assert_called_once()
+            a = client.post("/api/v6/projects/select", json={"path": str(self.root)}).json()
+            self.assertGreater(a["project_epoch"], b["project_epoch"])
+            client.headers[header] = str(initial)
+            self.assertEqual(client.get("/api/v6/runs").status_code, 409)
+            self.assertEqual(client.get("/api/v6/events").status_code, 409)
+            client.headers[header] = str(a["project_epoch"])
+            self.assertEqual(client.get("/api/v6/runs").status_code, 200)
+
+    def test_project_selection_rechecks_epoch_after_directory_picker(self):
+        other = Path(self.temp.name) / "picker-other"
+        other.mkdir()
+        client, app = self.client()
+        service = app.state.service
+        def pick():
+            with service.project_lock:
+                service.context(other)
+                service.activate(other)
+            return str(self.root)
+        service.pick_directory = pick
+        with client, patch("project_setup.setup") as register:
+            response = client.post("/api/v6/projects/select", json={"pick_dialog": True})
+            self.assertEqual(response.status_code, 409)
+            register.assert_not_called()
+            self.assertEqual(service.active_project, other)
+
     def test_stale_task_writes_never_reach_active_project(self):
         client, app = self.client()
         other = Path(self.temp.name) / "other"
         other.mkdir()
         with client:
             client.post("/api/v6/projects/select", json={"path": str(other)}).raise_for_status()
+            client.headers["X-WB-Project-Epoch"] = str(client.get("/api/v6/bootstrap").json()["project_epoch"])
             runner = app.state.service.context()["runs"]
             with patch.object(runner, "create", return_value={}) as create, patch.object(runner, "verdict") as verdict:
                 for route in ("runs", "runs/same-id/stages/s1/verdict"):
@@ -216,6 +335,37 @@ class V6BackendTests(unittest.TestCase):
             self.assertFalse((other / ".workbench-connector").exists())
             self.assertEqual(client.get(endpoint, params=dict(params,project=str(other.parent))).status_code, 400)
             self.assertEqual(app.state.service.active_project, self.root)
+
+    def test_submission_replay_is_project_local_and_never_restarts(self):
+        manager = self.manager()
+        body = dict(stages=[stage()], isolate_worktree=False, submission_id="a"*32)
+        with patch.object(manager, "start") as start:
+            first = manager.create(body)
+            self.assertEqual(manager.create(body), first)
+            with self.assertRaises(ValueError):
+                manager.create(dict(body, title="changed"))
+            self.assertEqual(start.call_count, 1)
+            second = manager.create(dict(body, submission_id="b"*32))
+            self.assertNotEqual(first["run_id"], second["run_id"])
+            self.assertEqual(start.call_count, 2)
+
+    def test_queue_summary_and_project_bound_detail(self):
+        run = self.store.create_run(dict(stages=[stage(), stage("s2", "s1")], auto_start=False))
+        rid = run["run_id"]
+        self.store.mutate_run(rid, lambda r: r["stages"][0].update(output="private output", stderr="log"))
+        client, app = self.client()
+        with client:
+            for endpoint in ("bootstrap", "runs"):
+                base = "/api/v6/" + endpoint
+                lite = client.get(base + "?view=summary").json()["runs"][0]
+                self.assertTrue(lite["summary"])
+                self.assertEqual(lite["stages"][1]["depends_on"], "s1")
+                for key in ("prompt", "output", "stderr", "attempt_history", "input_audit"):
+                    self.assertNotIn(key, lite["stages"][0])
+                self.assertEqual(client.get(base).json()["runs"][0]["stages"][0]["output"], "private output")
+            path = f"/api/v6/runs/{rid}/detail"
+            self.assertEqual(client.get(path, params={"project":"wrong"}).status_code, 409)
+            self.assertEqual(client.get(path, params={"project":str(self.root)}).json()["run"], self.store.get_run(rid))
 
     def test_bootstrap_nonce_origin_and_static_injection(self):
         dist = Path(self.temp.name) / "dist"
@@ -368,6 +518,7 @@ class V6BackendTests(unittest.TestCase):
             first = service.context()
             first_events = first["bus"].subscribe()
             client.post("/api/v6/projects/select", json=dict(path=str(other))).raise_for_status()
+            client.headers["X-WB-Project-Epoch"] = str(client.get("/api/v6/bootstrap").json()["project_epoch"])
             second = service.context()
             second_events = second["bus"].subscribe()
             self.assertIsNot(first["bus"], second["bus"])
@@ -412,6 +563,29 @@ class V6BackendTests(unittest.TestCase):
         self.assertEqual(persisted["stages"][1]["attempt_history"], second["attempt_history"])
         manager.verdict(rid, "s2", dict(action="accept"))
         self.assertEqual(manager.wait(rid)["stages"][2]["state"], "submitted")
+
+    def test_retry_config_validates_before_replacing_stage(self):
+        calls = []
+        def execute(selection, *args, **kwargs):
+            calls.append(selection)
+            return dict(ok=False, output="", error="retry fixture")
+        manager = self.manager(execute)
+        rid = manager.create(dict(stages=[stage()], isolate_worktree=False, allow_failover=False))["run_id"]
+        manager.wait(rid)
+        config = dict(host="codex", model="gpt-6-astra", effort="low")
+        data = dict(action="retry", notes="resume", expected_attempt=1, retry_config=config)
+        for override in (None, {}, dict(config, effort="bad"), dict(config, model="missing"), dict(config, extra=True)):
+            with self.assertRaises(ValueError):
+                manager.recover(rid, "s1", dict(data, retry_config=override))
+        with self.assertRaises(ValueError):
+            manager.recover(rid, "s1", dict(data, action="submit"))
+        self.assertEqual(len(calls), 1)
+        manager.recover(rid, "s1", data)
+        result = manager.wait(rid)["stages"][0]
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[-1]["effort"], "low")
+        self.assertEqual(result["attempt_history"][0]["requested_config"]["effort"], "high")
+        self.assertEqual(result["recovery_log"][-1]["retry_config"], config)
 
     def test_retry_rejects_inflight_and_stale_attempt_without_extra_calls(self):
         started, release = threading.Event(), threading.Event()
@@ -690,10 +864,53 @@ class V6BackendTests(unittest.TestCase):
         calls = self.store.ledger.export()["calls"]
         self.assertEqual(len(calls), 2)
         self.assertTrue(all(len(c["result"]["failover_attempts"]) == 2 for c in calls))
+        from project_resources import invocation_page
+        self.assertTrue(all(c["applied_model"] == c["model"] for c in invocation_page(self.store.ledger)["calls"]))
+        from task_benefit import estimate
+        summary = estimate(self.store, run["run_id"])
+        self.assertEqual([(g["host"], g["model"], g["calls"], g["tokens"]) for g in summary["by_model"]],
+                         [("codex", "gpt-6-astra", 1, None), ("opencode", "other/model", 1, 20)])
+        self.assertIsNone(summary["tokens"])
         self.assertEqual(self.store.models.list_entries()[0]["quota_status"], "exhausted")
         calendar = self.store.usage_calendar(datetime.now(ZONE).year, datetime.now(ZONE).month)
         self.assertEqual(calendar["total_records"], 2)
         self.assertTrue(all(c["route"] for c in calendar["calls"]))
+
+    def test_stage_activity_during_execution_and_idle_exit_guard(self):
+        from v6_server import WorkbenchService
+        started, release = threading.Event(), threading.Event()
+        def delayed(*args, **kw):
+            started.set()
+            release.wait(10)
+            return fake_runner(*args, **kw)
+        service = WorkbenchService(self.root, runner_override=delayed, hosts_override=HOSTS)
+        self.addCleanup(service.shutdown)
+        self.addCleanup(release.set)
+        manager = service.context()["runs"]
+        run = manager.create(dict(title="Example",stages=[stage()],isolate_worktree=False))
+        self.assertTrue(started.wait(5))
+        self.assertFalse(service.prepare_exit())
+        row, = service.activity_feed(tray=True)["activity"]
+        self.assertEqual((row["task_title"],row["kind"],row["host"]), ("Example","stage","codex"))
+        self.assertNotIn("prompt", row)
+        release.set()
+        self.assertEqual(manager.wait(run["run_id"])["state"],"submitted")
+        self.assertEqual(service.activity_feed()["activity"],[])
+        self.assertTrue(service.prepare_exit())
+        with self.assertRaises(ValueError):
+            service.dispatch("POST","terminal/exec",{},dict(command="Write-Output test"))
+
+    def test_shutdown_probe_does_not_load_previous_outputs(self):
+        from v6_server import WorkbenchService
+        service = WorkbenchService(self.root, runner_override=fake_runner, hosts_override=HOSTS)
+        self.addCleanup(service.shutdown)
+        store = service.context()["store"]
+        rid = store.create_run(dict(stages=[stage()]))["run_id"]
+        with patch.object(store, "list_runs", side_effect=AssertionError("loaded all run payloads")):
+            self.assertFalse(service.has_running())
+            for status in ("running", "reviewing", "submitted"):
+                store.mutate_run(rid, lambda r: r["stages"][0].update(state=status))
+                self.assertEqual(service.has_running(), status != "submitted")
 
     def test_unknown_result_never_replays_and_restart_recovers(self):
         invoked = []
@@ -1021,7 +1238,9 @@ class V6BackendTests(unittest.TestCase):
                 return client.get(api + "memory/scan-pool", params=dict(scope=scope)).json()["tree"]["children"]
 
             def select(path):
-                self.assertTrue(post("projects/select", path=str(path))["ok"])
+                selection = post("projects/select", path=str(path))
+                self.assertTrue(selection["ok"])
+                client.headers["X-WB-Project-Epoch"] = str(selection["project_epoch"])
 
             for title in ("private", "rubric", "common"):
                 entries = post("memory/mutate", project=str(self.root), action="propose", kind="fact", title=title, text=title)["entries"]
@@ -1080,8 +1299,10 @@ class V6BackendTests(unittest.TestCase):
             self.assertTrue(client.post("/api/v6/usage/collect-native", json={}).json()["ok"])
             response = client.post("/api/v6/projects/select", json=dict(pick_dialog=True)).json()
             self.assertEqual(response["active_project"]["path"], str(selected))
+            client.headers["X-WB-Project-Epoch"] = str(response["project_epoch"])
             self.assertTrue(client.post("/api/v6/projects/remove", json=dict(path=str(selected))).json()["ok"])
             self.assertEqual(client.get("/api/v6/bootstrap").json()["active_project"]["path"], str(self.root))
+            client.headers["X-WB-Project-Epoch"] = str(client.get("/api/v6/bootstrap").json()["project_epoch"])
             app.state.service.pick_directory = lambda: ""
             self.assertTrue(client.post("/api/v6/projects/select", json=dict(pick_dialog=True)).json()["cancelled"])
 
@@ -1202,7 +1423,8 @@ class V6BackendTests(unittest.TestCase):
             another = client.post("/api/v6/runs", json=dict(stages=[stage()], auto_start=False, isolate_worktree=False)).json()["run"]
             cancelled = client.post(f"/api/v6/runs/{another['run_id']}/cancel", json=dict(reason="测试停止")).json()
             self.assertEqual(cancelled["run"]["state"], "cancelled")
-            self.assertTrue(client.post("/api/v6/terminal/exec", json=dict(command="Write-Output 'api-terminal'")).json()["started"])
+            terminal_response = client.post("/api/v6/terminal/exec", json=dict(command="Write-Output 'api-terminal'")).json()
+            self.assertTrue(terminal_response.get("started"), terminal_response.get("error"))
             service.context()["terminal"].wait("default")
             self.assertTrue(client.post("/api/v6/terminal/kill", json={}).json()["ok"])
             response = httpx.Response(200, json={"models": [{"name": "fixture-local"}]},

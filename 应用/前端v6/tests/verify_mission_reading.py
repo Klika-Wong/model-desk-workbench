@@ -25,7 +25,7 @@ runs = [
                  "host": "fixture", "output": output, "expected_artifacts": []}]}
     for n in range(35)
 ]
-bootstrap = {"active_project": project, "projects": [project], "hosts": {}, "runs": runs,
+bootstrap = {"project_epoch": 1, "active_project": project, "projects": [project], "hosts": {}, "runs": runs,
              "pool": {"entries": [], "workflow": {"enabled": False, "paid_allowed": False}}}
 
 class Fixture(SimpleHTTPRequestHandler):
@@ -158,7 +158,8 @@ def check():
         wait(200)
         assert js(verify)
     print("Out-of-order source and file responses preserved the latest selection", flush=True)
-    click("nav[aria-label='工作区内容'] button:nth-child(2)")
+    js("[...document.querySelectorAll('.hub-sections button')].find(b => b.textContent === '项目资源').click()")
+    wait(150)
     click("nav[aria-label='项目资源'] button:nth-child(1)")
     for _ in range(25):
         if js("document.body.innerText.includes('fixture-skill')"): break
@@ -212,6 +213,10 @@ def check():
     assert js("document.querySelector('.review-pane').hidden")
     click("button[title=展开变更审查]")
     assert js("!document.querySelector('.review-pane').hidden")
+    # A submitted task with no draft starts in reading mode.
+    assert js("document.querySelector('.composer-body').hidden")
+    click(".composer-fold")
+    assert not js("document.querySelector('.composer-body').hidden")
     click(".composer-fold")
     assert js("document.querySelector('.composer-body').hidden")
     click(".composer-fold")
@@ -241,7 +246,7 @@ def check():
         assert abs(offset - 22) <= 1, offset
         return offset
     def append_output(marker):
-        payload = {"run_id":"R17","stage_id":"s1","stream":"stdout","text":"\n"+marker}
+        payload = {"run_id":js("q.querySelector('.task-item.selected').dataset.runId"),"stage_id":"s1","stream":"stdout","text":"\n"+marker}
         chunks.put(("event: run_chunk\ndata: "+json.dumps(payload)+"\n\n").encode())
         for _ in range(50):
             if js("o.querySelector('pre').textContent.endsWith("+json.dumps(marker)+")"):

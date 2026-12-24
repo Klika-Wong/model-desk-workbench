@@ -9,7 +9,8 @@ from uuid import UUID
 import httpx
 
 
-def register_projects(root, projects):
+def register_projects(root, projects, *, stopped=None):
+    projects = list(dict.fromkeys(map(Path, projects)))
     cli = shutil.which("claude.exe")
     if not cli and shutil.which("claude.cmd"):
         cli = Path(shutil.which("claude.cmd")).parent / "node_modules/@anthropic-ai/claude-code/bin/claude.exe"
@@ -24,20 +25,32 @@ def register_projects(root, projects):
     config_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home())
     try:
         configured = json.loads((config_dir / ".claude.json").read_bytes()).get("projects", {})
-    except (OSError, ValueError):
+        if not isinstance(configured, dict):
+            raise ValueError("Invalid project registry")
+        configured = {Path(key): entry for key, entry in configured.items()}
+    except FileNotFoundError:
         configured = {}
+    except (OSError, ValueError, AttributeError):
+        # A partially written registry must not trigger a batch of CLI writes.
+        return {str(project): "configuration_unreadable" for project in projects}
     for project in projects:
+        if stopped and stopped():
+            break
         args = [str(cli), "mcp", "add", "--scope", "local", "personal-workbench", "--",
                 str(python), str(core / "project_connector.py"), "--project", str(project),
                 "serve", "--agent", "claude-code"]
-        project_key = Path(project).resolve().as_posix()
-        current = configured.get(project_key, {}).get("mcpServers", {}).get("personal-workbench")
+        try:
+            current = configured.get(project.resolve(), {}).get("mcpServers", {}).get("personal-workbench")
+        except (OSError, RuntimeError, AttributeError):
+            status[str(project)] = "configuration_unreadable"
+            continue
         if current is not None:
-            matches = current.get("command") == str(python) and current.get("args") == args[-6:]
+            matches = (isinstance(current, dict) and current.get("command") == str(python)
+                       and current.get("args") == args[-6:])
             status[str(project)] = "existing" if matches else "name_conflict"
             continue
         try:
-            result = subprocess.run(args, cwd=project, capture_output=True, timeout=15,
+            result = subprocess.run(args, cwd=project, stdin=subprocess.DEVNULL, capture_output=True, timeout=15,
                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             status[str(project)] = ("registered" if result.returncode == 0 else
                                     "name_conflict" if b"already exists" in result.stderr.lower() else "registration_failed")

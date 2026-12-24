@@ -25,6 +25,26 @@ from v6_server import ServerHandle
 from claude_connection import desktop_gateway, register_projects
 
 
+def _configure_rendering():
+    """Select the V6 scene graph once, before WebEngine creates its first view."""
+    if sys.platform != "win32":
+        return
+    if any(os.environ.get(k) for k in ("QT_QUICK_BACKEND", "QSG_RHI_BACKEND", "QTWEBENGINE_CHROMIUM_FLAGS")):
+        return
+    if any(arg in ("--webEngineArgs", "-rhi", "-platform") for arg in sys.argv):
+        return
+    # Use a Qt API rather than changing the environment inherited by model processes.
+    from display_preferences import low_memory_rendering
+    if not low_memory_rendering():
+        return
+    try:
+        from PySide6.QtQuick import QQuickWindow, QSGRendererInterface
+    except ImportError:
+        return
+    if not QQuickWindow.sceneGraphBackend():
+        QQuickWindow.setGraphicsApi(QSGRendererInterface.GraphicsApi.Software)
+
+
 class _ThemeBridge(QObject):
     changed = Signal(str)
 
@@ -97,9 +117,13 @@ class WorkbenchV6Window(QMainWindow):
         self._close_timer = QTimer(self)
         self._close_timer.timeout.connect(self._finish_close)
         self._usage_page_ready = False
+        self._readiness_generation = 0
         self._usage_pending = False
         self._pending_dialogs = []
         self._dialog_lock = threading.Lock()
+        self._connection_lock = threading.Lock()
+        self._connection_paths = {}
+        self._connection_worker = False
         self.dialog_bridge = _DialogBridge(self)
         self.dialog_bridge.requested.connect(self._pick_directory, Qt.ConnectionType.QueuedConnection)
         self.server = ServerHandle(self.project, pick_directory=self.pick_directory, desktop_chat=True)
@@ -113,9 +137,11 @@ class WorkbenchV6Window(QMainWindow):
         from usage_tray import UsageTray
         self.usage_tray = UsageTray(self, service)
         self.usage_tray.details_requested.connect(self._open_usage_details)
+        self.usage_tray.activity_requested.connect(self._open_activity)
         service.connect_claude_projects = self._connect_projects
-        self._connect_projects([entry["path"] for entry in service.roots()])
+        self._connect_projects([service.active_project])
         # An unnamed profile is memory-only; authentication does not survive exit.
+        _configure_rendering()
         self.profile = QWebEngineProfile(self)
         self.view = QWebEngineView(self)
         self.page = _Page(self.profile, self.view)
@@ -178,40 +204,84 @@ class WorkbenchV6Window(QMainWindow):
     def _renderer_stopped(self, status, code):
         if self._closing:
             return
-        self._usage_page_ready = False
-        lang = self.reading_size.language
-        lookup = english() if lang == "en" else {}
-        message = "界面渲染进程已退出"
-        self.connection_settings.record_error(message, f"{status.name} ({code})")
-        if self._recovery_button is None:
-            self._recovery_button = QPushButton(self)
-            self._recovery_button.clicked.connect(self._reload_view)
-            self.statusBar().addPermanentWidget(self._recovery_button)
-        self.statusBar().showMessage(lookup.get(message, message))
-        self._recovery_button.setText(lookup.get("重新载入界面", "重新载入界面"))
-        self.statusBar().show()
+        self._invalidate_readiness()
+        self._show_view_problem("界面渲染进程已退出", f"{status.name} ({code})")
         now = monotonic()
         if now - self._last_renderer_restart >= 60:
             self._last_renderer_restart = now
             QTimer.singleShot(100, self._reload_view)
 
+    def _show_view_problem(self, message, details, *, english_message=None):
+        lang = self.reading_size.language
+        lookup = english() if lang == "en" else {}
+        label = lookup.get(message, english_message or message) if lang == "en" else message
+        self.connection_settings.record_error(label, details)
+        if self._recovery_button is None:
+            self._recovery_button = QPushButton(self)
+            self._recovery_button.clicked.connect(self._reload_view)
+            self.statusBar().addPermanentWidget(self._recovery_button)
+        self.statusBar().showMessage(label)
+        self._recovery_button.setText(lookup.get("重新载入界面", "重新载入界面"))
+        self.statusBar().show()
+
     def _reload_view(self):
         if not self._closing:
             self.view.load(self._url)
 
-    def _usage_loading(self):
+    def _invalidate_readiness(self):
         self._usage_page_ready = False
+        self._readiness_generation += 1
+        return self._readiness_generation
+
+    def _readiness_problem(self, details):
+        self._show_view_problem("工作台页面未就绪，请重新载入", details,
+                                english_message="The Workbench page is not ready. Reload the interface.")
+
+    def _usage_loading(self):
+        generation = self._invalidate_readiness()
+
+        def navigation_timeout():
+            if not self._closing and generation == self._readiness_generation:
+                self._readiness_problem("navigation did not finish within 5 seconds")
+
+        QTimer.singleShot(5000, navigation_timeout)
 
     def _usage_loaded(self, ok):
         if self._closing:
             return
-        if not ok:
-            # Qt reports a rejected native link as a failed load even though the app stays mounted.
-            self.page.runJavaScript("!!document.querySelector('.workspace-shell')", self._page_available)
-            return
-        if self._recovery_button is not None:
-            self.statusBar().hide()
-        self._page_available(True)
+        # HTML load success alone does not mean React mounted. Conversely, a
+        # native link intercepted by Qt can report failure with the shell intact.
+        generation = self._invalidate_readiness()
+        deadline = monotonic() + 5
+        waiting = False
+
+        def active():
+            return (not self._closing and not self._usage_page_ready
+                    and generation == self._readiness_generation)
+
+        def observed(available):
+            nonlocal waiting
+            waiting = False
+            if active() and available is True and monotonic() < deadline:
+                if self._recovery_button is not None:
+                    self.statusBar().hide()
+                self._page_available(True)
+
+        def poll():
+            nonlocal waiting
+            if not active():
+                return
+            if monotonic() >= deadline:
+                self._readiness_generation += 1
+                details = "shell readiness timed out" if ok else "navigation did not mount the shell"
+                self._readiness_problem(details)
+                return
+            QTimer.singleShot(200, poll)
+            if not waiting:
+                waiting = True
+                self.page.runJavaScript("!!document.querySelector('.workspace-shell')", observed)
+
+        poll()
 
     def _page_available(self, available):
         if self._closing or not available:
@@ -234,6 +304,10 @@ class WorkbenchV6Window(QMainWindow):
         self.connection_settings.set_language(language)
         self.usage_tray.set_language(language)
 
+    def _open_activity(self):
+        if not self._closing:
+            self.page.runJavaScript("window.dispatchEvent(new Event('workbench:activity'))")
+
     def _open_usage_details(self):
         if self._closing:
             return
@@ -244,10 +318,42 @@ class WorkbenchV6Window(QMainWindow):
                                 "window.dispatchEvent(new Event('workbench:usage'))")
 
     def _connect_projects(self, paths):
-        threading.Thread(target=self._check_connections, args=(paths,), daemon=True).start()
+        with self._connection_lock:
+            if self._closing:
+                return
+            self._connection_paths.update(dict.fromkeys(map(Path, paths)))
+            if self._connection_worker or not self._connection_paths:
+                return
+            self._connection_worker = True
+        try:
+            threading.Thread(target=self._drain_connections, daemon=True).start()
+        except RuntimeError:
+            with self._connection_lock:
+                self._connection_worker = False
+            raise
+
+    def _drain_connections(self):
+        while True:
+            with self._connection_lock:
+                paths = list(self._connection_paths)
+                if self._closing or not paths:
+                    self._connection_worker = False
+                    self._connection_paths.clear()
+                    return
+            try:
+                self._check_connections(paths)
+            except (OSError, ValueError, RuntimeError):
+                if not self._closing:
+                    self.dialog_bridge.connection_checked.emit("本机连接检测暂不可用")
+            finally:
+                with self._connection_lock:
+                    for path in paths:
+                        self._connection_paths.pop(path, None)
 
     def _check_connections(self, paths):
-        registrations = register_projects(self.project, paths)
+        registrations = register_projects(self.project, paths, stopped=lambda: self._closing)
+        if self._closing:
+            return
         count = sum(state in ("registered", "existing") for state in registrations.values())
         gateway = desktop_gateway()
         labels = {"gateway_url_missing": "待配置地址", "profile_missing": "待配置",
@@ -255,17 +361,33 @@ class WorkbenchV6Window(QMainWindow):
                   "catalog_reachable": "已读取目录", "catalog_unverified": "目录未验证",
                   "invalid_gateway_url": "地址格式错误"}
         label = labels.get(gateway["state"], "配置或目录无法读取")
-        try:
-            probe = subprocess.run(
-                [str(Path(sys.executable).with_name("python.exe")), str(CORE / "workbuddy_gui.py"), "status"],
-                capture_output=True, timeout=5, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            state = json.loads(probe.stdout)
-            desktop = state.get("current") or state.get("error", "未读取")
-        except (OSError, ValueError, subprocess.TimeoutExpired):
-            desktop = "未读取"
+        if self._closing:
+            return
+        desktop = self._workbuddy_status()
         if not self._closing:
             self.dialog_bridge.connection_checked.emit(
                 f"Claude Code 项目连接已登记 {count}/{len(paths)}  ·  WorkBuddy 桌面：{desktop}  ·  Claude 推理网关：{label}")
+
+    @staticmethod
+    def _workbuddy_status():
+        try:
+            if os.name == "nt":
+                import pywintypes
+                import win32gui
+                # Keep accessibility calls in the isolated helper, only when needed.
+                try:
+                    if not win32gui.FindWindow(None, "WorkBuddy"):
+                        return "WorkBuddy 主窗口未打开"
+                except pywintypes.error:
+                    return "未读取"
+            probe = subprocess.run(
+                [str(Path(sys.executable).with_name("python.exe")), str(CORE / "workbuddy_gui.py"), "status"],
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=5,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            state = json.loads(probe.stdout)
+            return state.get("current") or state.get("error", "未读取")
+        except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired):
+            return "未读取"
 
     def _show_context_menu(self, position):
         """Replace browser chrome actions with workbench-only actions."""
@@ -373,8 +495,20 @@ new QWebChannel(qt.webChannelTransport, channel => {
         except (OSError, AttributeError):
             pass
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        if hasattr(self, "usage_tray"):
+            self.usage_tray.host_visibility(not self.isMinimized())
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        if hasattr(self, "usage_tray"):
+            self.usage_tray.host_visibility(False)
+
     def changeEvent(self, event):
         super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange and hasattr(self, "usage_tray"):
+            self.usage_tray.host_visibility(self.isVisible() and not self.isMinimized())
         if event.type() == QEvent.Type.PaletteChange:
             self._sync_theme()
         if (event.type() == QEvent.Type.WindowStateChange and self.isMinimized()
@@ -384,6 +518,7 @@ new QWebChannel(qt.webChannelTransport, channel => {
     def _begin_close(self):
         self._closing = True
         self.usage_tray.stop()
+        self.connection_settings.stop()
         self._load_timer.stop()
         with self._dialog_lock:
             for item in self._pending_dialogs:
@@ -449,7 +584,31 @@ new QWebChannel(qt.webChannelTransport, channel => {
         QTimer.singleShot(15000, lambda: checked("failed"))
         self.page.runJavaScript("window.dispatchEvent(new Event('workbench:save'))", lambda _: poll())
 
-    def _close_saved_page(self):
+    def _background(self):
+        tray = self.usage_tray
+        if tray.icon.isSystemTrayAvailable() and tray.icon.isVisible():
+            self.hide()
+            tray.backgrounded()
+        else:
+            self.showMinimized()
+
+    def request_exit(self):
+        if self._closing or self._saving_page:
+            return
+        busy = self.server.app.state.service.has_running()
+        if busy:
+            text = self.usage_tray.text
+            answer = QMessageBox.question(self, text("任务正在运行"), text("退出将停止正在执行的任务和终端命令。确定退出工作台？"),
+                                          QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                          QMessageBox.StandardButton.No)
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        self._save_page(lambda: self._close_saved_page(confirmed=busy))
+
+    def _close_saved_page(self, *, confirmed=False):
+        if not self.server.app.state.service.prepare_exit(confirmed=confirmed):
+            self._background()
+            return
         self._page_saved_for_close = True
         self.close()
 
@@ -457,16 +616,12 @@ new QWebChannel(qt.webChannelTransport, channel => {
         if self._saving_page:
             event.ignore()
             return
-        if not self._closing and not self._page_saved_for_close and self.server.app.state.service.has_running():
-            answer = QMessageBox.question(self, "任务正在运行", "仍有阶段正在运行。停止任务并关闭工作台？",
-                                          QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                                          QMessageBox.StandardButton.No)
-            if answer != QMessageBox.StandardButton.Yes:
-                event.ignore()
-                return
         if not self._closing and not self._page_saved_for_close:
             event.ignore()
-            self._save_page(self._close_saved_page)
+            if self.server.app.state.service.has_running():
+                self._background()
+            else:
+                self._save_page(self._close_saved_page)
             return
         if not self._closing:
             self._begin_close()

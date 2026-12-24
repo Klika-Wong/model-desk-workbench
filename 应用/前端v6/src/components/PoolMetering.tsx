@@ -69,6 +69,12 @@ export default function PoolMetering({ useModel, policy }: { useModel: (entry: P
       ['enforce_model_call_limit', '启用调用次数上限'], ['enforce_paid_budget', '启用付费预算门禁']] as const).map(([key, label]) =>
       <label key={key}>{uiText(label)}<input type="checkbox" role="switch" disabled={busy} checked={workflow[key]}
         onChange={e => setDraft({...draft, [key]: e.target.checked})}/></label>)}</div>
+    <div className="workflow-switches">
+      <label>{uiText('仅允许隔离模型任务')}<input type="checkbox" role="switch" disabled={busy}
+        checked={workflow.v6_only_isolated === true} aria-describedby="task-isolation-note"
+        onChange={e => setDraft({...draft, v6_only_isolated: e.target.checked})}/></label>
+    </div>
+    <p className="muted" id="task-isolation-note">{uiText('本项目的任务执行仅允许本机 GGUF，旧任务重试也受限。不影响已启动的进程、独立对话或终端。')}</p>
     <div className="row spread small"><span className="muted">{uiText("今日实测调用")}</span>
       <span className="mono">{number(workflow.today_calls_actual)} / {workflow.max_model_calls === '' ? '—' : workflow.max_model_calls}</span></div>
     <div className="progress-track"><i style={{width: Math.min(100, (workflow.today_calls_actual || 0) / Math.max(1, Number(workflow.max_model_calls) || 1) * 100) + '%'}}/></div>

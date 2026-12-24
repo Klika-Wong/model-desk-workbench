@@ -18,6 +18,13 @@ REQUIRED = {"task_id", "phase", "attempt", "agent", "model", "usage_profile"}
 OPTIONAL = set(CONTROLS) | {"configuration_digest", "task_kind", "difficulty", "executor", "version", "thinking", "experiment_id", "arm", "account_alias", "record_origin"}
 
 
+def undispatched(result):
+    """Only a final V6 zero-request receipt releases a reservation. Pending calls still count."""
+    requests = [o for o in (result or {}).get("observations", ())
+                if o.get("metric") == "requests" and o.get("source") == "v6-executor"]
+    return bool(requests) and all(o.get("quality") == "actual" and o.get("value") == 0 for o in requests)
+
+
 def apply_usage_corrections(result, extra, baseline):
     if extra:
         counters = json.loads(extra)

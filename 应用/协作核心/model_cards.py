@@ -18,6 +18,7 @@ DEFAULT_WORKFLOW = {
     "enabled": True,
     "paid_allowed": True,
     "enforce_paid_budget": False,
+    "v6_only_isolated": False,
     "enforce_model_call_limit": False,
     "task_budget_cny": 1.0,
     "daily_budget_cny": 5.0,
@@ -118,7 +119,11 @@ class ModelCardsStore:
         raise KeyError(card_id)
 
     def get_workflow_settings(self) -> dict:
-        return json.loads(self.workflow_file.read_text(encoding="utf-8"))
+        value = json.loads(self.workflow_file.read_text(encoding="utf-8"))
+        value.setdefault("v6_only_isolated", False)
+        if type(value["v6_only_isolated"]) is not bool:
+            raise ValueError("任务进程隔离门禁须为布尔值")
+        return value
 
     @pool_writer
     def save_workflow_settings(self, settings: dict) -> dict:

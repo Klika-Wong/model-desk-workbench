@@ -27,3 +27,13 @@ dist-*/
 /项目资料/
 
 .claude/settings.local.json
+
+# Local personal library, synchronized separately by user choice.
+/个人知识库/
+
+# Temporary jobs, local handoffs and UI captures.
+/.tmp/
+/.handoff-ledger/
+/应用/前端v6/wb-fusion-captures/
+# Only ship the assets from a clean build (CI force-adds dist).
+/应用/前端v6/dist/assets/
