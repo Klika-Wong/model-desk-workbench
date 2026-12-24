@@ -1,0 +1,45 @@
+import { pollWhileVisible } from '../pollWhileVisible';
+import { uiError, uiText, uiLocale } from '../i18n';
+import { useEffect, useState } from 'react';
+import QuotaReading from './QuotaReading';
+import HostQuotas from './HostQuotas';
+import { RefreshCw } from 'lucide-react';
+import { request } from '../api/client';
+
+type Group = { name: string; '5h': number | null; weekly: number | null };
+type Quota = { source?: 'desktop' | 'cli' | null; groups: Group[]; refreshed_at: string | null; error: string | null };
+
+export default function AntigravityQuota() {
+  const [quota, setQuota] = useState<Quota | null>(null);
+  const [lastSuccess, setLastSuccess] = useState('');
+  const [busy, setBusy] = useState(true);
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    return pollWhileVisible(async signal => {
+      setBusy(true);
+      try {
+        const next = await request<Quota>('/usage/antigravity-quota', undefined, signal);
+        if (!signal.aborted) {
+          setQuota(next);
+          if (next.refreshed_at) setLastSuccess(next.refreshed_at);
+        }
+      } finally {
+        if (!signal.aborted) setBusy(false);
+      }
+      return 60000;
+    }, () => setQuota({ groups: [], refreshed_at: null, error: '额度服务未连接，请重试。' }), 60000);
+  }, [revision]);
+  return <section className="account-quota" aria-labelledby="account-quota-title">
+    <header><h2 id="account-quota-title">{uiText("客户端账号额度")}</h2>
+      <div><small className="muted">{quota?.source === 'cli' ? uiText('CLI 账号 · ') : quota?.source === 'desktop' ? uiText('桌面账号 · ') : ''}{uiText("最后刷新")}{lastSuccess ? new Date(lastSuccess).toLocaleString(uiLocale(), { hour12: false }) : '—'}</small>
+      <button type="button" disabled={busy} onClick={() => setRevision(n => n + 1)} aria-label={uiText("刷新额度")}>
+        <RefreshCw size={14} className={busy ? 'spin' : ''}/>{uiText("刷新")}</button></div>
+    </header>
+    <h3>Antigravity</h3>
+    {quota?.groups.length ? <table className="native-table"><thead><tr><th scope="col">{uiText("模型组")}</th><th scope="col">{uiText("五小时剩余")}</th><th scope="col">{uiText("每周剩余")}</th></tr></thead>
+      <tbody>{quota.groups.map(group => <tr key={group.name}><th scope="row">{group.name}</th>
+        <td><QuotaReading value={group['5h']} label={group.name+' · '+uiText('五小时剩余')}/></td><td><QuotaReading value={group.weekly} label={group.name+' · '+uiText('每周剩余')}/></td></tr>)}</tbody></table>
+      : <p className="muted small" role="status">{uiError(quota?.error || '正在读取桌面账号额度…')}</p>}
+    <HostQuotas revision={revision}/>
+  </section>;
+}

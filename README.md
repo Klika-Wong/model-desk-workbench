@@ -1,140 +1,105 @@
-# Model Desk Workbench
+**简体中文** · [English](README.en.md)
 
-Windows 上的 Electron 桌面协作与记忆工作台。仓库包含根目录的本机协作服务 `.local-worker\`、
-桌面源码 `desktop\`，以及根目录的安装与启动脚本。
+<p align="center"><img src="docs/readme/logo.png" width="76" height="76" alt="个人中台图标"></p>
 
-基于 MIT 许可的上游项目
-[multi-agent-collaboration](https://github.com/Gambler134201/multi-agent-collaboration) 开发，
-上游版权与许可见 [LICENSE](LICENSE)、[THIRD_PARTY.md](THIRD_PARTY.md)。
+# Model Desk Workbench · 个人中台 [![Tweet this](https://img.shields.io/badge/Tweet_this-111111?logo=x&logoColor=white)](https://twitter.com/intent/tweet?text=%E5%90%8C%E6%97%B6%E7%94%A8%20Codex%20%E5%92%8C%20OpenCode%20%E5%86%99%E4%BB%A3%E7%A0%81%E6%97%B6%EF%BC%8C%E6%88%91%E6%83%B3%E5%9C%A8%E4%B8%80%E4%B8%AA%E5%9C%B0%E6%96%B9%E7%9C%8B%E5%88%B0%E5%AE%83%E4%BB%AC%E6%94%B9%E4%BA%86%E4%BB%80%E4%B9%88%E3%80%82Model%20Desk%20Workbench%20%E6%8A%8A%E4%BB%BB%E5%8A%A1%E3%80%81Diff%E3%80%81%E9%A1%B9%E7%9B%AE%E8%AE%B0%E5%BF%86%E5%92%8C%20Token%20%E7%94%A8%E9%87%8F%E6%94%BE%E5%9C%A8%E5%90%8C%E4%B8%80%E4%B8%AA%20Windows%20%E5%B7%A5%E4%BD%9C%E5%8F%B0%E9%87%8C%E3%80%82&url=https%3A%2F%2Fgithub.com%2FKlika-Wong%2Fmodel-desk-workbench)
 
-## 定位与品质目标
+**在 Windows 上把一个项目交给多个 AI 协作。逐阶段验收代码，给接手的客户端共享项目决定，再从原生调用记录核对每项任务的用量。**
 
-这是个人在本机使用的二创原型：**不分发、不商用、不对外提供服务**。
+[![前端构建](https://github.com/Klika-Wong/model-desk-workbench/actions/workflows/frontend-build.yml/badge.svg?branch=main)](https://github.com/Klika-Wong/model-desk-workbench/actions/workflows/frontend-build.yml)
+[![界面版本](https://img.shields.io/github/package-json/v/Klika-Wong/model-desk-workbench?filename=%E5%BA%94%E7%94%A8%2F%E5%89%8D%E7%AB%AFv6%2Fpackage.json&label=UI)](应用/前端v6/package.json)
+[![Windows 10/11 x64 ZIP](https://img.shields.io/badge/Windows_10%2F11_x64-下载_ZIP-176B55)](https://github.com/Klika-Wong/model-desk-workbench/archive/refs/heads/main.zip)
+[![MIT License](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
 
-用途非商业，不等于品质可以凑合。界面完成度按成熟桌面软件的标准打磨——交互是否跟手、
-状态是否一致、动效会不会卡、空状态有没有交代清楚、键盘能否操作，都算功能的一部分，
-不因为「只是原型」就留毛边。功能范围仍受预览阶段限制，见下节。
+[下载 Windows ZIP](https://github.com/Klika-Wong/model-desk-workbench/archive/refs/heads/main.zip) · [快速开始](#快速开始) · [AI 接入手册](应用/协作核心/模型手册.md)
 
-仓库里的角色形象含仅限非商业使用的同人 / CC BY-NC-SA 素材，这类授权与本用途一致；
-若将来改变用途（公开发布、商用、分发），必须重新评估并替换，见
-[THIRD_PARTY.md](THIRD_PARTY.md)。
+![工作台演示：先读项目目标，再打开模型提交的任务，最后在变更审查中逐行核对 README](docs/readme/walkthrough.gif)
 
-## 开发状态：预览版，未成熟
+*约 10 秒，正式前端界面，使用示例任务和用量数据。*
 
-本版保留上游服务源码并加入桌面升级，但很多目标尚未完成，功能仍在变动，不保证稳定。
-本文和界面上的任何提示都不代表「功能已全部完成」。
+## 从提交到验收
 
-## 目前已具备
+模型完成一个阶段后，任务进入 `submitted`（交付待审）。在 **任务执行 → 变更审查** 打开 Diff，核对产物或复测后点击 **验收通过**，阶段才进入 `accepted`。如果复审后文件有改动，工作台会要求刷新并重新核对。所有前置阶段都通过后，下游阶段才解锁。启用 `auto_start` 时，工作台会启动就绪阶段。
 
-- 记忆空间、架构画布、拖动与工具栏折叠
-- 本地记忆检索、上下文预览、发送前确认
-- 真实的本机服务探测、显式选择项目、配置模型连接并派发任务
-- 任务的对话式动态与详情、小窗、托盘、深浅主题、本机壁纸、性能视图
+从项目连接器派发文件任务时，可以明确列出允许交付的文件。工作台记录每个文件的相对路径、大小和 SHA-256，在验收时重新计算。哪怕文件名相同，内容发生变化也会被发现。[阶段验收实现](应用/协作核心/v6_runner.py) · [文件证据校验](应用/协作核心/evidence.py)
 
-「模型与额度」已有统一列表、搜索筛选、账户快照与选择模型进入对话；复杂配置保留在「高级设置」内嵌面板。使用说明与限制见 [模型与额度](docs/MODELS_OVERVIEW.md)。
+## 换一个 AI 接手同一项目
 
-## 未完成 / 未验证
+**项目记忆（ContextStudio）** 让多个客户端共用已确认的项目决定，同时按客户端分别保存工作笔记。导入 Markdown 或 MDC 先进入 **待确认**。需要跨项目复用时，可分享已生效的条目，再从目标项目选择导入。
 
-- 主导软件内的原生跳转尚未打通
-- 实时多组讨论与互评
-- 闲时 7B 记忆提炼队列
-- 准确的每模型 GPU 归因
-- 可信的单 Agent / 多 Agent 节省百分比
-- 跨机器全新安装的验收
+新接手的客户端先调用 `workbench_project_brief` 读项目摘要，再用 `workbench_context_plan` 获取当前任务所需的资料，按版本读取。项目记忆保存在本机 `.workbench-memory/`。[记忆与上下文操作手册](应用/协作核心/模型手册.md)
 
-其他限制：
+## 看清用量，再估算协作收益
 
-- 桌面派发已交由服务端按内容和任务类型估算 Token；这仍是近似值，**不是实际账单或费用保证**。
-- 7B 测试只代表那一次任务，**不构成通用能力评分**。
-- 权限是应用层实现，**不是 OS 沙箱**；本地存储**不是加密存储**。
+**模型用量与网关 → 用量与明细 → 用量地图**（Usage Atlas）把本机 CLI 和桌面端的原生记录按项目、日期和模型展开。可以追到单次调用，查看宿主提供的输入、输出、缓存和耗时。采集器会识别重复事件。WorkBuddy ACP 的调用记入任务台账，Antigravity 的原生事件可关联到对应任务。[原生历史采集](应用/协作核心/v6_collector.py) · [用量地图](应用/协作核心/usage_atlas.py)
 
-## 模拟、桩测试与真实任务必须区分
+**任务执行 → 任务收益估算** 使用任务调用台账和同模型、目标相近的历史会话计算基线。至少有三条可比的 Token 用量样本，并且任务已经结束且用量齐全时，才显示相对历史中位数的节省估算。样本不足仍可查看已有调用和用量。[收益估算方法](应用/协作核心/benefits/estimate.py)
 
-- 界面里的演示/模拟数据不等于真实任务。
-- 自动化测试使用桩和 mock，不等于真实付费调用。
-- 「连接成功」不等于模型调用已验收。
-- 任务状态 `completed` 不等于 `accepted`（已交付 ≠ 已验收）。
+## 快速开始
 
-## 快速运行
+**Windows 10 或 11（64 位）**。下载上面的 ZIP，完整解压到可写目录，双击 **启动工作台.cmd**。首次启动需联网，启动器会准备 Python 3.12 和依赖。ZIP 已包含桌面界面。
 
-前提：Windows x64、PowerShell 7、Python 3.11+、Node 22.12+、pnpm 10.26+。Windows 自带的 PowerShell 5.1
-不支持启动脚本，请用 `pwsh`。在包含 `setup.ps1` 的目录中执行：
+习惯用 Git 的读者可以在 PowerShell 运行这三行。
 
 ```powershell
-pwsh -File ./setup.ps1 -Check          # 只读检查前提，不写文件
-pwsh -File ./setup.ps1                 # 创建虚拟环境并安装服务依赖
-pwsh -File ./打开模型工作台.ps1 -NoBrowser   # 启动本地服务，不打开浏览器
+git clone https://github.com/Klika-Wong/model-desk-workbench.git
+cd model-desk-workbench
+.\启动工作台.cmd
 ```
 
-另开一个终端启动桌面端：
+1. 在左栏 **工作目录** 旁点文件夹加号，选择至少已有一次提交的 Git 仓库根目录。如果需要直接在普通文件夹工作，派发前关闭 **Worktree 分支隔离**，执行端会写入该目录。
+2. 打开左栏底部的 **工作台设置 → 首次使用**，点击 **复制给我的 AI**，把接入指令交给已登录的本机客户端。重载客户端后，回到设置点击 **重新发现并检查接入回执**。
+3. 进入 **任务执行**，选择已配置的宿主和型号。第一条任务可以写「为这个项目补充一条启动说明，只改 README」。提交后点开任务，在 **变更审查** 查看 Diff，选择 **验收通过** 或填写原因并 **退回重做**。要把最终改动合回原分支，在最后一个阶段验收前勾选 **合并并清理隔离 Worktree**。
+
+复审后文件有改动时，先刷新变更再确认。若合并成功但清理受阻，解除锁定或关闭占用程序，再点 **重试清理**。
+
+**管理本机凭据与历史。** 在 **模型用量与网关 → 网关与代理 → 客户端 API Key** 选择 Gemini CLI 或 Claude Code，再选择已有来源或手动绑定。手动密钥由 Windows 随当前用户加密。打开 **工作台设置 → 历史与缓存** 可以查看各任务的缓存读写，预览过期记录，并为当前项目设置仅手动清理、每三个月清理、自定义天数或永不清理。
+
+## 使用与开发文档
+
+- [工作台功能与目录](应用/文档/工作台功能与目录.md)涵盖界面入口、项目 SQLite 数据位置和性能基准。
+- [AI Agent 操作手册](应用/协作核心/模型手册.md)说明各客户端如何接入 MCP、共享记忆和交接任务。
+- [V6 接口契约](应用/协作核心/v6_contract.md)供开发本地服务和桌面界面时查阅。
+
+<details>
+<summary>本机模型、记忆导入和网关设置</summary>
+
+各执行端沿用本机的安装、登录和额度设置。可在「记忆来源」选择已有 Markdown 或 MDC，导入后到「项目记忆 → 待确认」复核。用「登记其他 AI」可添加程序或记忆目录。跨项目复用时，先分享有效条目，再从目标项目导入。
+
+「全局 → 模型用量与网关 → 网关与网络代理」可为新派发的 CLI 任务选择系统代理、直连或本机 HTTP 代理。跟随系统时会合并环境变量和 Windows 手动代理的主机例外。需要直连的通配主机可在 `NO_PROXY` 逐项列出。
+
+只有「指定本机 HTTP 代理」需要填写有效端口（1–65535）。切回系统代理或直连后可直接保存，原有本机代理端口会保留。
+
+如需单独运行兼容 Anthropic Messages 的本机网关，先关闭桌面中已启用的网关并等端口释放，再双击 **启动模型网关.cmd**。它通过本机已配置的 WorkBuddy / Magpie 上游提供服务，按 Ctrl+C 关闭。接入后可分别核对端口连通、模型目录和实际推理结果。
+
+</details>
+
+<details>
+<summary>从源码构建与验证</summary>
+
+启动器优先使用本机 64 位 Python 3.12，也可下载便携运行时并校验 SHA-256。使用 Git 工作树功能需安装 Git。手动重建前端时需 Node.js 22 或更高版本。在仓库根目录运行以下命令。
 
 ```powershell
-cd desktop
-npm ci
-npm start
+py -3.12 -m venv .runtime/venv
+.runtime/venv/Scripts/python.exe -m pip install -r .runtime/requirements.lock
+npm.cmd --prefix 应用/前端v6 ci
+npm.cmd --prefix 应用/前端v6 run build
+.\启动工作台.cmd
 ```
 
-- `setup.ps1` 不会替你安装 Python、Node、pnpm、执行软件或模型，缺什么只会报出来。
-- 只体验本地界面时，可以不启动真实服务。
-- 环境变量、模型配置、退出与回退见 [docs/INSTALL.md](docs/INSTALL.md)。
-
-## 真实调用需要你自己准备
-
-工作台不带模型、账号或密钥。发出真实调用需要你：
-
-1. 自行安装并配置执行软件，按 INSTALL.md 用环境变量告知其位置；
-2. 在面板中填写自己的模型服务地址、模型 ID 和密钥（或环境变量名）；
-3. 显式选择要操作的项目；
-4. 自行确认协作开关与付费授权（默认关闭）。
-
-未完成这些，只能看到界面和模拟数据，不会有真实模型调用。
-
-## 验证命令
-
-在 `desktop` 目录内执行：
+运行后端与前端测试。
 
 ```powershell
-npm test
-npm run smoke
-npm run verify:ui
-npm run verify:pet
-npm run verify:main
+.runtime/venv/Scripts/python.exe -X utf8 -m unittest discover -s 应用/协作核心 -p test_v6_backend.py
+npm.cmd --prefix 应用/前端v6 test
 ```
 
-四层验证各管一段，别把它们当成一回事：`verify:ui` 用桩 preload，只验证界面逻辑；
-`verify:pet` 单独建桌宠窗口；`verify:main` 走「双击图标」那条真实启动分支（建主窗、拉托盘、
-关窗收进托盘、托盘恢复、退出停服务），运行时会在屏幕上短暂显示一次主窗和桌宠；
-`npm run smoke` 反而在建窗之前就返回，它验的是主进程里的数据与 IPC 链路，不验窗口。
-这些自动测试**不代表**真实付费调用，也**不代表**完整产品验收。
-本文不给出任何通过数量结论。
+</details>
 
-桌宠的表情与工具条图标、主界面侧栏导航图标、协作舱角色状态情绪标来自
-Fluent Emoji / Tabler Icons（均为 MIT），SVG 已随仓库自带，运行时不联网。
-在仓库根目录可离线核对文件完整性：
+## 反馈与 Star History
 
-```powershell
-node scripts/vendor-assets.cjs --check
-```
+欢迎在反馈里写下你使用的客户端、希望完成的任务，以及具体卡在哪一步。也可以从左栏底部的 **工作台设置 → 关于与反馈** 打开表单。
 
-逐文件的上游 commit、路径、SHA-256 与许可见 `desktop/assets/vendor/SOURCES.json` 和
-[THIRD_PARTY.md](THIRD_PARTY.md)。重新拉取用 `node scripts/vendor-assets.cjs`（需要系统 `curl`）。
+[报告 Bug](https://github.com/Klika-Wong/model-desk-workbench/issues/new?template=bug_report.yml) · [提出建议](https://github.com/Klika-Wong/model-desk-workbench/issues/new?template=feature_request.yml) · [查看已有反馈](https://github.com/Klika-Wong/model-desk-workbench/issues)
 
-根目录另有 `SOURCE-MANIFEST.json` 列出受跟踪源码的 SHA-256，用
-`python scripts/check_public_source.py` 核对，重建用 `node scripts/build-source-manifest.cjs`。
-清单按**规范化后的 LF 字节**计算（含 NUL 的二进制文件原样），生成端与校验端共用
-`desktop/source-manifest-bytes.cjs` 的规则，因此在 `core.autocrlf` 设置不同的机器上也能对上；
-`hashing` 字段声明了这条规则，旧格式清单会被明确报为「规则过旧」，不会误报成源码被改。
-
-改完桌面代码后，若本机桌面快捷方式指向的是另一份目录，需运行
-`node scripts/sync-to-runtime.cjs` 把 `desktop/` 同步过去（可先加 `--dry-run` 查看差异），
-再完全退出应用重新打开；只 push 到 GitHub 不会改变本机正在运行的实例。
-
-## 隐私
-
-发布清单排除了账户配置、密钥、任务记录、个人记忆及截图，本机专属模型编号和路径已替换为测试占位。通用模型名称仍会出现在适配代码和文档中。
-新增数据不会自动进入 Git，请自行检查提交内容。详见 [docs/PRIVACY.md](docs/PRIVACY.md)。
-
-## 进一步阅读
-
-[安装与配置](docs/INSTALL.md) · [隐私](docs/PRIVACY.md) · [架构](docs/ARCHITECTURE.md) ·
-[路线图](docs/ROADMAP.md) · [验证](docs/VALIDATION.md) · [功能入口与缺陷核对](docs/UI_FUNCTION_AUDIT.md)
+[![Model Desk Workbench 的 GitHub Star History](https://api.star-history.com/svg?repos=Klika-Wong/model-desk-workbench&type=Date)](https://www.star-history.com/#Klika-Wong/model-desk-workbench&Date)

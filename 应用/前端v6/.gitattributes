@@ -1,0 +1,4 @@
+# Vite embeds these exact bytes into the client bundle.
+src/assets/model-logos/LICENSE-lobe-icons text eol=lf
+# Preserve source newlines when Vite injects the entry and stylesheet.
+/index.html text eol=lf

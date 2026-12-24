@@ -1,0 +1,22 @@
+name: 报告程序问题
+description: 告诉作者如何复现工作台的错误
+title: "[Bug] "
+body:
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 如何复现
+      description: 从哪个页面开始？点击了什么？请隐去本机路径、账号和密钥。
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: 预期和实际结果
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 使用环境
+      placeholder: Windows 版本、下载日期或 Git 提交号

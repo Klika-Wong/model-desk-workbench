@@ -1,0 +1,7 @@
+{
+  "python": ".runtime/venv/Scripts/python.exe",
+  "core": "应用/协作核心",
+  "desktop": "应用/桌面程序",
+  "ui": "应用/前端v6",
+  "launcher": "启动工作台.cmd"
+}
