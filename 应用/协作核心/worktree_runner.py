@@ -381,7 +381,7 @@ def merge_task_branch(project, task_id, commit_message=None, *, verify_snapshot=
     return commit
 
 
-def _registered_task_worktree(repo, path, branch):
+def _registered_task_worktree(repo, path, branch, *, allow_locked=False):
     listing = _git(repo, "worktree", "list", "--porcelain", "-z").stdout
     match = None
     for record in listing.split("\0\0"):
@@ -393,7 +393,7 @@ def _registered_task_worktree(repo, path, branch):
             continue
         if match is not None or fields.get("branch") != "refs/heads/" + branch:
             raise WorktreeError("工作树登记与任务分支不符，请核对后再清理")
-        if "locked" in fields:
+        if "locked" in fields and not allow_locked:
             raise WorktreeError("工作树已锁定，请核对后再清理")
         match = fields
     return match

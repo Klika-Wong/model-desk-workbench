@@ -80,7 +80,8 @@ def run(store, selection, turn, cancel):
     try:
         hello = client.request("initialize", dict(protocolVersion=1, clientCapabilities={},
                                clientInfo=dict(name="personal-workbench", version="3.1")))
-        params = dict(cwd=root, mcpServers=[])
+        from mcp_center import acp
+        params = dict(cwd=root, mcpServers=acp(root, "workbuddy"))
         if turn.native:
             if not hello.get("agentCapabilities", {}).get("loadSession"):
                 raise ValueError("WorkBuddy 当前版本不支持恢复旧会话")
@@ -97,6 +98,8 @@ def run(store, selection, turn, cancel):
             if not any(opt.get("id") == key and opt.get("currentValue") == value for opt in reply.get("configOptions", [])):
                 raise ValueError("WorkBuddy 未确认本轮配置：" + key)
         def collect(update):
+            if update.get("sessionUpdate") in ("tool_call", "tool_call_update"):
+                turn.observe_tool(update)
             content = update.get("content") or {}
             if update.get("sessionUpdate") == "agent_message_chunk" and content.get("type") == "text":
                 turn.visible(content.get("text") or "")

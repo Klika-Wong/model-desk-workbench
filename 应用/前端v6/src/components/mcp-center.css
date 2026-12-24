@@ -1,0 +1,33 @@
+.mcp-center { max-width: 1280px; margin: 0 auto; padding: 20px 0 48px; }
+.mcp-center h2, .mcp-center h3, .mcp-center h4 { font-weight: 600; margin: 0; }
+.mcp-center h2 { font-size: 1.2rem; }
+.mcp-center h3 { font-size: 1rem; }
+.mcp-center h4 { font-size: .875rem; }
+.mcp-center p, .mcp-center small, .mcp-save span { color: color-mix(in srgb,var(--muted) 80%,var(--text)); overflow-wrap: anywhere; }
+.mcp-center p { margin: 6px 0; }
+.mcp-center [role="alert"] { color: color-mix(in srgb,var(--red) 70%,var(--text)); margin: 10px 0; }
+.mcp-center .mcp-note { border-left: 2px solid var(--amber); padding-left: 9px; color: var(--text); }
+.mcp-heading, .mcp-env, .mcp-hosts { display:flex; align-items:center; flex-wrap:wrap; gap:10px 18px; }
+.mcp-heading { justify-content:space-between; }
+.mcp-layout { display:grid; grid-template-columns: minmax(175px,22%) minmax(0,1fr); gap:24px; align-items:start; margin:16px 0 28px; border-block:1px solid var(--line); padding:18px 0; min-width:0; }
+.mcp-layout nav { display:grid; gap:6px; min-width:0; }
+.mcp-layout nav button { flex-direction:column; align-items:flex-start; white-space:normal; text-align:left; overflow-wrap:anywhere; padding:12px; gap:4px; min-width:0; }
+.mcp-layout nav button[aria-pressed=true] { background:var(--hover); border-left:3px solid var(--green); padding-left:10px; }
+.mcp-layout nav strong { max-width:100%; }
+.mcp-env { font-size:.75rem; padding-block:6px; }
+.mcp-detail>h4, .mcp-detail>.mcp-heading:not(:first-child) { margin-top:18px; }
+.mcp-hosts, .mcp-save { padding-block:10px; }
+.mcp-tools { margin-top:10px; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr)); gap:0 16px; max-height:330px; }
+.mcp-tools label { min-width:0; padding:9px 5px; border-bottom:1px solid var(--line); cursor:pointer; }
+.mcp-tools label:hover { background:var(--hover); }
+.mcp-tools small { margin-left:auto; flex:none; }
+.mcp-tools code { overflow-wrap:anywhere; }
+.mcp-center input[type=search] { width:144px; }
+.mcp-add { display:grid; gap:12px; max-width:680px; }
+.mcp-add label { display:grid; gap:4px; }
+.mcp-center table { text-align:left; width:100%; white-space:nowrap; margin-top:10px; }
+.mcp-center th,.mcp-center td { padding:9px; border-bottom:1px solid var(--line); }
+@media(max-width:950px) {
+  .mcp-layout { grid-template-columns:minmax(0,1fr); gap:16px; }
+  .mcp-layout nav { grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)); }
+}

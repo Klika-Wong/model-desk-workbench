@@ -51,7 +51,7 @@ class IndependentAcceptance(unittest.TestCase):
             task = controller.enqueue("MCP roundtrip", "Change VALUE", ["app.py"], ["VALUE is 2"])
             params = StdioServerParameters(command=sys.executable, args=[
                 str(Path(__file__).with_name("project_connector.py")),
-                "--project", str(root), "serve"], env={"PYTHONUTF8": "1"})
+                "--project", str(root), "serve"], env={"PYTHONUTF8": "1", "WORKBENCH_HOME": str(root)})
 
             async def scenario():
                 async with stdio_client(params) as (read, write):
@@ -67,10 +67,20 @@ class IndependentAcceptance(unittest.TestCase):
                             "workbench_magpie_image_status", "workbench_magpie_draw", "workbench_magpie_image_result",
                             "workbench_claim", "workbench_submit", "workbench_project_brief",
                             "workbench_context_plan", "workbench_context_read",
-                            "workbench_memory_search", "workbench_memory_propose", "workbench_memory_feed",
+                            "workbench_context_window", "workbench_reference_read",
+                            "workbench_knowledge_search", "workbench_memory_search", "workbench_memory_propose", "workbench_memory_feed",
                             "workbench_context_capture", "workbench_context_compress",
                             "workbench_context_search", "workbench_context_expand", "workbench_context_status",
                         })
+                        from knowledge_library import KnowledgeLibrary
+                        library = KnowledgeLibrary(root)
+                        library.dispatch("POST", "save", dict(title="Fixture", text="紫杉回执"))
+                        denied = await session.call_tool("workbench_knowledge_search", {"query":"回执"})
+                        self.assertTrue(denied.isError)
+                        library.dispatch("POST", "settings", dict(folder=str(root / "personal"), agentAccess=True, _project=str(root)))
+                        library.dispatch("POST", "save", dict(title="Fixture", text="紫杉回执"))
+                        found = payload(await session.call_tool("workbench_knowledge_search", {"query":"回执"}))
+                        self.assertIn("紫杉回执", found["sources"][0]["text"])
                         brief = payload(await session.call_tool("workbench_project_brief", {}))
                         self.assertEqual(brief["summary"], "Short context.")
                         self.assertNotIn("content", brief)

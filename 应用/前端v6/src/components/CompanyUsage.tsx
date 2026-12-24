@@ -1,3 +1,4 @@
+import { pollWhileVisible } from '../pollWhileVisible';
 import { uiError, uiText } from '../i18n';
 import { useEffect, useState } from 'react';
 import { number, request } from '../api/client';
@@ -17,20 +18,11 @@ export default function CompanyUsage() {
   const [report, setReport] = useState<Report>();
   const [error, setError] = useState('');
   useEffect(() => {
-    const controller = new AbortController();
-    let timer: number;
-    async function refresh() {
-      try {
-        const next = await request<Report>('/usage/companies/today', undefined, controller.signal);
-        if (!controller.signal.aborted) { setReport(next); setError(''); }
-      } catch (err) {
-        if (!controller.signal.aborted) setError((err as Error).message);
-      } finally {
-        if (!controller.signal.aborted) timer = window.setTimeout(refresh, 15000);
-      }
-    }
-    void refresh();
-    return () => { controller.abort(); window.clearTimeout(timer); };
+    return pollWhileVisible(async signal => {
+      const next = await request<Report>('/usage/companies/today', undefined, signal);
+      if (!signal.aborted) { setReport(next); setError(''); }
+      return 15000;
+    }, e => setError(e.message), 15000);
   }, []);
   return <section className="account-quota" aria-label={uiText("按模型所属公司统计")}>
     <header><h2>{uiText("今日模型调用")}</h2><small>{report?.day}{uiText(" · 本机 · UTC+8")}</small></header>

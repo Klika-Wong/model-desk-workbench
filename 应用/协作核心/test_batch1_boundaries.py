@@ -35,7 +35,11 @@ class Batch1Boundaries(unittest.TestCase):
                 return rows[0]["id"]
 
             entry_id = load_pending(self.root)
-            self.assertTrue(post("projects/select", path=str(other)).json()["ok"])
+            selected = post("projects/select", path=str(other)).json()
+            self.assertTrue(selected["ok"])
+            stale_read = client.get("/api/v6/memory?view=list")
+            self.assertEqual(stale_read.status_code, 409)
+            client.headers["X-WB-Project-Epoch"] = str(selected["project_epoch"])
             self.assertEqual(load_pending(other), entry_id)
             mutation = dict(action="confirm", entry_id=entry_id)
             stale = post("memory/mutate", project=str(self.root), **mutation)

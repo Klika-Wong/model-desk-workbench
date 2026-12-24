@@ -4,12 +4,15 @@ import { FileText, RefreshCw, Link2, PanelRightClose } from 'lucide-react';
 import { enc, request, readLocal, saveLocal } from '../api/client';
 import { useWorkbench } from '../store';
 
-import ProjectResources from './ProjectResources';
+import SaveToKnowledge from './SaveToKnowledge';
+const WorkspaceCatalog = lazy(() => import('./WorkspaceCatalog'));
+const PersonalKnowledge = lazy(() => import('./PersonalKnowledge'));
 import ProjectDocument from './ProjectDocument';
 import TaskBenefit from './TaskBenefit';
 import DialogueComparison from './DialogueComparison';
 
 const NativeTaskChat = lazy(() => import('./NativeTaskChat'));
+const ProjectResources = lazy(() => import('./ProjectResources'));
 const AntigravityChat = lazy(() => import('./AntigravityChat'));
 function CooperativeBenefits({project, selected, select, discuss, focusRequest}: {
   project: string; selected: string; select: (id: string) => void; discuss: (id: string) => void; focusRequest: number;
@@ -69,6 +72,8 @@ export default function WorkspaceHub({active, chatOpen, openChat, closeChat, ope
   function selectChatTask(id?: string) {
     if (id !== undefined) { setChatTask(id); saveLocal(chatKey, id); }
   }
+  const [previewName,setPreviewName] = useState('');
+  const [nativeInsert,setNativeInsert] = useState('');
   const [draft, setDraft] = useState('');
   const guideCtrl = useRef<AbortController | null>(null);
   useEffect(() => () => { guideCtrl.current?.abort(); }, [data?.active_project.path]);
@@ -109,7 +114,7 @@ export default function WorkspaceHub({active, chatOpen, openChat, closeChat, ope
           if (!controller.signal.aborted) setFiles(result.entries);
         } else {
           const result = await request<{content: string}>(`/workspace/source-read?id=${id}&path=${enc(file)}`, undefined, controller.signal);
-          if (!controller.signal.aborted) setPreview(result.content);
+          if (!controller.signal.aborted) { setPreview(result.content); setPreviewName(file); }
         }
       } catch (error) {
         if (!controller.signal.aborted) throw error;
@@ -125,10 +130,16 @@ export default function WorkspaceHub({active, chatOpen, openChat, closeChat, ope
     <div className="workspace-hub scroll" inert={narrow && chatOpen}>
     <div className="hub-heading"><div><h1>{data?.active_project.name || uiText('工作区')}</h1><p className="hub-path">{info?.project || uiText('选择一个本地工作目录')}</p></div>
       <div className="row wrap"><button onClick={() => void act(load)}><RefreshCw size={14}/>{uiText("刷新目录信息")}</button></div></div>
-    <nav className="hub-sections atlas-nav" aria-label={uiText("工作区内容")}>{['项目文档','项目资源','记录来源'].map(name =>
+    <nav className="hub-sections atlas-nav" aria-label={uiText("工作区内容")}>{['项目文档','文件与记忆','项目资源','记录来源'].map(name =>
       <button key={name} aria-pressed={section === name || (name === '项目文档' && section === '挂载资料')} onClick={() => { setSection(name); saveLocal(sectionKey, name); }}>{name === '项目文档' ? uiText('文档与挂载') : uiText(name)}</button>)}</nav>
+    {active && section === '文件与记忆' && data?.active_project.path && <Suspense fallback={<p>{uiText('正在读取…')}</p>}>
+      <WorkspaceCatalog key={data.active_project.path} openMemory={openMemory}/></Suspense>}
+    {section === '个人知识库' && <Suspense fallback={<p>{uiText('正在读取…')}</p>}><PersonalKnowledge
+      back={()=>{setSection('项目资源');saveLocal(sectionKey,'项目资源');}}
+      useText={text=>{ if (chatHost === 'antigravity') setDraft(v=>[v,text].filter(Boolean).join('\n\n'));
+        else setNativeInsert(text); openChat(); }}/></Suspense>}
     {section === '项目资源' && <div>
-    {data?.active_project.path && <ProjectResources key={data.active_project.path} view={resourceView} setView={setResourceView} project={data.active_project.path} openMemory={openMemory} openUsage={openUsage}/>}
+    {data?.active_project.path && <ProjectResources key={data.active_project.path} openKnowledge={()=>{setSection('个人知识库');saveLocal(sectionKey,'个人知识库');}} view={resourceView} setView={setResourceView} project={data.active_project.path} openMemory={openMemory} openUsage={openUsage}/>}
     {resourceView === 'tasks' && data?.active_project.path && <DialogueComparison key={data.active_project.path} project={data.active_project.path}/>}
     {resourceView === 'tasks' && data?.active_project.path && <CooperativeBenefits project={data.active_project.path} selected={resourceTask} select={setResourceTask} focusRequest={focusRequest}
       discuss={id => { selectChatTask(id); openChat(); }}/>}
@@ -140,7 +151,7 @@ export default function WorkspaceHub({active, chatOpen, openChat, closeChat, ope
     <div className="hub-reading" hidden={section !== '项目文档' && section !== '挂载资料'}>
       <section hidden={section !== '项目文档'} className="hub-document"><div className="section-heading"><h2><FileText size={18}/>{uiText("项目文档")}</h2>
         <button disabled={busy} onClick={() => void act(async () => { await request('/workspace/document', {}); await load(); }, '脚本已更新项目文档')}>{uiText("更新记录")}</button></div>
-        <p className="small muted">{info?.document.path}</p>
+        <p className="small muted" title={info?.document.path}>{info?.document.path?.startsWith(info.project) ? info.document.path.slice(info.project.length).replace(/^[\\/]/, '') : info?.document.path}</p>
         {info?.document?.content?.trim() ? <ProjectDocument content={info.document.content}/> :
           <p className="muted">{info ? uiText('还没有项目文档。点击「更新记录」生成当前项目的文档。') : uiText('正在读取项目文档…')}</p>}
       </section>
@@ -155,7 +166,7 @@ export default function WorkspaceHub({active, chatOpen, openChat, closeChat, ope
           {s.native_status && <p className="small muted">{s.native_status === 'registered' ? (uiText("OpenCode 原生引用：") + (s.alias)) : uiText('OpenCode 有现存 JSONC 配置，合并片段已写入 .workbench/opencode-reference.json。')}</p>}
         </article>)}</div>
         {selected && <div className="source-browser"><strong>{selected.name}{uiText(" / 原文件")}</strong><div className="source-files scroll">{files.map(f => <button key={f.path} disabled={f.archive} onClick={() => readSource(selected, f.path)}>{f.path}<span>{f.archive ? uiText('快照包') : `${f.size.toLocaleString(uiLocale())} B`}</span></button>)}</div>
-          {preview && <pre className="source-preview scroll select-text">{preview}</pre>}</div>}
+          {preview && <><SaveToKnowledge title={previewName} text={preview} source={selected.name+' / '+previewName}/><pre className="source-preview scroll select-text">{preview}</pre></>}</div>}
       </section>
     </div>
     <details hidden={section !== '项目文档'} className="hub-document" onToggle={e => {
@@ -184,7 +195,7 @@ export default function WorkspaceHub({active, chatOpen, openChat, closeChat, ope
       onKeyDown={e => { if (e.key === 'Escape' && !e.nativeEvent.isComposing) { e.stopPropagation(); returnToReading(); } }}>
       <div className="project-chat-heading"><select aria-label={uiText("对话宿主")} value={chatHost} onChange={e => { setChatHost(e.target.value); saveLocal(chatKey + ':host', e.target.value); }}>
         <option value="antigravity">Antigravity</option><option value="codex">Codex</option><option value="workbuddy">WorkBuddy</option><option value="opencode">OpenCode</option><option value="claude">Claude Code</option><option value="gemini">Gemini CLI</option></select><button onClick={returnToReading}><PanelRightClose size={15}/>{uiText("返回阅读")}</button></div>
-      <Suspense fallback={<p role="status">{uiText("正在打开对话…")}</p>}>{chatHost !== 'antigravity' ? <NativeTaskChat key={chatHost} host={chatHost} project={data.active_project.path} task={chatTask || ''} select={selectChatTask} entries={data.pool.entries} active={active}/> : <AntigravityChat active={active} project={data.active_project.path} openQuota={openQuota}
+      <Suspense fallback={<p role="status">{uiText("正在打开对话…")}</p>}>{chatHost !== 'antigravity' ? <NativeTaskChat insert={nativeInsert} consumed={()=>setNativeInsert('')} key={chatHost} host={chatHost} project={data.active_project.path} task={chatTask || ''} select={selectChatTask} entries={data.pool.entries} active={active}/> : <AntigravityChat active={active} project={data.active_project.path} openQuota={openQuota}
         selectedTask={chatTask} selectTask={selectChatTask} showTask={showTask} input={draft} setInput={setDraft}/>}</Suspense>
     </aside>}
   </div>;

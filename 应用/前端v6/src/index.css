@@ -344,3 +344,20 @@ html[data-theme="light"] .mission { --amber:#805617; --green:#186949; --muted:#5
   @keyframes workbench-reveal { from { opacity:.7; transform:translateY(2px); } to { opacity:1; transform:none; } }
 }
 @media (max-width:1079px) { .rail-scope > strong { font-size:0.625rem; margin:0 0 4px; text-align:center; } }
+
+/* Keep the running state legible on a selected row in the dark theme. */
+[data-theme="dark"] .task-item.selected .badge.status-running { color:#99c3ff; }
+.studio .canvas-main:has(> .memory-table):not([hidden]) { display:flex; flex-direction:column; }
+.studio .canvas-main:has(> .memory-table) .canvas-toolbar {
+  position:relative; inset:auto; flex:none; margin:14px 10px 8px; flex-wrap:wrap;
+}
+.studio .memory-table { flex:1; min-height:0; height:auto; padding:0 16px; }
+.studio .memory-table td:first-child { overflow-wrap:anywhere; }
+.studio .memory-table thead th { top:0; }
+.studio .memory-table + .canvas-footer {
+  position:static; flex:none; padding:8px 0; margin:0 16px; background:var(--bg); pointer-events:auto;
+}
+.studio .studio-layers button:only-child { white-space:normal; overflow-wrap:anywhere; }
+@media (max-width:980px) {
+  .studio:has(.memory-table) .context-drawer { position:relative; max-width:46%; }
+}

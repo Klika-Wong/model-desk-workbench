@@ -3,6 +3,8 @@ from datetime import datetime
 from itertools import chain
 import json
 
+from call_ledger import apply_usage_corrections, undispatched
+
 
 def call_tokens(result):
     values = {}
@@ -19,10 +21,16 @@ def call_tokens(result):
     return None
 
 
+def measured_result(row):
+    """Use the same correction rules as the ledger and usage map."""
+    return apply_usage_corrections(json.loads(row["result"] or "{}"),
+                                   row["additional_native_usage"], row["resume_baseline"])
+
+
 def record_total(rows):
     total = None
     for row in rows:
-        amount = call_tokens(json.loads(row["result"] or "{}"))
+        amount = call_tokens(measured_result(row))
         if amount is None:
             return None
         total = (total or 0) + amount
@@ -32,11 +40,13 @@ def record_total(rows):
 def task_calls(db, run_id, connector):
     # Binary range includes exactly the IDs beginning with run_id + ":".
     task = "json_extract(metadata,'$.task_id')"
-    yield from db.execute(f"""SELECT id,metadata,result,recorded_at FROM call_records
+    yield from db.execute(f"""SELECT id,metadata,result,recorded_at,additional_native_usage,resume_baseline
+        FROM dialogue_measured_calls
         WHERE {task}=? OR ({task}>=? AND {task}<?)""", (run_id, run_id + ":", run_id + ";"))
     if connector:
-        yield from db.execute(f"""SELECT c.id,c.metadata,c.result,c.recorded_at FROM agy_turns t
-            JOIN agy_turn_calls l ON l.turn_id=t.id JOIN call_records c ON c.id=l.call_id
+        yield from db.execute(f"""SELECT c.id,c.metadata,c.result,c.recorded_at,
+               c.additional_native_usage,c.resume_baseline FROM agy_turns t
+            JOIN agy_turn_calls l ON l.turn_id=t.id JOIN dialogue_measured_calls c ON c.id=l.call_id
             WHERE t.task_id=? AND {task}!=? AND ({task}<? OR {task}>=?)""",
             (run_id, run_id, run_id + ":", run_id + ";"))
 
@@ -48,13 +58,18 @@ def summarize_calls(db, run_id, stages, connector):
     earliest = None
     for row in task_calls(db, run_id, connector):
         unchecked.discard(row["id"])
+        result = measured_result(row)
+        if undispatched(result):
+            continue
         if connector:
             stamp = datetime.fromisoformat(row["recorded_at"].replace("Z", "+00:00"))
             if earliest is None or stamp < earliest:
                 earliest = stamp
         meta = json.loads(row["metadata"])
-        result = json.loads(row["result"] or "{}")
-        applied = result.get("applied_config")
+        # A V6 row identifies a physical attempt. The route's final selection
+        # is shared across attempts and only labels a logical call.
+        physical = meta.get("record_origin") == "instrumented" and meta.get("usage_profile") == "v6-native-stream"
+        applied = None if physical else result.get("applied_config")
         applied = applied if isinstance(applied, dict) else {}
         host, model = applied.get("host"), applied.get("model")
         host = host if isinstance(host, str) and host else meta["agent"]

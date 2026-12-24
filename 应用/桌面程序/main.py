@@ -12,7 +12,7 @@ for p in (str(APP_DIR), str(CORE_DIR)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from PySide6.QtCore import QEvent, QSettings, Qt, QThread, QTimer  # noqa: E402
+from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QThread, QTimer  # noqa: E402
 from PySide6.QtGui import QIcon, QKeySequence, QShortcut  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
@@ -821,10 +821,6 @@ class WorkbenchMainWindow(QMainWindow):
             event.ignore()
             return
         jobs = self.findChildren(QThread)
-        if not self._close_retry.isActive():
-            for job in jobs:
-                if isinstance(job, (MemoryQueryJob, WorkspaceScanJob)) and job.isRunning():
-                    job.wait(3000)
         if any(job.isRunning() for job in jobs):
             self.statusBar().showMessage("正在等待后台任务结束后关闭")
             if not self._close_retry.isActive():
@@ -833,6 +829,35 @@ class WorkbenchMainWindow(QMainWindow):
             return
         self._close_retry.stop()
         super().closeEvent(event)
+
+
+class WorkerExitGuard(QObject):
+    """Keep the widgets and their queued completion slots alive during app.quit()."""
+    def __init__(self, app):
+        super().__init__(app)
+        self.app = app
+        self.retry = QTimer(self)
+        self.retry.setSingleShot(True)
+        self.retry.setInterval(100)
+        self.retry.timeout.connect(app.quit)
+        app.installEventFilter(self)
+
+    def workers(self):
+        # Only application jobs. WebEngine owns its internal threads.
+        kinds = {"WorkspaceScanJob", "MemoryQueryJob", "StageJob", "SingleRunJob",
+                 "WebSingleRunJob", "WebStageRunJob"}
+        for window in self.app.topLevelWidgets():
+            for job in window.findChildren(QThread):
+                if type(job).__name__ in kinds and job.isRunning():
+                    yield job
+
+    def eventFilter(self, obj, event):
+        if obj is self.app and event.type() == QEvent.Type.Quit and any(self.workers()):
+            event.ignore()
+            if not self.retry.isActive():
+                self.retry.start()
+            return True
+        return False
 
 
 def main(start_services=None) -> int:
@@ -891,8 +916,14 @@ def main(start_services=None) -> int:
         activation = WindowActivation(win)
         notifier = QWinEventNotifier(VoidPtr(int(wake_event)), activation)
         notifier.activated.connect(activation.restore)
+    guard = WorkerExitGuard(app)
     win.show()
-    return app.exec()
+    result = app.exec()
+    # exit(code) can skip the Quit event. Parent widgets must outlive their jobs.
+    app.removeEventFilter(guard)
+    for job in guard.workers():
+        job.wait()
+    return result
 
 
 if __name__ == "__main__":

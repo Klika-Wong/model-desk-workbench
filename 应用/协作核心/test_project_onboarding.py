@@ -29,6 +29,7 @@ class Onboarding(unittest.TestCase):
                 def select():
                     r = client.post("/api/v6/projects/select", headers=headers, json=dict(path=str(project)))
                     self.assertEqual(r.status_code, 200, r.text)
+                    headers["X-WB-Project-Epoch"] = str(r.json()["project_epoch"])
                     return r.json()["clients"]
                 self.assertEqual(set(select().values()), {"configured"})
                 path = project / ".codex/config.toml"

@@ -1,3 +1,4 @@
+import { pollWhileVisible } from '../pollWhileVisible';
 import { uiError, uiText, uiLocale } from '../i18n';
 import { useEffect, useState } from 'react';
 import QuotaReading from './QuotaReading';
@@ -14,28 +15,19 @@ export default function AntigravityQuota() {
   const [busy, setBusy] = useState(true);
   const [revision, setRevision] = useState(0);
   useEffect(() => {
-    const controller = new AbortController();
-    let pending = false;
-    async function refresh() {
-      if (pending) return;
-      pending = true;
+    return pollWhileVisible(async signal => {
       setBusy(true);
       try {
-        const next = await request<Quota>('/usage/antigravity-quota', undefined, controller.signal);
-        if (!controller.signal.aborted) {
+        const next = await request<Quota>('/usage/antigravity-quota', undefined, signal);
+        if (!signal.aborted) {
           setQuota(next);
           if (next.refreshed_at) setLastSuccess(next.refreshed_at);
         }
-      } catch {
-        if (!controller.signal.aborted) setQuota({ groups: [], refreshed_at: null, error: '额度服务未连接，请重试。' });
       } finally {
-        pending = false;
-        if (!controller.signal.aborted) setBusy(false);
+        if (!signal.aborted) setBusy(false);
       }
-    }
-    void refresh();
-    const timer = window.setInterval(() => { if (!document.hidden) void refresh(); }, 60000);
-    return () => { controller.abort(); window.clearInterval(timer); };
+      return 60000;
+    }, () => setQuota({ groups: [], refreshed_at: null, error: '额度服务未连接，请重试。' }), 60000);
   }, [revision]);
   return <section className="account-quota" aria-labelledby="account-quota-title">
     <header><h2 id="account-quota-title">{uiText("客户端账号额度")}</h2>

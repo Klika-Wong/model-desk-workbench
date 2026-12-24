@@ -5,14 +5,15 @@ import json
 import subprocess
 from pathlib import Path
 
-from v6_store import V6Store, safe_relative
+from v6_store import V6Store
+from task_policy import task_root, artifact
 import worktree_runner
 
 
 def inspect_artifacts(root, paths):
     result = {}
     for rel in dict.fromkeys(paths):
-        target = safe_relative(root, rel)
+        target = artifact(root, rel)
         if not target.is_file():
             raise ValueError(f"预期产物不存在：{rel}")
         with target.open("rb") as handle:
@@ -34,7 +35,7 @@ def report(project, run_id, stage_id):
     store = V6Store(project)
     run = store.get_run(run_id)
     stage = next(s for s in run["stages"] if s["stage_id"] == stage_id)
-    root = Path(run["worktree_path"] or store.project)
+    root = task_root(store.project, run, executing=not run.get("worktree_closed"))
     records = stage.get("recovery_log", [])
     saved = (stage.get("acceptance_receipt") or {}).get("artifacts")
     if saved is None:

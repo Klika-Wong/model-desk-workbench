@@ -1,3 +1,4 @@
+import { pollWhileVisible } from '../pollWhileVisible';
 import { useEffect, useState } from 'react';
 import { request } from '../api/client';
 import { uiError, uiText, uiLocale } from '../i18n';
@@ -13,18 +14,12 @@ export default function HostQuotas({revision}:{revision:number}) {
   const [error,setError] = useState('');
   useEffect(() => {
     if (!project) return;
-    const ctrl = new AbortController();
-    let timer:number;
     setResult({}); setError('');
-    async function refresh() {
-      try {
-        const next = await request<Record<string,Observation | null>>('/usage/account-limits?project='+encodeURIComponent(project!),undefined,ctrl.signal);
-        if (!ctrl.signal.aborted) {setResult(next); setError('');}
-      } catch (e) {if (!ctrl.signal.aborted) setError((e as Error).message);}
-      if (!ctrl.signal.aborted) timer=window.setTimeout(refresh,60000);
-    }
-    void refresh();
-    return () => {ctrl.abort(); window.clearTimeout(timer);};
+    return pollWhileVisible(async signal => {
+      const next = await request<Record<string,Observation | null>>('/usage/account-limits?project='+encodeURIComponent(project),undefined,signal);
+      if (!signal.aborted) { setResult(next); setError(''); }
+      return 60000;
+    }, e => setError(e.message), 60000);
   },[project,revision]);
   return <><table className="native-table host-quotas"><thead><tr><th>{uiText('客户端')}</th><th>{uiText('账号额度')}</th><th>{uiText('来源 / 观测时间')}</th></tr></thead>
     <tbody>{Object.entries(data?.hosts || {}).map(([id,host]) => {

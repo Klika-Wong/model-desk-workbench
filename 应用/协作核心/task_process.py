@@ -84,28 +84,54 @@ def _stop_job_members(job):
 
 class TaskProcess(subprocess.Popen):
     """On Windows assign the suspended CLI and its descendants to a private job."""
-    def __init__(self, args, **kwargs):
+    def __init__(self, args, *, task_attempt=None, **kwargs):
+        self.task_attempt = task_attempt
         if os.name != "nt":
             super().__init__(args, **kwargs)
             return
         import win32job
+        if task_attempt is not None:
+            import memory_guard
+            memory_guard.admit()
         job = win32job.CreateJobObject(None, "")
         started = False
         try:
             info_class = win32job.JobObjectExtendedLimitInformation
             info = win32job.QueryInformationJobObject(job, info_class)
             info["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if task_attempt is not None:
+                from task_policy import apply_limits
+                cpu_percent = apply_limits(job, info, task_attempt.values)
             win32job.SetInformationJobObject(job, info_class, info)
             kwargs["creationflags"] = kwargs.get("creationflags", 0) | 0x00000004  # CREATE_SUSPENDED
             super().__init__(args, **kwargs)
             started = True
             win32job.AssignProcessToJobObject(job, int(self._handle))
+            self.task_stats = {"pid": self.pid}
+            if task_attempt is not None:
+                applied = win32job.QueryInformationJobObject(job, info_class)
+                self.task_stats.update(cpu_percent=cpu_percent, memory_mb=applied["JobMemoryLimit"] // (1024*1024),
+                                       processes=applied["BasicLimitInformation"]["ActiveProcessLimit"])
+                if any(self.task_stats[k] != task_attempt.values[k] for k in ("memory_mb", "processes")):
+                    raise RuntimeError("任务限额未生效，未启动执行端")
             _resume_initial_thread(self.pid)
             # Descendants may still hold pipes even after their parent exits.
             # Waiting here is independent of communicate() and stream readers.
             def reap():
                 try:
-                    self.wait()
+                    try:
+                        if task_attempt is not None:
+                            memory_guard.supervise(self, task_attempt.values["seconds"])
+                        else:
+                            self.wait()
+                    except subprocess.TimeoutExpired:
+                        self.task_stats["timeout"] = True
+                        self.kill()
+                        self.wait(timeout=5)
+                    self.task_stats["exit_code"] = self.returncode
+                    if task_attempt is not None:
+                        peak = win32job.QueryInformationJobObject(job, info_class)["PeakJobMemoryUsed"]
+                        self.task_stats["peak_bytes"] = peak
                     # TerminateJobObject is asynchronous. Wait for descendants
                     # before reporting explicit stop complete to worktree cleanup.
                     accounting = win32job.JobObjectBasicAccountingInformation
@@ -118,6 +144,8 @@ class TaskProcess(subprocess.Popen):
             self._reap_error = None
             self._reaper = threading.Thread(target=reap, daemon=True)
             self._reaper.start()
+            if task_attempt is not None:
+                task_attempt.processes.append(self)
         except BaseException:
             job.Close()
             if started:

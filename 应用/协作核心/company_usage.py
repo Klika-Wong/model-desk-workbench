@@ -1,4 +1,5 @@
 """Read native host meters without retaining prompts, responses or credentials."""
+from concurrent.futures import Future
 from contextlib import closing
 from datetime import date, datetime, time, timedelta
 from typing import NamedTuple
@@ -68,11 +69,17 @@ def amount(value):
     return value if type(value) in (int, float) and math.isfinite(value) and value >= 0 else None
 
 
-def read_file(path, host):
+# Match only the outer event in a native envelope. A compacted history can span MBs.
+_COMPACTED = re.compile(rb'^\s*\{\s*(?:"timestamp"\s*:\s*"[^"]*"\s*,\s*)?(?:"ordinal"\s*:\s*\d+\s*,\s*)?"type"\s*:\s*"compacted"')
+
+
+def read_file(path, host, start=None, end=None):
     rows = {}
     sid = path.parent.name if host != "AntiGravity" else path.parents[2].name
     model = ""
     previous = None
+    guardian_history = False
+    inherited_compaction = False
     claude_requests = {}
     claude_with_responses = set()
     project = ""
@@ -86,7 +93,11 @@ def read_file(path, host):
     def add(identity, stamp, label, inp, out, cache=None, reasoning=None, fee=None, unit=""):
         dt = timestamp(stamp)
         if identity is not None and dt:
-            rows[(host, sid, str(identity))] = Reading(dt, project, str(label or "未知型号"), counter(inp), counter(out),
+            key = (host, sid, str(identity))
+            if (start is not None and dt < start) or (end is not None and dt >= end):
+                rows.pop(key, None)
+                return
+            rows[key] = Reading(dt, project, str(label or "未知型号"), counter(inp), counter(out),
                                                        counter(cache), counter(reasoning), amount=amount(fee), unit=unit)
 
     with path.open("rb") as stream:
@@ -96,10 +107,19 @@ def read_file(path, host):
             records = doc.get("messages", [])
         else:
             def records_from_stream():
-                for raw in stream:
-                    if host == "Codex" and not any(key in raw[:2400] for key in
-                            (b'"token_count"', b'"turn_context"', b'"session_meta"')):
+                while raw := stream.readline(2400):
+                    compacted = guardian_history and b'"compacted"' in raw and _COMPACTED.match(raw)
+                    if compacted or (host == "Codex" and not (
+                            b'"token_count"' in raw or b'"turn_context"' in raw or b'"session_meta"' in raw
+                            or (guardian_history and (b'"task_started"' in raw or b'"compacted"' in raw)))):
+                        # Discard long conversation bodies without allocating the whole line.
+                        while raw and not raw.endswith(b"\n"):
+                            raw = stream.readline(65536)
+                        if compacted and raw.endswith(b"\n"):
+                            yield {"type": "compacted"}
                         continue
+                    if not raw.endswith(b"\n"):
+                        raw += stream.readline()
                     if not raw.strip():
                         continue
                     try:
@@ -119,6 +139,13 @@ def read_file(path, host):
                     project = data.get("cwd") or project
                     sid = data.get("id") or path.stem
                     model = data.get("model") or ""
+                    guardian_history = (data.get("source") == {"subagent": {"other": "guardian"}}
+                                        and "subagent_history_start_ordinal" in data)
+                    inherited_compaction = False
+                elif guardian_history and kind == "compacted":
+                    inherited_compaction = True
+                elif guardian_history and kind == "event_msg" and data.get("type") == "task_started":
+                    guardian_history = inherited_compaction = False
                 elif kind == "turn_context":
                     project = data.get("cwd") or project
                     model = data.get("model") or model
@@ -126,6 +153,11 @@ def read_file(path, host):
                     info = data.get("info") or {}
                     total = info.get("total_token_usage") or {}
                     last = info.get("last_token_usage") or {}
+                    # Forked approval histories replay a meter snapshot before the first task.
+                    # Keep its cumulative baseline, but never count that history as new work.
+                    if inherited_compaction and total and last:
+                        previous = total
+                        continue
                     if not (total or last) or (total and previous == total):
                         continue
                     def delta(metric):
@@ -179,7 +211,8 @@ def read_file(path, host):
                         u.get("inputTokens", raw.get("prompt_tokens")), u.get("outputTokens", raw.get("completion_tokens")),
                         raw.get("cache_read_input_tokens"), raw.get("completion_thinking_tokens"), raw.get("credit"), "WorkBuddy 积分")
     for key, reading in claude_requests.items():
-        if key[1] not in claude_with_responses and reading.stamp:
+        if (key[1] not in claude_with_responses and reading.stamp
+                and (start is None or reading.stamp >= start) and (end is None or reading.stamp < end)):
             rows[key] = reading if reading.project else reading._replace(project=project)
     return rows
 
@@ -256,18 +289,39 @@ class CompanyUsage:
         self.home = Path(home or Path.home())
         self.codex = Path(codex_root or Path(os.environ.get("CODEX_HOME") or self.home / ".codex") / "sessions")
         self.files = {}
+        self._file_range = None
         self.agy_files = {}
         self.lock = threading.Lock()
+        self._pending_lock = threading.Lock()
+        self._pending = {}
 
     def today(self, day=None):
-        with self.lock:
-            selected = day or datetime.now(ZONE).date()
-            rows, errors = self._records(selected, selected + timedelta(days=1))
-            return self._summary(rows, errors, selected)
+        # The tray and the usage page can request the same scan concurrently.
+        selected = day or datetime.now(ZONE).date()
+        with self._pending_lock:
+            pending = self._pending.get(selected)
+            if pending is None:
+                self._pending[selected] = future = Future()
+        if pending is not None:
+            return pending.result()
+        try:
+            with self.lock:
+                rows, errors = self._records(selected, selected + timedelta(days=1))
+                result = self._summary(rows, errors, selected)
+        except BaseException as exc:
+            future.set_exception(exc)
+            raise
+        else:
+            future.set_result(result)
+            return result
+        finally:
+            with self._pending_lock:
+                del self._pending[selected]
 
     def native_generations(self, errors):
         plugin = self.home / ".gemini/config/plugins/agy-powertools/lib"
         if not (plugin / "analytics.mjs").is_file():
+            self.agy_files.clear()
             return {}
         databases = {}
         for name in ("antigravity", "antigravity-cli"):
@@ -282,7 +336,11 @@ class CompanyUsage:
                     except FileNotFoundError:
                         signatures.append(None)
                 databases[path] = tuple(signatures)
-        changed = [p for p, sig in databases.items() if self.agy_files.get(p, (None,))[0] != sig]
+        # A stale cache entry would hide a valid transcript when readDatabase fails.
+        for path, (signature, _) in list(self.agy_files.items()):
+            if databases.get(path) != signature:
+                del self.agy_files[path]
+        changed = [p for p in databases if p not in self.agy_files]
         if changed:
             output = subprocess.run(["node", str(Path(__file__).with_name("agy_meter.mjs")), str(plugin)],
                 input=json.dumps([str(p) for p in changed]), capture_output=True, encoding="utf-8", timeout=90,
@@ -303,6 +361,11 @@ class CompanyUsage:
     def _records(self, first, until):
         start = datetime.combine(first, time.min, ZONE)
         end = datetime.combine(until, time.min, ZONE)
+        if self._file_range is None or not (self._file_range[0] <= start and end <= self._file_range[1]):
+            self.files.clear()
+            self._file_range = (start, end)
+        cache_start, cache_end = self._file_range
+        seen = set()
         home = self.home
         sources = [
             ("Codex", self.codex, "*/*/*/*.jsonl"),
@@ -341,6 +404,7 @@ class CompanyUsage:
             try:
                 if not archive.is_file():
                     continue
+                seen.add(archive)
                 _unlinked(archive)
                 st = archive.stat()
                 signature = (st.st_ino, st.st_size, st.st_mtime_ns)
@@ -356,6 +420,7 @@ class CompanyUsage:
                             counter(e.get("outputTokens")), counter(e.get("cacheReadTokens")),
                             counter(e.get("thinkingTokens")), counter(e.get("durationMs")),
                             outcome={"success":"完成","error":"失败"}.get(e.get("status"),"已记录"))
+                    readings = {key: row for key, row in readings.items() if cache_start <= row.stamp < cache_end}
                     saved = self.files[archive] = (signature, readings)
                 for (sid, rid), reading in saved[1].items():
                     if sid not in covered and start <= reading.stamp < end:
@@ -379,13 +444,14 @@ class CompanyUsage:
                         continue
                     if path.suffix not in (".json", ".jsonl"):
                         continue
+                    seen.add(path)
                     try:
                         st = path.stat()
                         signature = (st.st_ino, st.st_size, st.st_mtime_ns)
                         saved = self.files.get(path)
                         if not saved or saved[0] != signature:
                             _unlinked(path)
-                            saved = (signature, read_file(path, host))
+                            saved = (signature, read_file(path, host, cache_start, cache_end))
                         self.files[path] = saved
                         for key, reading in saved[1].items():
                             if host == "AntiGravity" and (key[1], reading.stamp.date()) in archive_sessions:
@@ -426,6 +492,8 @@ class CompanyUsage:
                         rows["工作台本地执行", str(path), rid] = Reading(timestamp(stamp),root["path"],model or "未知型号", obs.get("input_tokens"), obs.get("output_tokens"))
             except (OSError, ValueError, sqlite3.Error):
                 errors.add("工作台本地执行")
+        for path in self.files.keys() - seen:
+            del self.files[path]
         return rows, errors
 
     def _summary(self, rows, errors, day):

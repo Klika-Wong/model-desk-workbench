@@ -7,10 +7,18 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import threading
 import time
+from uuid import uuid4
+
+
+READ_LEASE_SECONDS = 900
+_READ_PATH_KEYS = ("Path", "path", "file_path", "AbsolutePath", "TargetFile")
+_READ_RANGE_KEYS = frozenset({"StartLine", "EndLine", "ByteOffset", "line", "limit"})
+_ACTIVE_TASK_STATES = frozenset({"queued", "running", "review", "blocked"})
 
 
 def executable():
@@ -73,6 +81,15 @@ class AntigravityChat:
         self.project_token = None
         self.scoped = False
         self.network_route = "workbench"
+        self.turn_start = 0
+        self.setup_id = uuid4().hex
+        self.setup_started = time.time()
+        self.conn_id = ""
+        self.mcp_revisions = None
+        self._pending_tools = {}
+        self.activity = None
+        self.grant = None
+        self.read_grant = None
 
     @staticmethod
     def initial():
@@ -82,9 +99,359 @@ class AntigravityChat:
         with self.lock:
             return self.state["phase"] in ("running", "cancelling")
 
-    def snapshot(self):
+    def _binding(self):
+        return (self.project, self.workdir, self.session, self.topic, self.activity["turn"] if self.activity else None)
+
+    def _read_binding(self):
+        return (self.project, self.workdir, self.session, self.topic, self.state["model"],
+                self.conn_id, self.scoped, (self.mcp_revisions or {}).get("ledger_antigravity"))
+
+    def _bound_task_spec(self):
+        if not self.store or not isinstance(self.topic, str) or not self.topic or self.topic == "project":
+            return None
+        try:
+            spec = self.store.ledger.exchange.get(self.topic)
+        except Exception:
+            return None
+        if not isinstance(spec, dict) or spec.get("state") not in _ACTIVE_TASK_STATES:
+            return None
+        return spec
+
+    def _ledger_grant_revision(self):
+        if self.scoped:
+            return ""
+        from ledger_route import ledger_binding
+        binding = ledger_binding(self.project, "antigravity", cwd=self.workdir)
+        if not binding or not binding.get("revision"):
+            return ""
+        # Keep the live revision even when it differs from the native session's snapshot.
+        # A mismatched binding must never look like an absent binding.
+        return binding["revision"]
+
+    def active_read_grant(self):
         with self.lock:
-            return dict(copy.deepcopy(self.state), session=self.session, topic=self.topic, project=self.project, workdir=self.workdir, scoped=self.scoped, network_route=self.network_route,
+            rg = self.read_grant
+            if not rg:
+                return None
+            if (not self.session or self.scoped or self.state["phase"] in ("offline", "error")
+                    or (self.proc is not None and self.proc.poll() is not None)):
+                self.read_grant = None
+                return None
+            from windows_project_scope import required
+            if required(self.project, self.workdir):
+                self.read_grant = None
+                return None
+            now_mono = time.monotonic()
+            if (now_mono >= rg["deadline"] or rg["binding"] != self._read_binding()
+                    or rg["ledger_revision"] != self._ledger_grant_revision()
+                    or not self._bound_task_spec()):
+                self.read_grant = None
+                return None
+            remaining = max(1, int(rg["deadline"] - now_mono + 0.999))
+            return dict(rg, remaining_seconds=remaining)
+
+    def idle_read_activity(self):
+        with self.lock:
+            rg = self.active_read_grant()
+            if not rg:
+                return None
+            base = self.activity or {}
+            return dict(
+                turn=base.get("turn") or rg["turn"],
+                host="Antigravity",
+                topic=self.topic,
+                model=self.state["model"],
+                task_title=base.get("task_title") or rg.get("task_title") or "",
+                started=rg["started"],
+                ended=base.get("ended") or rg["started"],
+                status="idle_read_lease",
+                automatic=base.get("automatic", 0),
+                project=self.project,
+                session=self.session,
+                workdir=self.workdir,
+                granted=False,
+                read_granted=True,
+                read_expires_at=rg["expires_at"],
+                read_remaining_seconds=rg["remaining_seconds"],
+                read_automatic=rg["automatic"],
+                waiting=len(self.state["permissions"]),
+                steps=[],
+                omitted=False,
+            )
+
+    def _prove_readonly_ledger_call(self, tool, *, expected_ledger_rev=None):
+        if not isinstance(tool, dict):
+            return False
+        if tool.get("kind") not in (None, "read", "other", "search"):
+            return False
+        if tool.get("content") not in (None, []) or tool.get("locations") not in (None, []):
+            return False
+        try:
+            if Path(self.workdir).resolve() != Path(self.project).resolve():
+                return False
+        except (OSError, RuntimeError, ValueError):
+            return False
+        raw_input = tool.get("rawInput")
+        if not isinstance(raw_input, dict) or set(raw_input.keys()) != {"ServerName", "ToolName", "Arguments"}:
+            return False
+        if raw_input.get("ServerName") != "ledger_antigravity":
+            return False
+        tool_name = raw_input.get("ToolName")
+        args = raw_input.get("Arguments")
+        if tool_name not in ("handoff_status", "task_resume") or not isinstance(args, dict):
+            return False
+        rev = self._ledger_grant_revision()
+        if (not rev or (self.mcp_revisions or {}).get("ledger_antigravity") != rev
+                or (expected_ledger_rev is not None and rev != expected_ledger_rev)):
+            return False
+        if tool_name == "handoff_status":
+            return len(args) == 0
+        from ledger_signals import task_topic
+        if not set(args.keys()) <= {"task_id", "remaining_chars"} or "task_id" not in args:
+            return False
+        if args.get("task_id") != task_topic(self.topic):
+            return False
+        rem = args.get("remaining_chars")
+        if rem is not None and (type(rem) is not int or not 0 <= rem <= 100000):
+            return False
+        return True
+
+    def _prove_declared_single_file_read(self, tool, spec):
+        if not isinstance(tool, dict) or tool.get("kind") != "read":
+            return False
+        if tool.get("content") not in (None, []):
+            return False
+        raw_input = tool.get("rawInput")
+        if not isinstance(raw_input, dict) or not raw_input:
+            return False
+        path_keys = [k for k in raw_input if k in _READ_PATH_KEYS]
+        if len(path_keys) != 1:
+            return False
+        for k, v in raw_input.items():
+            if k == path_keys[0]:
+                continue
+            if k not in _READ_RANGE_KEYS:
+                return False
+            if v is not None and (type(v) is not int or v < 0):
+                return False
+        start_line, end_line = raw_input.get("StartLine"), raw_input.get("EndLine")
+        if type(start_line) is int and type(end_line) is int and end_line < start_line:
+            return False
+        import evidence
+        try:
+            workdir_real = evidence._canonical_project(self.workdir)
+            project_real = evidence._canonical_project(self.project)
+        except evidence.EvidenceError:
+            return False
+        if os.path.normcase(workdir_real) != os.path.normcase(project_real):
+            from worktree_runner import project_workdirs
+            if Path(workdir_real) not in {Path(p).resolve() for p in project_workdirs(project_real)}:
+                return False
+        declared_files = (spec.get("body") or {}).get("files")
+        if not isinstance(declared_files, list) or not declared_files:
+            return False
+        declared_map = {}
+        for item in declared_files[:30]:
+            try:
+                norm = evidence._normalize_relative(item)
+                evidence._check_sensitive(norm)
+                evidence._check_text_extension(norm)
+                declared_map[norm.casefold()] = norm
+            except evidence.EvidenceError:
+                continue
+        if not declared_map:
+            return False
+
+        def resolve_candidate(candidate_raw):
+            if not isinstance(candidate_raw, str) or not candidate_raw or len(candidate_raw) > 1000:
+                return None
+            if any(ch in candidate_raw for ch in ("*", "?", "\x00", "\r", "\n")):
+                return None
+            if ".." in candidate_raw.replace("\\", "/").split("/"):
+                return None
+            is_abs_like = (os.path.isabs(candidate_raw) or candidate_raw.startswith(("/", "\\"))
+                           or (len(candidate_raw) >= 2 and candidate_raw[1] == ":"))
+            if is_abs_like:
+                if os.name == "nt":
+                    if (len(Path(candidate_raw).drive) != 2
+                            or candidate_raw[2:3] not in ("/", "\\")
+                            or ":" in candidate_raw[2:]):
+                        return None
+                cand_path = Path(candidate_raw)
+                root_path = Path(workdir_real)
+                if not cand_path.is_relative_to(root_path) or cand_path == root_path:
+                    return None
+                rel_candidate = cand_path.relative_to(root_path).as_posix()
+            else:
+                rel_candidate = candidate_raw
+            try:
+                norm_rel = evidence._normalize_relative(rel_candidate)
+                evidence._check_sensitive(norm_rel)
+                evidence._check_text_extension(norm_rel)
+                declared_rel = declared_map.get(norm_rel.casefold())
+                if not declared_rel:
+                    return None
+                real_target = evidence._resolve_inside(workdir_real, norm_rel)
+                declared_target = evidence._resolve_inside(workdir_real, declared_rel)
+                if os.path.normcase(real_target) != os.path.normcase(declared_target):
+                    return None
+                st = os.lstat(real_target)
+                if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > 2 * 1024 * 1024:
+                    return None
+                with open(real_target, "rb") as fh:
+                    evidence._sniff_bytes(norm_rel, fh.read(4096))
+                return os.path.normcase(real_target)
+            except (evidence.EvidenceError, OSError, ValueError):
+                return None
+
+        primary = resolve_candidate(raw_input[path_keys[0]])
+        if not primary:
+            return False
+        locations = tool.get("locations")
+        if locations is not None:
+            if not isinstance(locations, list) or len(locations) > 4:
+                return False
+            for loc in locations:
+                if not isinstance(loc, dict) or not set(loc.keys()) <= {"path", "line"} or "path" not in loc:
+                    return False
+                if loc.get("line") is not None and (type(loc["line"]) is not int or loc["line"] < 0):
+                    return False
+                if resolve_candidate(loc["path"]) != primary:
+                    return False
+        return True
+
+    def _prove_low_risk_task_read(self, tool, options, *, expected_ledger_rev=None):
+        if not self.activity or self.state["phase"] != "running" or self.scoped:
+            return False
+        from windows_project_scope import required
+        if required(self.project, self.workdir):
+            return False
+        spec = self._bound_task_spec()
+        if not spec:
+            return False
+        once = [o for o in (options or ()) if isinstance(o, dict) and o.get("kind") == "allow_once"]
+        if len(once) != 1 or not once[0].get("id") or sum(o.get("id") == once[0]["id"] for o in options) != 1:
+            return False
+        return (self._prove_readonly_ledger_call(tool, expected_ledger_rev=expected_ledger_rev)
+                or self._prove_declared_single_file_read(tool, spec))
+
+    def _start_activity(self):
+        self.grant = None
+        self.activity = dict(turn=uuid4().hex, host="Antigravity", topic=self.topic, model=self.state["model"],
+                             started=time.time(), status="running", automatic=0)
+
+    def _end_activity(self, status):
+        self.grant = None
+        if self.activity and self.activity["status"] in ("running", "cancelling"):
+            for p in self.state["permissions"]:
+                self._decision(p, "cancelled" if status == "cancelled" else "unknown")
+            self.activity.update(status=status, ended=time.time())
+
+    def progress(self):
+        if not self.activity:
+            return None
+        rows = self.state["messages"]
+        steps = []
+        for index in range(len(rows)-1, self.turn_start, -1):
+            row = rows[index]
+            if row["role"] == "tool":
+                steps.append(dict(label=row["text"][:180], status=row.get("status"), decision=row.get("decision")))
+                if len(steps) > 64:
+                    break
+        rg = self.active_read_grant()
+        return dict(self.activity, project=self.project, session=self.session, workdir=self.workdir,
+                    granted=self.grant == self._binding(),
+                    read_granted=bool(rg),
+                    read_expires_at=rg["expires_at"] if rg else None,
+                    read_remaining_seconds=rg["remaining_seconds"] if rg else 0,
+                    read_automatic=rg["automatic"] if rg else 0,
+                    waiting=len(self.state["permissions"]),
+                    steps=steps[:64][::-1], omitted=len(steps)>64)
+
+    def _decision(self, p, decision):
+        if not self.activity or not p.get("tool_id"):
+            return
+        row = self._tool_row(p["tool_id"])
+        row.update(text=p["title"], decision=decision)
+        if decision in ("denied", "cancelled", "unknown"):
+            row["status"] = decision
+
+    def _tool_row(self, tid):
+        rows = self.state["messages"]
+        for index in range(len(rows)-1, self.turn_start-1 if self.activity else -1, -1):
+            if rows[index].get("tool") == tid:
+                return rows[index]
+        row = dict(role="tool", tool=tid, text="工具调用", detail="")
+        rows.append(row)
+        return row
+
+    def _allow_pending(self):
+        if self.state["phase"] != "running" or not self.activity:
+            return
+        if not self.scoped:
+            from windows_project_scope import required
+            if required(self.project, self.workdir):
+                self.grant = None
+                self.read_grant = None
+                return
+        turn_ok = bool(self.grant and self.grant == self._binding())
+        if not turn_ok and not self.read_grant:
+            return
+        for p in list(self.state["permissions"]):
+            # A previous send can outlive the lease or observe a change in owner settings.
+            rg = self.active_read_grant()
+            if not turn_ok and not rg:
+                return
+            if p.get("turn") != self.activity["turn"]:
+                continue
+            raw_tool = self._pending_tools.get((p["id"], p.get("receipt")))
+            read_ok = bool(
+                rg and p.get("can_grant_read") and raw_tool is not None
+                and self._prove_low_risk_task_read(
+                    raw_tool, p["options"], expected_ledger_rev=rg["ledger_revision"]
+                )
+            )
+            if read_ok and time.monotonic() >= rg["deadline"]:
+                self.read_grant = None
+                read_ok = False
+            if not read_ok and not (turn_ok and p.get("can_grant")):
+                continue
+            choice = next(o["id"] for o in p["options"] if o["kind"] == "allow_once")
+            self.send(id=p["id"], result=dict(outcome=dict(outcome="selected", optionId=choice)))
+            self.state["permissions"].remove(p)
+            self._pending_tools.pop((p["id"], p.get("receipt")), None)
+            self._decision(p, "automatic")
+            self.activity["automatic"] += 1
+            if read_ok and self.read_grant:
+                self.read_grant["automatic"] += 1
+
+    def snapshot(self, *, view="full", tool_id=""):
+        with self.lock:
+            state = self.state
+            if view != "full":
+                if not self.activity or view not in ("turn", "tool"):
+                    raise ValueError("没有可读取的当前轮次，请用 full 核对会话。")
+                # Project before copying. Never mutate the desktop transcript or permission payload.
+                current = state["messages"][self.turn_start:]
+                if view == "tool":
+                    rows = [r for r in current if r.get("role") == "tool" and r.get("tool") == tool_id]
+                    if not tool_id or len(rows) != 1:
+                        raise ValueError("当前轮次没有对应的唯一工具记录。")
+                else:
+                    rows = []
+                    for row in current:
+                        detail = row.get("detail") or ""
+                        if (row.get("role") == "tool" and row.get("status") == "completed"
+                                and isinstance(row.get("tool"), str) and row["tool"] and len(detail) > 512):
+                            row = dict(row, detail="", detail_omitted=True, detail_chars=len(detail))
+                        rows.append(row)
+                state = dict(state, messages=rows, view=view, turn_id=self.activity["turn"],
+                             previous_messages=self.turn_start)
+            rg = self.active_read_grant()
+            return dict(copy.deepcopy(state), activity=self.progress(), session=self.session, topic=self.topic, project=self.project, workdir=self.workdir, scoped=self.scoped, network_route=self.network_route,
+                        read_granted=bool(rg), read_expires_at=rg["expires_at"] if rg else None,
+                        read_remaining_seconds=rg["remaining_seconds"] if rg else 0,
+                        read_automatic=rg["automatic"] if rg else 0,
                         retry_after_seconds=max(0, int(self.retry_at - time.monotonic() + 0.999)))
 
     def send(self, **fields):
@@ -107,6 +474,11 @@ class AntigravityChat:
                 self.project_token.Close()
                 self.project_token = None
             self.file_reads.clear()
+            self._pending_tools.clear()
+            self.read_grant = None
+            self.conn_id = ""
+            self.mcp_revisions = None
+            self.activity = None
             self.session = ""
             self.route_receipt = None
             self.state.update(phase="offline", permissions=[], model="")
@@ -122,6 +494,9 @@ class AntigravityChat:
                     proc.wait()
 
     def _end_dialogue(self, status, result=None):
+        if status != "completed":
+            self.read_grant = None
+        self._end_activity("cancelled" if (result or {}).get("stopReason") == "cancelled" else status)
         turn = self.dialogue_turn
         if turn:
             usage = (result or {}).get("usage") or {}
@@ -202,6 +577,9 @@ class AntigravityChat:
         self.proc = proc
         self.handshaking = True
         self.state = self.initial()
+        self.setup_id = uuid4().hex
+        self.setup_started = time.time()
+        self.conn_id = uuid4().hex
         self.state["phase"] = "connecting"
         threading.Thread(target=self.read, args=(proc,), daemon=True).start()
         self.call("initialize", dict(protocolVersion=1, clientCapabilities={"fs":{"readTextFile":True}} if strict else {},
@@ -223,6 +601,15 @@ class AntigravityChat:
         self.handshaking = False
         spec = connector(self.project, "antigravity")
         servers = [] if self.scoped else [dict(name=self.memory_server, env=[], **spec)]
+        if not self.scoped:
+            import mcp_center
+            self.mcp_revisions = {
+                name: str(entry.get("revision") or "")
+                for name, entry in (mcp_center.load(mcp_center.scope(self.project)) or {}).items()
+            }
+            servers.extend(mcp_center.acp(self.project, "antigravity"))
+        else:
+            self.mcp_revisions = {}
         self.params = dict(cwd=self.workdir, mcpServers=servers)
         if self.discover and self.can_list and self.can_load:
             self.call("session/list", dict(cwd=self.workdir), self.listed)
@@ -320,6 +707,8 @@ class AntigravityChat:
                                 hint = "此工作树的隔离身份未完成 Google 认证。当前没有文件授权需要处理。"
                             if done == self.opened and self.target:
                                 hint = "原会话恢复失败，可指定同项目的其他会话，或明确选择新建。"
+                            self.read_grant = None
+                            self._pending_tools.clear()
                             self._end_dialogue("unknown")
                             self.state.update(phase="error", permissions=[], error=f"ACP 请求失败（{code}）。{hint}")
                         elif done:
@@ -327,6 +716,8 @@ class AntigravityChat:
         except (ValueError, KeyError, TypeError):
             with self.lock:
                 if proc is self.proc:
+                    self.read_grant = None
+                    self._pending_tools.clear()
                     self._end_dialogue("unknown")
                     self.state.update(phase="error", permissions=[], error="ACP 协议或账号配置不兼容，请核对宿主。")
         except OSError:
@@ -338,6 +729,8 @@ class AntigravityChat:
                     self.transport_failures += 1
                     if self.transport_failures >= 2:
                         self.retry_at = time.monotonic() + 30
+                    self.read_grant = None
+                    self._pending_tools.clear()
                     self._end_dialogue("unknown")
                     self.state.update(phase="error", permissions=[], error_kind="transport" if self.handshaking else "disconnected",
                                       error="ACP 连接中断，请重新连接。")
@@ -373,19 +766,46 @@ class AntigravityChat:
             if msg["method"] == "session/request_permission":
                 tool = p.get("toolCall", {})
                 title = str(tool.get("title", "")).lower().replace("-", "_")
-                if "mcp_personal_workbench_" in title:
+                if "mcp_personal_workbench_" in title or self.state["phase"] != "running":
                     self.send(id=msg["id"], result=dict(outcome=dict(outcome="cancelled")))
                     return
-                options = [dict(id=o["optionId"], name=o["name"], kind=o["kind"]) for o in p.get("options", [])
+                # Validate the complete set before filtering out persistent choices.
+                raw_options = p.get("options")
+                ids = set()
+                if isinstance(raw_options, list):
+                    for option in raw_options:
+                        oid = option.get("optionId") if isinstance(option, dict) else None
+                        if not isinstance(oid, str) or not oid.strip() or oid in ids:
+                            break
+                        ids.add(oid)
+                if not ids or len(ids) != len(raw_options):
+                    self.send(id=msg["id"], result=dict(outcome=dict(outcome="cancelled")))
+                    return
+                options = [dict(id=o["optionId"], name=o.get("name", ""), kind=o["kind"]) for o in raw_options
                            if o.get("kind") in ("allow_once", "reject_once")]
-                if self.scoped and self.project_token is not None and self.state["phase"] == "running":
+                if self.scoped and self.project_token is not None:
                     from scoped_file_read import native_project_files
                     choice = next((o for o in options if o["kind"] == "allow_once"), None)
                     if choice and native_project_files(self.workdir, tool):
                         self.send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId=choice["id"])))
                         return
-                self.state["permissions"].append(dict(id=msg["id"], title=tool.get("title") or "工具操作",
-                                                      detail=tool_detail(tool), options=options))
+                if any(existing["id"] == msg["id"] for existing in self.state["permissions"]):
+                    self.send(id=msg["id"], result=dict(outcome=dict(outcome="cancelled")))
+                    return
+                once = [o for o in options if o["kind"] == "allow_once"]
+                unique = len(once) == 1 and bool(once[0]["id"]) and sum(o["id"] == once[0]["id"] for o in options) == 1
+                eligible = not self.scoped or (self.project_token is not None and tool.get("kind") == "execute")
+                can_grant_read = self._prove_low_risk_task_read(tool, options)
+                receipt = uuid4().hex
+                self._pending_tools[(msg["id"], receipt)] = copy.deepcopy(tool)
+                request = dict(id=msg["id"], receipt=receipt, title=tool.get("title") or "工具操作",
+                               detail=tool_detail(tool), options=options, tool_id=tool.get("toolCallId") or receipt,
+                               turn=self.activity["turn"] if self.activity else None,
+                               can_grant=bool(self.activity and unique and eligible and tool.get("kind") not in ("delete", "move")),
+                               can_grant_read=can_grant_read)
+                self.state["permissions"].append(request)
+                self._decision(request, "waiting")
+                self._allow_pending()
                 return
         if "id" in msg:
             self.send(id=msg["id"], error=dict(code=-32601, message="Unsupported client request"))
@@ -404,10 +824,7 @@ class AntigravityChat:
                 rows[-1]["text"] += text
         elif kind in ("tool_call", "tool_call_update"):
             tid = u["toolCallId"]
-            row = next((r for r in reversed(rows) if r.get("tool") == tid), None)
-            if row is None:
-                row = dict(role="tool", tool=tid, text="工具调用", detail="")
-                rows.append(row)
+            row = self._tool_row(tid)
             for field, key in (("title","text"), ("status","status")):
                 if u.get(field):
                     row[key] = u[field]
@@ -434,6 +851,9 @@ class AntigravityChat:
                 model = data.get("model")
                 if self.state["phase"] != "ready" or model not in {m["id"] for m in self.state["models"]}:
                     raise ValueError("请从当前会话目录选择 可用型号。")
+                self.read_grant = None
+                self.setup_id = uuid4().hex
+                self.setup_started = time.time()
                 self.state.update(phase="selecting", model="")
                 self.call("session/set_model", dict(sessionId=self.session, modelId=model),
                           lambda _: self.state.update(phase="ready", model=model))
@@ -453,7 +873,8 @@ class AntigravityChat:
                         raise ValueError("此会话尚未绑定对应的任务")
                     from task_dialogue import Turn,task_context
                     blocks = task_context(self.store, task, "antigravity",
-                                          context_mode=data.get("context_mode","auto"), usage=self.state.get("usage"))
+                                          context_mode=data.get("context_mode","auto"),
+                                          usage=self.state.get("usage"), conn_id=self.conn_id)
                     turn = self.store.ledger.reserve_agy_turn(task, self.session, self.state["model"])
                 binding = f"当前项目 {self.project} 的中台 MCP 服务名为 {self.memory_server}。项目记忆和中台工具一律通过此服务调用。"
                 if self.scoped:
@@ -462,11 +883,16 @@ class AntigravityChat:
                 prepared = text if self.route_receipt == route else binding+"\n\n"+text
                 omitted = len(binding) + 2 if self.route_receipt == route else 0
                 if turn:
+                    if self.scoped:
+                        blocks.pop("ledger-route", None)
                     blocks["mcp-route"] = binding
                     self.dialogue_turn = Turn(self.store,task,"antigravity",self.state["model"],text,blocks,
                                               native=self.session,scope="oauth-personal",ident=turn)
                     prepared = f"[workbench-turn={turn}]\n"+self.dialogue_turn.prompt
                 self.turn_start = len(self.state["messages"])
+                self._start_activity()
+                if task:
+                    self.activity["task_title"] = str(getattr(blocks, "body", {}).get("title") or "")[:120]
                 self.state["messages"].append(dict(role="user", text=text))
                 self.state["phase"] = "running"
                 sid = self.session
@@ -486,16 +912,67 @@ class AntigravityChat:
                     self._end_dialogue("unknown")
                     self.state.update(phase="error", error="发送中断，需重新连接。")
                     raise
+            elif op == "revoke":
+                if (data.get("project") not in (None, self.project)
+                        or data.get("workdir") not in (None, self.workdir)
+                        or data.get("topic") not in (None, self.topic)):
+                    raise ValueError("本任务授权已失效。")
+                req_scope = data.get("scope")
+                if req_scope not in (None, "turn", "task_read"):
+                    raise ValueError("无效的撤回范围。")
+                turn_ok = bool(self.grant and self.grant == self._binding()
+                               and self.activity and self.state["phase"] == "running"
+                               and data.get("turn") == self.activity["turn"])
+                rg = self.active_read_grant()
+                read_ok = bool(rg and (not data.get("turn")
+                                       or data.get("turn") in (rg["turn"], (self.activity or {}).get("turn"))))
+                if req_scope == "turn":
+                    if not turn_ok:
+                        raise ValueError("本任务授权已失效。")
+                    self.grant = None
+                elif req_scope == "task_read":
+                    if not read_ok:
+                        raise ValueError("短时只读续权已失效。")
+                    self.read_grant = None
+                else:
+                    if not turn_ok and not read_ok:
+                        raise ValueError("本任务授权已失效。")
+                    if turn_ok:
+                        self.grant = None
+                    if read_ok:
+                        self.read_grant = None
             elif op == "permission":
                 p = next((r for r in self.state["permissions"] if r["id"] == data.get("id")), None)
                 if not p:
                     raise ValueError("授权请求已失效。")
                 choice = data.get("choice")
+                scope = data.get("scope", "once")
+                if scope not in ("once", "turn", "task_read") or (data.get("receipt") is not None and data["receipt"] != p.get("receipt")):
+                    raise ValueError("授权请求已变化，请重新查看。")
+                if scope == "turn":
+                    if (not p.get("can_grant") or not self.activity or self.state["phase"] != "running"
+                            or data.get("turn") != self.activity["turn"] or p["turn"] != data["turn"]
+                            or data.get("receipt") != p["receipt"] or data.get("workdir") != self.workdir
+                            or data.get("project") != self.project
+                            or not any(o["kind"] == "allow_once" and choice == o["id"] for o in p["options"])):
+                        raise ValueError("本任务授权已失效。")
+                raw_tool = self._pending_tools.get((p["id"], p.get("receipt")))
+                if scope == "task_read":
+                    grant_revision = self._ledger_grant_revision()
+                    if (not p.get("can_grant_read") or not self.activity or self.state["phase"] != "running"
+                            or data.get("turn") != self.activity["turn"] or p["turn"] != data["turn"]
+                            or data.get("receipt") != p["receipt"] or data.get("workdir") != self.workdir
+                            or data.get("project") != self.project
+                            or not any(o["kind"] == "allow_once" and choice == o["id"] for o in p["options"])
+                            or raw_tool is None or not self._prove_low_risk_task_read(
+                                raw_tool, p["options"], expected_ledger_rev=grant_revision)):
+                        raise ValueError("短时只读续权仅适用于已绑定任务的验证只读请求。")
                 if item := self.file_reads.get(p["id"]):
-                    if data.get("receipt") != item["receipt"] or choice not in ("read_once", "deny", None):
+                    if scope != "once" or data.get("receipt") != item["receipt"] or choice not in ("read_once", "deny", None):
                         raise ValueError("此读取请求已变化，请刷新。")
                     self.file_reads.pop(p["id"])
                     self.state["permissions"].remove(p)
+                    self._pending_tools.pop((p["id"], p.get("receipt")), None)
                     if choice != "read_once":
                         self.send(id=p["id"], error=dict(code=-32000, message="用户拒绝了此次读取。"))
                     else:
@@ -514,10 +991,45 @@ class AntigravityChat:
                     outcome = dict(outcome="selected", optionId=choice)
                 self.send(id=p["id"], result=dict(outcome=outcome))
                 self.state["permissions"].remove(p)
+                self._pending_tools.pop((p["id"], p.get("receipt")), None)
+                allowed = any(o["kind"] == "allow_once" and choice == o["id"] for o in p["options"])
+                self._decision(p, "allowed" if allowed else "denied")
+                if scope == "turn":
+                    self.grant = self._binding()
+                    try:
+                        self._allow_pending()
+                    except (ValueError, OSError):
+                        self.grant = None
+                        raise
+                elif scope == "task_read":
+                    now_wall = time.time()
+                    now_mono = time.monotonic()
+                    self.read_grant = dict(
+                        id=uuid4().hex,
+                        turn=self.activity["turn"],
+                        binding=self._read_binding(),
+                        ledger_revision=grant_revision,
+                        started=now_wall,
+                        expires_at=now_wall + READ_LEASE_SECONDS,
+                        deadline=now_mono + READ_LEASE_SECONDS,
+                        automatic=0,
+                        task_title=str((self.activity or {}).get("task_title") or ""),
+                    )
+                    try:
+                        self._allow_pending()
+                    except (ValueError, OSError):
+                        self.read_grant = None
+                        raise
             elif op == "cancel" and self.state["phase"] == "running":
+                self.grant = None
+                self.read_grant = None
+                self._pending_tools.clear()
                 self.send(method="session/cancel", params=dict(sessionId=self.session))
+                if self.activity:
+                    self.activity["status"] = "cancelling"
                 self.state["phase"] = "cancelling"
                 for p in self.state["permissions"]:
+                    self._decision(p, "cancelled")
                     if self.file_reads.pop(p["id"], None):
                         self.send(id=p["id"], error=dict(code=-32000, message="任务已取消。"))
                     else:
@@ -525,6 +1037,8 @@ class AntigravityChat:
                 self.state["permissions"].clear()
             else:
                 raise ValueError("当前会话无法执行此操作。")
+            if op == "prompt" and data.get("view") == "turn" and self.activity:
+                return self.snapshot(view="turn")
             return self.snapshot()
 
     def finished(self, result):
@@ -535,5 +1049,6 @@ class AntigravityChat:
             error = "Antigravity 已结束本轮，但没有返回回复。请检查账号和额度。"
         self._end_dialogue("completed" if reason=="end_turn" and not error else "unknown",result)
         self.file_reads.clear()
+        self._pending_tools.clear()
         self.state.update(phase="ready", permissions=[], error=error)
 

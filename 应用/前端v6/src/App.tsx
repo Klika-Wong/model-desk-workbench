@@ -4,13 +4,7 @@ import { AlertCircle, RefreshCw, TerminalSquare, MessageSquare } from 'lucide-re
 import ScreenRecovery from './components/ScreenRecovery';
 import PendingPermissions from './components/PendingPermissions';
 import Header, { workspaces } from './components/Header';
-import MissionControl from './components/MissionControl';
 import WorkspaceHub from './components/WorkspaceHub';
-import UsageAtlas from './components/UsageAtlas';
-import NativeUsage from './components/NativeUsage';
-import { MachineSettings } from './components/MachineSettings';
-import GatewaySettings from './components/GatewaySettings';
-import AntigravityQuota from './components/AntigravityQuota';
 import BottomTerminal from './components/BottomTerminal';
 import CommandPalette from './components/CommandPalette';
 import HandoffDrawer from './components/HandoffDrawer';
@@ -18,7 +12,14 @@ import { readLocal, saveLocal, request } from './api/client';
 import { useWorkbench } from './store';
 import type { PoolEntry } from './types/v6';
 const PoolMetering = lazy(() => import('./components/PoolMetering'));
+const McpCenter = lazy(() => import('./components/McpCenter'));
 const ContextStudio = lazy(() => import('./components/ContextStudio'));
+const MissionControl = lazy(() => import('./components/MissionControl'));
+const UsageAtlas = lazy(() => import('./components/UsageAtlas'));
+const NativeUsage = lazy(() => import('./components/NativeUsage'));
+const MachineSettings = lazy(() => import('./components/MachineSettings').then(m => ({default: m.MachineSettings})));
+const GatewaySettings = lazy(() => import('./components/GatewaySettings'));
+const AntigravityQuota = lazy(() => import('./components/AntigravityQuota'));
 export default function App() {
   const { data, error, loading, refresh, epoch, switching, snapshotUnavailable, selectProject, flushCanvas, act } = useWorkbench();
   const [workspace, applyWorkspace] = useState(0), [theme, setTheme] = useState(() => readLocal('workspace-theme', 'dark'));
@@ -60,7 +61,7 @@ export default function App() {
     onChange();
     return () => media.removeEventListener('change', onChange);
   }, []);
-  const [terminalHeight, setTerminalHeight] = useState(180), [preferred, setPreferred] = useState<PoolEntry>();
+  const [terminalHeight, setTerminalHeight] = useState(180), [preferred, setPreferred] = useState<{epoch: number; entry: PoolEntry}>();
   const [chatProject, setChatProject] = useState('');
   const project = snapshotUnavailable ? '' : data?.active_project.path || '';
   const openChat = () => { if (project && !switching) { navigate(0); setChatProject(project); requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('#project-chat textarea')?.focus()); } };
@@ -104,6 +105,7 @@ export default function App() {
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (e.isComposing) return;
+      if (Array.from(document.querySelectorAll('dialog[open], [aria-modal="true"]')).some(d => d.getClientRects().length)) return;
       const target = e.target as HTMLElement | null;
       const typing = !!target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
       if (e.key === 'Escape') { setCommand(false); setHandoff(false); setFull(false); return; }
@@ -129,11 +131,15 @@ export default function App() {
       <PendingPermissions/>
       {error && <div className="connection-banner"><AlertCircle size={14}/>{uiError(error)}<button disabled={loading} onClick={() => void refresh()}><RefreshCw size={14}/>{uiText("重新连接")}</button></div>}
       <div className="main-stack" inert={switching}>{!snapshotUnavailable && <><main className="workspace" style={{ display: full ? 'none' : undefined }}>
-        <ScreenRecovery key={workspace}><Suspense fallback={<div className="loading-state">{uiText("正在读取工作区…")}</div>}>
+        <ScreenRecovery key={epoch}><Suspense fallback={<div className="loading-state">{uiText("正在读取工作区…")}</div>}>
           {(workspace === 0 || (project && visitedProject === project)) && <div className="workspace-view" hidden={workspace !== 0}><WorkspaceHub key={project} active={workspace === 0}
             chatOpen={!!project && chatProject === project} openChat={openChat} closeChat={() => setChatProject('')}
             openQuota={() => {navigate(2);setGlobalTab('quota');}} openMemory={() => navigate(3)} openUsage={() => openUsage(1)}/></div>}
-          {(openedTasks || workspace === 1) && <div className="workspace-view" hidden={workspace !== 1}><MissionControl key={epoch} preferred={preferred}/></div>}
+        </Suspense></ScreenRecovery>
+        <ScreenRecovery key={'tasks-' + epoch}><Suspense fallback={<div className="loading-state">{uiText("正在读取工作区…")}</div>}>
+          {(openedTasks || workspace === 1) && <div className="workspace-view" hidden={workspace !== 1}><MissionControl key={epoch} active={workspace === 1} preferred={preferred?.epoch === epoch ? preferred.entry : undefined}/></div>}
+        </Suspense></ScreenRecovery>
+        <ScreenRecovery key={'page-' + workspace}><Suspense fallback={<div className="loading-state">{uiText("正在读取工作区…")}</div>}>
           {workspace === 2 && <div className="usage-workspace scroll"><nav className="atlas-nav" aria-label={uiText("全局模型用量与网关")}>
             {([['usage','用量与明细'],['quota','账号额度'],['native','原生采集'],['network','网关与代理'],['machine','本机运行']] as const).map(([id,label])=><button key={id} aria-pressed={globalTab===id} onClick={()=>setGlobalTab(id)}>{uiText(label)}</button>)}
           </nav>{globalTab==='usage' && <UsageAtlas key={trayUsage.revision} initialProject={trayUsage.project}/>}
@@ -142,14 +148,16 @@ export default function App() {
           {globalTab==='network' && <GatewaySettings key={gatewaySection} initial={gatewaySection}/>}
           {globalTab==='machine' && <MachineSettings/>}</div>}
           {workspace === 4 && <div className="usage-workspace settings-workspace scroll"><div className="section-heading project-settings-title"><h2>{data?.active_project.name || uiText('项目设置')}</h2><div className="row wrap"><button onClick={()=>{navigate(2);setGatewaySection('proxy');setGlobalTab('network');}}>{uiText("代理与客户端线路")}</button><button onClick={()=>openUsage(1)}>{uiText("查看此项目用量")}</button></div></div>
-            <nav className="atlas-nav" aria-label={uiText("当前项目设置")}><button aria-pressed={!usageTab} onClick={()=>setUsageTab(0)}>{uiText("已选模型")}</button><button aria-pressed={!!usageTab} onClick={()=>setUsageTab(1)}>{uiText("协作流程与预算")}</button></nav>
-            <PoolMetering key={epoch} policy={usageTab===1} useModel={entry => { setPreferred(entry); setWorkspace(1); }}/></div>}
+            <nav className="atlas-nav" aria-label={uiText("当前项目设置")}><button aria-pressed={!usageTab} onClick={()=>setUsageTab(0)}>{uiText("已选模型")}</button><button aria-pressed={usageTab===1} onClick={()=>setUsageTab(1)}>{uiText("协作流程与预算")}</button><button aria-pressed={usageTab===2} onClick={()=>setUsageTab(2)}>{uiText('MCP 管理')}</button></nav>
+            {usageTab===2 ? <McpCenter key={epoch} project={project} openChat={openChat}/> :
+            <PoolMetering key={epoch} policy={usageTab===1} useModel={entry => { setPreferred({epoch, entry}); setWorkspace(1); }}/>}</div>}
           {workspace === 3 && <ContextStudio key={`${epoch}:${project}`}/>}
         </Suspense></ScreenRecovery>
       </main>{workspace !== 2 && <BottomTerminal height={terminalHeight} setHeight={setTerminalHeight} collapsed={collapsed} setCollapsed={setCollapsed} full={full} setFull={setFull}/>}</>}</div>
     </div>
     {command && <CommandPalette close={closeCommand} actions={[...workspaces.map((label, i) => ({ label, shortcut: `Alt+${i + 1}`, action: () => navigate(i) })),
       { label: '查看任务队列', action: () => navigate(1) },
+      { label: 'MCP 管理', action: () => { navigate(4); setUsageTab(2); } },
       ...(project && !switching ? [{ label: '项目对话', action: openChat },
         { label: '打开 Gemini CLI', hint: uiText('当前项目 · ') + project, action: openCli }] : []),
       ...['用量地图','查看此项目用量','模型设置'].map((label,i) => ({ label, action: () => openUsage(i) })),

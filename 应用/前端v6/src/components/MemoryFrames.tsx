@@ -18,6 +18,28 @@ export function chain(node:Node,nodes:Node[]) {
   }
   return path;
 }
+// One lookup per parent instead of rescanning the entire canvas for every layer.
+// Keep the first ID and terminate cycles just as chain() does for saved layouts.
+export function frameInfo(nodes: Node[]) {
+  const byId = new Map<string, Node>();
+  for (const node of nodes) if (!byId.has(node.id)) byId.set(node.id, node);
+  const info = new Map<Node, { depth: number; folded: boolean }>();
+  const seen = new Set<string>();
+  for (const node of nodes) {
+    seen.clear();
+    seen.add(node.id);
+    let depth = 0, folded = false;
+    let parent = node.parentId === undefined ? undefined : byId.get(node.parentId);
+    while (parent && !seen.has(parent.id)) {
+      seen.add(parent.id);
+      depth++;
+      if (parent.data.folded) folded = true;
+      parent = parent.parentId === undefined ? undefined : byId.get(parent.parentId);
+    }
+    info.set(node, {depth, folded});
+  }
+  return info;
+}
 export function absolute(n:Node,all:Node[]) {
   return chain(n,all).reduce((p,a)=>({x:p.x+a.position.x,y:p.y+a.position.y}),{...n.position});
 }
@@ -33,7 +55,8 @@ export function reparent(node:Node,all:Node[]) {
   const origin=parent?absolute(parent,all):{x:0,y:0};
   const updated=all.map(n=>n.id===node.id?{...n,parentId:parent?.id,position:{x:pos.x-origin.x,y:pos.y-origin.y}}:n)
     .sort((a,b)=>Number(b.type==='folder')-Number(a.type==='folder'));
-  return updated.sort((a,b)=>chain(a,updated).length-chain(b,updated).length);
+  const info = frameInfo(updated);
+  return updated.sort((a,b)=>info.get(a)!.depth-info.get(b)!.depth);
 }
 export function initialLayout(entries:MemoryEntry[],name:string):Node[] {
   const nodes:Node[]=[];
@@ -41,7 +64,9 @@ export function initialLayout(entries:MemoryEntry[],name:string):Node[] {
   const groups = new Map<string,MemoryEntry[]>();
   for(const entry of entries) {
     const key=entry.pool_source?.scope || 'project';
-    groups.set(key,[...(groups.get(key)||[]),entry]);
+    const group = groups.get(key);
+    if (group) group.push(entry);
+    else groups.set(key,[entry]);
   }
   if(!groups.size) groups.set('project',[]);
   for(const [scope,items] of groups) {

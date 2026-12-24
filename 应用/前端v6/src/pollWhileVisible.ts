@@ -3,11 +3,14 @@ export function pollWhileVisible(
   read: (signal: AbortSignal) => Promise<number | undefined>,
   onError: (error: Error) => void,
   retryMs: number,
+  initialDelay = 0,
 ) {
   let current: AbortController | undefined;
   let timer: number | undefined;
   let failures = 0;
+  let disposed = false;
   async function poll() {
+    if (disposed || document.hidden) return;
     const controller = new AbortController();
     current = controller;
     let delay: number | undefined;
@@ -17,7 +20,7 @@ export function pollWhileVisible(
     } catch (error) {
       if (!controller.signal.aborted) {
         onError(error instanceof Error ? error : new Error(String(error)));
-        delay = Math.min(15000, retryMs * 2 ** Math.min(++failures, 5));
+        delay = Math.min(Math.max(retryMs, 15000), retryMs * 2 ** Math.min(++failures, 5));
       }
     }
     if (!controller.signal.aborted && !document.hidden && delay !== undefined) {
@@ -33,8 +36,10 @@ export function pollWhileVisible(
     if (!document.hidden) void poll();
   }
   document.addEventListener('visibilitychange', visibility);
-  visibility();
+  if (!document.hidden && initialDelay) timer = window.setTimeout(poll, initialDelay);
+  else visibility();
   return () => {
+    disposed = true;
     stop();
     document.removeEventListener('visibilitychange', visibility);
   };

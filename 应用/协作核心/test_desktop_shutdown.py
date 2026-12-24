@@ -6,6 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -98,7 +99,7 @@ class DesktopShutdownTests(unittest.TestCase):
             return None
         tray.refreshed.connect(delivered.append)
         with patch.object(tray.service.company_usage, "today", side_effect=read) as query, \
-                patch("usage_tray.threading.Thread", side_effect=thread):
+                patch("usage_tray.threading", SimpleNamespace(Thread=thread)):
             try:
                 tray.refresh()
                 self.assertTrue(ready.wait(3))

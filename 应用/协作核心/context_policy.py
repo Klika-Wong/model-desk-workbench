@@ -1,8 +1,15 @@
 """Bound optional context locally. No extra model, cache or background sampler."""
 import hashlib
 import json
+import os
 import re
 from statistics import median
+
+
+# Read once at service startup. Keep the original fifth-batch append path independent.
+REUSE_REVISION = os.environ.get("WORKBENCH_CODEX_REUSE_REVISION", "1") == "1"
+FOCUS_REVIEW = os.environ.get("WORKBENCH_CODEX_FOCUS_REVIEW", "1") == "1"
+REUSE_REVIEW = os.environ.get("WORKBENCH_CODEX_REUSE_REVIEW", "0") == "1"
 
 
 def memory_budget(body, question="", usage=None, remaining_chars=None):
@@ -64,6 +71,126 @@ def compact_handoff(record, task, limit=600):
         return record
     return dict(record, summary=short, truncated=True, original_chars=len(text),
                 full=f"workbench_task_handoff(task_id={json.dumps(task)})")
+
+
+def handoff_delta(blocks, updated, old, previous, metrics, cached, encode):
+    """Send only a verified revision or append in a completed same-scope conversation.
+
+    The receipt still describes the complete adapted handoff. Never reconstruct
+    missing lines, patch an excerpt, or infer a prefix from similar wording.
+    """
+    if blocks.mode != "auto":
+        return updated
+    prior = previous.get("handoff_base") if isinstance(previous, dict) else None
+    if cached:
+        if isinstance(prior, dict):
+            metrics["handoff_base"] = prior
+        return updated
+    current = blocks.get("handoff")
+    if not current or metrics["shortened"]:
+        return updated
+    item = json.loads(current)
+    summary = item.get("summary")
+    revision = item.get("revision")
+    if (set(item) != {"author", "revision", "summary"} or type(revision) is not int
+            or not isinstance(summary, str) or len(summary) < 240):
+        return updated
+    base = dict(revision=revision, chars=len(summary), depth=0)
+    metrics["handoff_base"] = base
+    if not isinstance(prior,dict):
+        return updated
+    if "handoff" not in updated:
+        metrics["handoff_base"] = prior
+        return updated
+    length, depth = prior.get("chars"), prior.get("depth")
+    if (not old.get("handoff") or type(length) is not int or not 240 <= length <= len(summary)
+            or (length == len(summary) and not REUSE_REVISION)
+            or type(depth) is not int or not 0 <= depth < 3
+            or prior.get("revision") != revision-1 or (length < len(summary) and summary[length] != "\n")
+            or previous.get("mode") != "auto" or blocks.usage or "task" in updated):
+        return updated
+    saved = encode(dict(item, revision=revision-1, summary=summary[:length]))
+    if hashlib.sha256(saved.encode()).hexdigest() != old["handoff"]:
+        return updated
+    change = {"上版不变本次追加": summary[length:]} if length < len(summary) else {"正文与上版相同": True}
+    update = encode(dict(author=item["author"], revision=revision, **change))
+    if len(update.encode()) >= len(current.encode()):
+        return updated
+    base["depth"] = depth + 1
+    return dict(updated, handoff=update)
+
+
+_ROW = re.compile(r"(?:编号|记录号|工单号|订单号|(?<![A-Za-z0-9_])(?:ID|No\.))[ \t:：#-]*([0-9]{1,18})(?![A-Za-z0-9_]|[-./]\d)", re.I)
+
+
+def _review_rows(progress, question, fields):
+    """Quote a unique matching line from each unchanged, numbered table."""
+    matches = list(_ROW.finditer(question))
+    if len(matches) != 1 or any(progress.get(k+"_truncated") for k in fields):
+        return None
+    target = matches[0].group(1)
+    rest = question[:matches[0].start()] + " " + question[matches[0].end():]
+    if (re.search(r"(?<![A-Za-z0-9])\d+(?![A-Za-z0-9])", rest)
+            or re.search(r"全部|所有|其余|其他编号|汇总|合计|比较|对比|逐条|范围", question)
+            or re.match(r"\s*(?:[-–—~至到、，,]|和|与)\s*\d", question[matches[0].end():])):
+        return None
+    focus = {}
+    for key in fields:
+        if not isinstance(progress.get(key), str):
+            return None
+        table = {}
+        for line in progress[key].splitlines():
+            match = _ROW.match(line)
+            if not match or match[1] in table or _ROW.search(line, match.end()):
+                return None
+            table[match[1]] = line
+        if len(table) < 3 or target not in table:
+            return None
+        focus[key] = table[target]
+    return focus
+
+
+def progress_delta(blocks, updated, old, previous, metrics, encode, question=""):
+    """Elide unchanged long review text only when the peer list alone changed."""
+    if not (FOCUS_REVIEW or REUSE_REVIEW) or blocks.mode != "auto":
+        return updated
+    prior = previous.get("progress_base") if isinstance(previous, dict) else None
+    if "progress" not in updated:
+        if isinstance(prior, dict):
+            metrics["progress_base"] = prior
+        return updated
+    # Small updates and in-flight tasks stay on the normal rendering path.
+    value = updated["progress"]
+    if not isinstance(value, str) or len(value) < 240:
+        return updated
+    progress = json.loads(value)
+    if not isinstance(progress, dict) or progress.get("state") not in ("review","accepted","blocked"):
+        return updated
+    fields = ("summary", "independent_evidence")
+    if sum(len(progress[k]) for k in fields if isinstance(progress.get(k), str)) < 240:
+        return updated
+    peers = progress.pop("other_hosts", None)
+    digest = hashlib.sha256(encode(progress).encode()).hexdigest()
+    metrics["progress_base"] = base = dict(digest=digest, depth=0)
+    if (not isinstance(prior, dict) or not old.get("progress") or not peers
+            or blocks.usage or "task" in updated or previous.get("mode") != "auto"
+            or prior.get("digest") != digest or type(prior.get("depth")) is not int
+            or not 0 <= prior["depth"] < 3):
+        return updated
+    # Keep state, all peer records, pending handoffs and truncation flags intact.
+    delta = {k:v for k,v in progress.items() if k not in fields}
+    focus = _review_rows(progress, question, fields) if FOCUS_REVIEW else None
+    if focus:
+        delta.update(other_hosts=peers, 原文未变本题摘录=focus)
+    elif REUSE_REVIEW:
+        delta.update(other_hosts=peers, 沿用上轮未变字段=[k for k in fields if k in progress])
+    else:
+        return updated
+    wire = encode(delta)
+    if len(wire.encode()) >= len(value.encode()):
+        return updated
+    base["depth"] = prior["depth"] + 1
+    return dict(updated, progress=wire)
 
 
 class TaskBlocks(dict):

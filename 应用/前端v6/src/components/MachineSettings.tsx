@@ -1,3 +1,4 @@
+import { pollWhileVisible } from '../pollWhileVisible';
 import { uiError, uiText } from '../i18n';
 import { useEffect, useState } from 'react';
 import { Cpu, MemoryStick } from 'lucide-react';
@@ -11,18 +12,19 @@ export function MachineSettings() {
   const [error,setError]=useState(''),[hError,setHError]=useState('');
   useEffect(()=>{
     const ctrl=new AbortController();
-    let pending=false;
-    async function sampleHost() {
-      if(pending || document.hidden) return;
-      pending=true;
-      try { const value=await request<Sample>('/machine/resources',undefined,ctrl.signal);if(!ctrl.signal.aborted){setSample(value);setHistory(old=>[...old.slice(-39),value]);setError('');} }
-      catch(e){if(!ctrl.signal.aborted){setError(String((e as Error).message));setSample(undefined);}}
-      finally{pending=false;}
-    }
-    void request<Harness>('/machine/harness',undefined,ctrl.signal).then(setHarness).catch(e=>{if(!ctrl.signal.aborted)setHError(String(e));});
-    void sampleHost();const timer=window.setInterval(()=>void sampleHost(),3000);
-    document.addEventListener('visibilitychange',sampleHost);
-    return ()=>{ctrl.abort();clearInterval(timer);document.removeEventListener('visibilitychange',sampleHost);};
+    void request<Harness>('/machine/harness',undefined,ctrl.signal)
+      .then(value=>{if(!ctrl.signal.aborted)setHarness(value);})
+      .catch(e=>{if(!ctrl.signal.aborted)setHError(String(e));});
+    const stop = pollWhileVisible(async signal => {
+      try {
+        const value = await request<Sample>('/machine/resources',undefined,signal);
+        if (!signal.aborted) { setSample(value); setHistory(old=>[...old.slice(-39),value]); setError(''); }
+      } catch (e) {
+        if (!signal.aborted) { setError((e as Error).message); setSample(undefined); }
+      }
+      return 3000;
+    }, e=>setError(e.message),3000);
+    return () => {ctrl.abort(); stop();};
   },[]);
   async function harnessAction(enabled?:boolean) {
     setBusy(true);

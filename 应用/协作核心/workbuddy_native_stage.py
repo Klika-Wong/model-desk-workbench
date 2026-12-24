@@ -83,10 +83,19 @@ def run_workbuddy_native_stage(project_root, stage, handoff, *, ledger_project=N
     def on_lease(event):
         lease_info.update({k: v for k, v in event.items() if k != "session_id"})
 
+    from task_policy import active_attempt
+    budget = active_attempt()
+    left = budget.remaining if budget else None
+
     def remaining():
+        _check_cancel(cancel_event)
+        if deadline is not None and time.monotonic() >= deadline:
+            if budget:
+                budget.reason = "timeout"
+            raise TimeoutError("native session timed out")
         if deadline is None:
             return 180.0
-        return max(0.1, deadline - time.monotonic())
+        return max(0.001, deadline - time.monotonic())
 
     tool_job = None
     w_list = list(writable if writable is not None else (stage.get("writable_files") or []))
@@ -121,6 +130,8 @@ def run_workbuddy_native_stage(project_root, stage, handoff, *, ledger_project=N
 
         chunks = []
         def collect(update):
+            nonlocal left
+            remaining()
             if not isinstance(update, dict):
                 return
             if update.get("sessionUpdate") != "agent_message_chunk":
@@ -129,7 +140,13 @@ def run_workbuddy_native_stage(project_root, stage, handoff, *, ledger_project=N
             if isinstance(content, dict) and content.get("type") == "text":
                 text = content.get("text")
                 if isinstance(text, str):
-                    chunks.append(text)
+                    if left is not None:
+                        left -= len(text.encode("utf-8", "replace"))
+                        if left < 0:
+                            budget.reason = "output_limit"
+                            raise ValueError("native output limit")
+                    if text:
+                        chunks.append(text)
 
         _check_cancel(cancel_event)
         phase = "prompt"

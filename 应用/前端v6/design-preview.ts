@@ -4,7 +4,7 @@ import type { Plugin } from "vite";
 const project = { name: "工作台设计预览", path: "示例工作区", primary: true };
 const samples: Record<string, unknown> = {
   bootstrap: {
-    active_project: project, projects: [project], hosts: {}, runs: [],
+    project_epoch: 0, active_project: project, projects: [project], hosts: {}, runs: [],
     pool: { entries: [], workflow: { enabled: false, paid_allowed: false, model_scope: "all" } },
   },
   workspace: {

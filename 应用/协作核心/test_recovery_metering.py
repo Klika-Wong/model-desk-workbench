@@ -131,7 +131,7 @@ class RecoveryMeteringTests(unittest.TestCase):
     def test_cannot_reconcile_a_live_send(self):
         started, release = threading.Event(), threading.Event()
         args = dict(task_id="task",host="codex")
-        def hold(store, data, cancel):
+        def hold(store, data, cancel, report=None):
             started.set()
             release.wait(5)
         with patch("task_dialogue._send_chat", side_effect=hold):

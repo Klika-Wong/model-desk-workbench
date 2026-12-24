@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { request, enc } from '../api/client';
-import { uiText } from '../i18n';
+import { uiError, uiText } from '../i18n';
 
 type Handoff = { revision: number; author: string; summary: string };
 export function useContextMode(project:string,task:string,host:string) {
@@ -65,7 +65,7 @@ export default function TaskProgress({project,task,host,active,change,mode,choos
     } catch(e){setError(String(e));}
     finally{setBusy(false);}
   }
-  if(!data || !handoff) return error ? <div role="alert">{uiText(error)} <button onClick={()=>setRefresh(n=>n+1)}>{uiText("刷新")}</button></div>:null;
+  if(!data || !handoff) return error ? <div role="alert">{uiError(error)} <button onClick={()=>setRefresh(n=>n+1)}>{uiText("刷新")}</button></div>:null;
   return <details className="task-progress" style={{maxHeight:'42%',overflow:'auto',flexShrink:0,overflowWrap:'anywhere'}}
     onToggle={e=>{setExpanded(e.currentTarget.open);}}>
     <summary>{uiText('任务接续')} · {uiText(states[data.state] || data.state)} · {uiText('交接版本')} {handoff.revision}</summary>
@@ -82,7 +82,7 @@ export default function TaskProgress({project,task,host,active,change,mode,choos
       {data.independent_evidence && <div><strong>{uiText('验收依据')}</strong><pre>{data.independent_evidence}{data.independent_evidence_truncated?'…':''}</pre></div>}
       {handoff.summary && handoff.summary.length>600 ? <details><summary>{uiText('查看完整交接')} · {handoff.author}</summary>
         <pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{handoff.summary}</pre></details> : handoff.summary && <div><strong>{uiText('共享交接')} · {handoff.author}</strong><pre>{handoff.summary}</pre></div>}
-      {error && <p role="alert">{uiText(error)}</p>}
+      {error && <p role="alert">{uiError(error)}</p>}
       {draft ? <>
         <label>{uiText('共享给同一任务的其他宿主')}
           <textarea style={{width:'100%',display:'block'}} rows={4} disabled={busy} maxLength={4000} value={draft.summary}

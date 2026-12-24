@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import contextmanager, closing
 from datetime import datetime, timedelta, timezone
 import calendar
+import os
 import hashlib
 import json
 from pathlib import Path, PureWindowsPath
@@ -15,7 +16,7 @@ import time
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 import uuid
 
-from call_ledger import CallLedger
+from call_ledger import CallLedger, undispatched
 from context_archive import ContextArchive
 from dispatch_policy import _is_explicitly_free
 from memory_flow import MemoryFlow, _unlinked, _validated_project
@@ -62,10 +63,6 @@ def safe_relative(root, value):
     return target
 
 
-def matches(text, query):
-    return all(word in text.casefold() for word in str(query or "").casefold().split())
-
-
 class V6Store:
     def __init__(self, project, *, hosts_override=None):
         self.project = _validated_project(project)
@@ -86,14 +83,23 @@ class V6Store:
                     run_id TEXT NOT NULL REFERENCES v6_runs(run_id), stage_id TEXT NOT NULL,
                     seq INTEGER NOT NULL, state TEXT NOT NULL, data TEXT NOT NULL,
                     PRIMARY KEY(run_id,stage_id));
+                CREATE TABLE IF NOT EXISTS v6_examples (
+                    run_id TEXT NOT NULL REFERENCES v6_runs(run_id) ON DELETE CASCADE, stage_id TEXT NOT NULL,
+                    steps TEXT NOT NULL, delivered INTEGER NOT NULL, PRIMARY KEY(run_id,stage_id));
                 CREATE TABLE IF NOT EXISTS v6_kv (key TEXT PRIMARY KEY, data TEXT NOT NULL);
             """)
             from task_dialogue import SCHEMA
             db.execute(SCHEMA)
+            db.execute("""CREATE TABLE IF NOT EXISTS dialogue_submissions(
+                id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, turn_id TEXT NOT NULL UNIQUE)""")
         with self.connect(write=True) as db:
             turn_columns = {r[1] for r in db.execute('PRAGMA table_info(task_dialogue_turns)')}
-            if 'context_metrics' not in turn_columns:
+            if "steps" not in turn_columns:
+                db.execute("ALTER TABLE task_dialogue_turns ADD COLUMN steps TEXT")
+            if "context_metrics" not in turn_columns:
                 db.execute("ALTER TABLE task_dialogue_turns ADD COLUMN context_metrics TEXT")
+            if "actual_model" not in turn_columns:
+                db.execute("ALTER TABLE task_dialogue_turns ADD COLUMN actual_model TEXT")
             db.execute("CREATE INDEX IF NOT EXISTS dialogue_by_stage ON task_dialogue_turns(task,host,role,seq)")
             if 'activity_at' not in turn_columns:
                 db.execute("ALTER TABLE task_dialogue_turns ADD COLUMN activity_at TEXT")
@@ -269,20 +275,35 @@ class V6Store:
             wb_installed = True
         except (OSError, ValueError):
             wb_installed = False
-        installed = {"codex": bool(shutil.which("codex.cmd") or shutil.which("codex")),
+        import codex_cli
+        installed = {"codex": bool(codex_cli.executable()),
                      "claude": bool(shutil.which("claude.exe") or shutil.which("claude.cmd") or shutil.which("claude")),
                      "opencode": oc, "gemini": bool(shutil.which("gemini.cmd") or shutil.which("gemini")),
                      "workbuddy": wb_installed,
                      "local": bool(shutil.which("ollama"))}
         labels = {"codex": "Codex CLI", "opencode": "OpenCode CLI", "claude": "Claude Code", "gemini": "Gemini CLI",
                   "workbuddy": "WorkBuddy ACP", "local": "Local 7B (Ollama)"}
-        return {h: dict(installed=installed[h], label=labels[h], efforts=e) for h, e in EFFORTS.items()}
+        result = {h: dict(installed=installed[h], label=labels[h], efforts=e) for h, e in EFFORTS.items()}
+        from offline_model import BIN
+        if os.name == "nt" and (BIN / "llama-completion.exe").is_file():
+            result["local"].update(ollama_installed=installed["local"], installed=True, label="Local · Ollama / GGUF")
+        return result
+
+    @staticmethod
+    def _installed(hosts, host, model):
+        from offline_model import is_offline, available
+        if is_offline(host, model):
+            return available(model)
+        info = hosts.get(host, {})
+        return info.get("ollama_installed", info.get("installed"))
 
     def today_usage(self):
         count, tokens = 0, 0
         midnight = datetime.now(ZONE).replace(hour=0, minute=0, second=0, microsecond=0)
         for call in self.ledger.calls_between(midnight, midnight + timedelta(days=1)):
             result = call.get("result") or {}
+            if undispatched(result):
+                continue
             observations = result.get("observations", [])
             # A started invocation is an actual call even if native tokens are absent.
             if call["metadata"].get("record_origin") != "opencode-stats-summary":
@@ -290,6 +311,13 @@ class V6Store:
             tokens += sum(o["value"] for o in observations if o["quality"] == "actual"
                           and o["metric"] in ("input_tokens", "output_tokens") and o["value"] is not None)
         return dict(today_calls_actual=count, today_tokens_actual=tokens)
+
+    def require_task_boundary(self, limits):
+        # Read the current project policy even for old runs and previously queued work.
+        with self.pool_guard():
+            required = self.cards.get_workflow_settings()["v6_only_isolated"]
+        if required and not limits.get("process_isolation"):
+            raise ValueError("此项目仅允许隔离模型任务，请选择本机 gguf/ 型号")
 
     def workflow(self):
         with self.pool_guard():
@@ -346,19 +374,22 @@ class V6Store:
             entries = [e for e in self._entries() if e.get("host") == host and e.get("model") == model
                        and (account_ref is None or e.get("account_ref", "default") == account_ref)]
             card = next((e for e in entries if e.get("enabled")), entries[0] if entries else {})
-            reason = self._gate_reason(card, workflow, hosts.get(host, {}).get("installed"))
+            reason = self._gate_reason(card, workflow, self._installed(hosts, host, model))
             selection = dict(host=host, model=model, effort=effort, account_ref=account_ref)
             return dict(allow=not reason, reason=reason or "允许派发",
                         effective_selection={"requested": selection, "applied": selection if not reason else None})
 
     @staticmethod
     def _gate_reason(card, workflow, installed):
+        from offline_model import is_offline
         free = _is_explicitly_free(card)
         reason = ""
         if not workflow["enabled"]:
             reason = "项目工作流已关闭"
         elif not card:
             reason = "模型未在项目模型池中登记"
+        elif workflow.get("v6_only_isolated") and not is_offline(card.get("host"), card.get("model")):
+            reason = "此项目仅允许隔离模型任务，请选择本机 gguf/ 型号"
         elif not card.get("enabled"):
             reason = "模型已禁用"
         elif installed is None:
@@ -412,12 +443,23 @@ class V6Store:
             for k, v in (("quota_status", "unknown"), ("quota_source", "manual"), ("quota_updated_at", "")):
                 e.setdefault(k, v)
             e["efforts"] = EFFORTS.get(e["host"], ["default"])
-            e["host_installed"] = hosts.get(e["host"], {}).get("installed")
+            e["host_installed"] = self._installed(hosts, e["host"], e["model"])
             reason = self._gate_reason(e, workflow, e["host_installed"])
             e.update(dispatch_allowed=not reason, reason=reason or "允许派发")
         return {"entries": sorted(entries, key=lambda e: (-e["priority"], e["id"])), "workflow": workflow}
 
     def create_run(self, data):
+        return self.create_once(data)[0]
+
+    def create_once(self, data):
+        """Atomically claim an optional client submission id before starting a runner."""
+        submission = data.get("submission_id")
+        if submission is not None:
+            if not isinstance(submission, str) or not re.fullmatch(r"[a-fA-F0-9-]{32,36}", submission):
+                raise ValueError("提交标识无效")
+            fingerprint = digest(data)
+        from task_policy import policy, artifact
+        limits = policy(data.get("execution_policy", {}))
         specs = data.get("stages")
         if not isinstance(specs, list) or not 1 <= len(specs) <= 256:
             raise ValueError("流水线须包含 1–256 个阶段")
@@ -438,7 +480,7 @@ class V6Store:
                 if not isinstance(spec.get(field, []), list):
                     raise ValueError(f"{field} 必须为数组")
             for p in spec.get("expected_artifacts", []):
-                safe_relative(self.project, p)
+                artifact(self.project, p)
             for bid in spec.get("context_block_ids", []):
                 self.archive.expand(bid)
             config = dict(host=spec["host"], model=spec["model"], effort=spec.get("effort") or "medium")
@@ -451,6 +493,15 @@ class V6Store:
                                failover_attempts=[], usage=dict(input_tokens=None, output_tokens=None,
                                reasoning_tokens=None, quality="unknown"), handoff_sha256="",
                                 changed_files=[], review=None, attempt=1, attempt_history=[], recovery_log=[]))
+        from offline_model import is_offline
+        offline = [is_offline(s["host"], s["model"]) for s in stages]
+        if any(offline) or limits.get("process_isolation"):
+            if not all(offline) or any(s["expected_artifacts"] for s in stages):
+                raise ValueError("进程隔离仅支持本机 gguf/ 型号与文本结果，不能混用其他执行端或要求文件产物")
+            if data.get("isolate_worktree"):
+                raise ValueError("隔离模型只接收文本，请关闭分支工作区")
+            limits.update(process_isolation=True, explicit_inputs=True, read_only=True)
+        self.require_task_boundary(limits)
         ids = {s["stage_id"] for s in stages}
         if len(ids) != len(stages):
             raise ValueError("阶段 ID 重复")
@@ -463,12 +514,22 @@ class V6Store:
         stamp = now()
         run = dict(run_id="run-" + uuid.uuid4().hex[:20], kind="single" if len(stages) == 1 else "pipeline",
                    title=data.get("title") or stages[0]["title"], state="queued",
-                   created_at=stamp, updated_at=stamp, isolate_worktree=bool(data.get("isolate_worktree", True)),
-                   allow_failover=bool(data.get("allow_failover", True)), auto_start=bool(data.get("auto_start", True)),
-                   worktree_branch="", worktree_path="", stages=stages)
+                   created_at=stamp, updated_at=stamp, isolate_worktree=not limits.get("process_isolation") and bool(data.get("isolate_worktree", True)),
+                   allow_failover=not limits.get("explicit_inputs") and bool(data.get("allow_failover", True)), auto_start=bool(data.get("auto_start", True)),
+                   worktree_branch="", worktree_path="", execution_policy=limits, stages=stages)
         with self.connect(write=True) as db:
+            if submission is not None:
+                key = "submission:" + submission
+                prior = db.execute("SELECT data FROM v6_kv WHERE key=?", (key,)).fetchone()
+                if prior:
+                    receipt = json.loads(prior[0])
+                    if receipt["hash"] != fingerprint:
+                        raise ValueError("提交内容已变化，请重新核对任务")
+                    return self._load_run(db, receipt["run_id"]), False
+                db.execute("INSERT INTO v6_kv VALUES (?,?)",
+                           (key, dumps(dict(run_id=run["run_id"], hash=fingerprint))))
             self._save_run(db, run)
-        return run
+        return run, True
 
     @staticmethod
     def _save_run(db, run):
@@ -476,8 +537,17 @@ class V6Store:
         db.execute("INSERT INTO v6_runs VALUES (?,?,?) ON CONFLICT(run_id) DO UPDATE SET state=excluded.state,data=excluded.data",
                    (run["run_id"], run["state"], dumps(body)))
         for stage in run["stages"]:
+            steps = stage.get("tool_steps") or []
+            if (stage["state"] == "accepted" and stage.get("acceptance_receipt") and
+                    len(steps) >= 2 and not stage.get("recovery_log")):
+                from task_policy import TOOL_LABELS
+                if len(steps) <= 8 and all(isinstance(x, str) and x in TOOL_LABELS.values() for x in steps):
+                    db.execute("INSERT OR IGNORE INTO v6_examples VALUES (?,?,?,?)",
+                               (run["run_id"], stage["stage_id"], "|".join(steps),
+                                int(bool(stage["acceptance_receipt"].get("artifacts")))))
             db.execute("INSERT OR REPLACE INTO v6_stages VALUES (?,?,?,?,?)",
-                       (run["run_id"], stage["stage_id"], stage["seq"], stage["state"], dumps(stage)))
+                       (run["run_id"], stage["stage_id"], stage["seq"], stage["state"],
+                        dumps({k: v for k, v in stage.items() if k != "unresolved_turn_id"})))
 
     @staticmethod
     def _load_run(db, run_id):
@@ -485,9 +555,25 @@ class V6Store:
         if not row:
             raise KeyError("任务不存在")
         run = json.loads(row[0])
+        if run.get("run_id") != run_id:
+            raise ValueError("任务记录与当前任务标识不符")
         run["stages"] = [json.loads(r[0]) for r in db.execute(
             "SELECT data FROM v6_stages WHERE run_id=? ORDER BY seq", (run_id,))]
+        V6Store._pending_implementation(db, run)
         return run
+
+    @staticmethod
+    def _pending_implementation(db, run):
+        for stage in run["stages"]:
+            stage.pop("unresolved_turn_id", None)
+            if stage["state"] not in ("pending_recovery", "failed", "cancelled", "rejected") and not (
+                    run["state"] == "cancelled" and stage["state"] == "submitted"):
+                continue
+            row = db.execute("""SELECT id,status FROM task_dialogue_turns
+                    WHERE task=? AND host='codex' AND role='implement' AND status!='not_sent'
+                    ORDER BY seq DESC LIMIT 1""", (run["run_id"] + ":" + stage["stage_id"],)).fetchone()
+            if row and row["status"] in ("pending", "unknown"):
+                stage["unresolved_turn_id"] = row["id"]
 
     @contextmanager
     def _task_snapshot(self):
@@ -503,6 +589,24 @@ class V6Store:
         with self._task_snapshot() as db:
             return self._load_run(db, run_id)
 
+    def run_summaries(self):
+        """One snapshot for queue rows and the collaboration graph, without stage bodies."""
+        with self._task_snapshot() as db:
+            items = {}
+            for row in db.execute("SELECT data FROM v6_runs ORDER BY rowid DESC"):
+                body = json.loads(row[0])
+                info = {k: body.get(k) for k in ("run_id", "title", "state", "kind", "updated_at",
+                        "created_at", "worktree_branch", "isolate_worktree", "allow_failover", "execution_policy")}
+                items[body["run_id"]] = dict(info, summary=True, stages=[])
+            for row in db.execute("""
+                SELECT run_id,stage_id,state,json_extract(data,'$.title','$.depends_on',
+                    '$.host','$.model','$.effort','$.applied_config','$.requested_config') AS config
+                FROM v6_stages ORDER BY run_id,seq"""):
+                stage = dict(zip(("title", "depends_on", "host", "model", "effort",
+                                  "applied_config", "requested_config"), json.loads(row["config"])))
+                items[row["run_id"]]["stages"].append(dict(stage, stage_id=row["stage_id"], state=row["state"]))
+            return list(items.values())
+
     def list_runs(self):
         with self._task_snapshot() as db:
             return [self._load_run(db, r[0]) for r in db.execute("SELECT run_id FROM v6_runs ORDER BY rowid DESC")]
@@ -512,6 +616,21 @@ class V6Store:
             return [row[0] for row in db.execute(
                 "SELECT run_id FROM v6_runs WHERE run_id IN (SELECT value FROM json_each(?)) AND state='cancelled'",
                 (dumps(list(run_ids)),))]
+
+    def recovery_candidates(self):
+        """Read recovery intents and active IDs from one snapshot, without stage outputs."""
+        with self._task_snapshot() as db:
+            active = {row[0] for row in db.execute(
+                "SELECT DISTINCT run_id FROM v6_stages WHERE state IN ('running','reviewing')")}
+            candidates = []
+            for rid, data in db.execute("SELECT run_id,data FROM v6_runs ORDER BY rowid DESC"):
+                body = json.loads(data)
+                if body.get("run_id") != rid:
+                    raise ValueError("任务记录与当前任务标识不符")
+                pending = bool(body.get("pending_acceptance"))
+                if pending or rid in active:
+                    candidates.append((rid, pending))
+            return candidates
 
     def active_run_ids(self):
         with self._task_snapshot() as db:
@@ -531,25 +650,55 @@ class V6Store:
             run.update(state="pending_recovery", updated_at=now())
             self._save_run(db, run)
 
-    def mutate_run(self, run_id, mutate, *, resolve_acceptance=False):
+    def mutate_run(self, run_id, mutate, *, resolve_acceptance=False, reconcile_implementation=None):
         with self.connect(write=True) as db:
             run = self._load_run(db, run_id)
             if run.get("pending_acceptance") and not resolve_acceptance:
                 raise ValueError("正在核对合并验收回执，请先重试验收")
             mutate(run)
+            if reconcile_implementation:
+                sid, turn_id = reconcile_implementation
+                updated = db.execute("""UPDATE task_dialogue_turns SET status='reconciled'
+                    WHERE id=? AND task=? AND host='codex' AND role='implement' AND status IN ('pending','unknown')""",
+                    (turn_id, run_id + ":" + sid))
+                if updated.rowcount != 1:
+                    raise ValueError("轮次已变化，请刷新后核对。")
             run["updated_at"] = now()
             self._save_run(db, run)
+            self._pending_implementation(db, run)
             return run
+
+    def memory_view(self, query):
+        with self.lock:
+            view = query.get("view")
+            if view == "context":
+                with self.archive._connect() as db:
+                    rows = db.execute("SELECT id,tier,substr(content,1,160),length(content),task_id,created_at "
+                                      "FROM blocks ORDER BY created_at DESC")
+                    return dict(context_blocks=[dict(id=r[0], tier=r[1], content=r[2], chars=r[3],
+                                                     task_id=r[4], created_at=r[5]) for r in rows])
+            result = self.memory.desktop_view(view, stage=query.get("stage", "active"), q=query.get("q", ""),
+                                              offset=int(query.get("offset", 0)), entry_id=query.get("id", ""))
+            if result.get("view") in ("canvas", "list"):
+                result["settings"] = self.memory.get_settings()
+            if result.get("view") == "canvas":
+                result["canvas_layout"] = self.get_value("canvas", {"version": 1, "nodes": [], "edges": []})
+            return result
 
     def memory_query(self, stage=None, q=""):
         with self.lock:
-            rebuilt, entries = self.memory.indexed_entries()
-            entries = [e for e in entries if (stage in (None, "", "all") or e["stage"] == stage) and
-                       matches(e["title"] + "\n" + e["text"], q)]
+            words = str(q or "").casefold().split()
+
+            def include(text):
+                folded = text.casefold()
+                return all(word in folded for word in words)
+
+            rebuilt, entries = self.memory.indexed_entries(
+                stage=stage, match=(lambda title, text: include(title + "\n" + text)) if words else None)
             with self.archive._connect() as db:
                 blocks = [dict(id=r[0], tier=r[1], content=r[2], chars=len(r[2]), task_id=r[3], created_at=r[4])
                           for r in db.execute("SELECT id,tier,content,task_id,created_at FROM blocks ORDER BY created_at DESC")
-                          if matches(r[2], q)]
+                          if not words or include(r[2])]
             return dict(counts=rebuilt["counts"], settings=self.memory.get_settings(), entries=entries,
                         canvas_layout=self.get_value("canvas", {"version": 1, "nodes": [], "edges": []}),
                         context_blocks=blocks, context_status=self.archive.status())
@@ -564,7 +713,7 @@ class V6Store:
                 self.memory.update_settings({k: data[k] for k in ("retention_days", "version_control") if k in data},
                                             grant_token=grant["token"])
             else:
-                if action not in {"propose", "confirm", "pin", "unpin", "discard", "restore"}:
+                if action not in {"propose", "confirm", "pin", "unpin", "discard", "restore", "supersede"}:
                     raise ValueError("不支持的记忆操作")
                 eid = data.get("entry_id")
                 kind = data.get("kind", "fact")
@@ -576,12 +725,22 @@ class V6Store:
                 if kind in ("agreement", "decision"):
                     grant = self.memory.issue_grant(eid or kind, ttl_seconds=60)["token"]
                 payload = {k: data[k] for k in ("title", "text") if k in data}
-                if grant and action not in ("confirm", "discard"):
+                versions = None
+                if action == "supersede":
+                    replacement = data.get("replacement_id")
+                    if not isinstance(replacement, str) or not isinstance(eid, str):
+                        raise ValueError("请选择要替代的记忆")
+                    payload = {"superseded_by": replacement}
+                    versions = (data.get("entry_seq"),data.get("replacement_seq"))
+                if grant and action not in ("confirm", "discard", "supersede"):
                     payload["_grant"] = self.memory.consume_grant(grant, eid or kind)
                     grant = None
-                ev = self.memory.append_event("user", action, kind, payload, entry_id=eid, grant_token=grant)
+                ev = self.memory.append_event("user", action, kind, payload, entry_id=eid,
+                                              grant_token=grant, replacement_versions=versions)
                 if action == "propose" and kind in ("fact", "lesson"):
                     self.memory.append_event("user", "confirm", kind, {}, entry_id=ev["entry_id"])
+        if data.get("response") == "compact":
+            return {"saved": True}
         return self.memory_query()
 
     def usage_calendar(self, year, month, metric="output_tokens", selected_date=""):
@@ -600,6 +759,8 @@ class V6Store:
             if day is None:
                 continue
             meta, result = call["metadata"], call.get("result") or {}
+            if undispatched(result):
+                continue
             host, model = meta["agent"], meta["model"]
             key = f"{host}::{model}"
             color = "#" + digest(key)[:6]

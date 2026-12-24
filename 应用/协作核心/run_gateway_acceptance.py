@@ -75,7 +75,8 @@ def worker(output: Path, lock: Path, wait_seconds: int) -> int:
             payload = json.loads(result.stdout.strip())
             # Only fields produced by our probe; never persist raw process output.
             keys = ("credential_available", "gateway_reachable", "prompt_sent", "status", "call_id",
-                    "result_unknown", "model_applied", "effort_applied", "response_matches",
+                    "result_unknown", "model_applied", "reported_model", "model_source", "model_status",
+                    "effort_applied", "response_matches", "response_status", "measured_usage",
                     "ledger_completed", "diagnostics", "duration_ms")
             state["probe"] = {key: payload[key] for key in keys if key in payload}
         except (ValueError, TypeError):

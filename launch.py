@@ -19,7 +19,18 @@ def enable_desktop_fault_log():
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         stream = path.open("a", encoding="utf-8")
+        import atexit
+        from datetime import datetime
+        def checkpoint(event):
+            try:
+                stamp = datetime.now().astimezone().isoformat(timespec="seconds")
+                stream.write(f"{stamp} {event} pid={os.getpid()} python={sys.version.split()[0]}\n")
+                stream.flush()
+            except (OSError, ValueError):
+                pass
+        checkpoint("startup")
         faulthandler.enable(file=stream, all_threads=True)
+        atexit.register(checkpoint, "atexit")
     except OSError:
         if stream is not None:
             stream.close()

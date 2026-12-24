@@ -61,6 +61,7 @@ def verify(live=False):
         original_console(level, message, line, source)
     win.page.javaScriptConsoleMessage = console
     def fake(selection, cwd, prompt, emit, cancel_event, **kwargs):
+        kwargs["on_handoff"]()
         invocations.append(prompt)
         (cwd / "proof.txt").write_text("V6_WORKFLOW_OK\n", encoding="utf-8")
         emit("stdout", "V6_WORKFLOW_OK")
@@ -122,16 +123,30 @@ def verify(live=False):
 
     def dispatch(prompt):
         before = {r["run_id"] for r in store.list_runs()}
+        if js("return document.querySelector('.composer-body').hidden;"):
+            click("展开指令")
+        if not js("return !!document.querySelector('[aria-label=预期产物]');"):
+            click("多阶段 DAG")
+            fill("预期产物", "proof.txt")
         fill("任务说明", prompt)
-        click("派发执行", ".dispatch")
+        click("预览派发", ".dispatch")
+        assert js("return document.querySelector('.confirm-prompt-pre')?.innerText.includes('proof.txt');")
+        assert {r["run_id"] for r in store.list_runs()} == before
+        click("取消", ".confirm-actions button")
+        assert {r["run_id"] for r in store.list_runs()} == before
+        assert js("const t=document.querySelector('[aria-label=任务说明]'); t.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',ctrlKey:true,bubbles:true})); return true;")
+        until(lambda: js("return !!document.querySelector('.confirm-dispatch');"))
+        click("确认派发", ".confirm-dispatch")
         until(lambda: any(r["run_id"] not in before for r in store.list_runs()))
         return next(r["run_id"] for r in store.list_runs() if r["run_id"] not in before)
 
     report = {"mode": "live-codex-high" if live else "offline", "checks": []}
     try:
-        until(lambda: js("return !!document.querySelector('.connection.live');"), 25)
+        until(lambda: js("return !!document.querySelector('.connection.online');"), 25)
         click("任务执行", ".workspace-tabs button")
-        until(lambda: js("return !!document.querySelector('.connection.live') && !!document.querySelector('.composer select[aria-label=\"型号\"] option[value=\"gpt-6-astra\"]');"), 25)
+        until(lambda: js("return !!document.querySelector('.connection.online') && !!document.querySelector('.composer select[aria-label=\"执行宿主\"] option[value=\"codex\"]');"), 25)
+        pause(500)
+        win.grab().save(str(base / "compose.png"))
         fill("执行宿主", "codex")
         fill("型号", "gpt-6-astra")
         fill("思考档次", "high")
@@ -177,9 +192,14 @@ def verify(live=False):
             rid = dispatch("RECOVERY-FAIL: write proof.txt")
             finished(rid, "failed")
             fill("重做或恢复说明", "修复执行问题后继续")
+            assert js("const box=document.querySelector('.stage-recovery input[type=checkbox]'); if(!box) return false; box.click(); return true;")
+            pause()
+            js("const el=document.querySelector('.stage-recovery select[aria-label=思考档次]'); el.value='low'; el.dispatchEvent(new Event('change',{bubbles:true})); return true;")
+            pause()
             click("重新执行此阶段")
             finished(rid, "submitted")
             assert current(rid)["stages"][0]["attempt_history"][0]["state"] == "failed"
+            assert current(rid)["stages"][0]["applied_config"]["effort"] == "low"
             report["checks"].append("GUI failure -> retry -> submitted")
 
             rid = dispatch("RECOVERY-UNKNOWN: write proof.txt")
@@ -191,11 +211,31 @@ def verify(live=False):
             assert len(invocations) == calls
             report["checks"].append("GUI pending recovery -> submitted without replay")
 
+        until(lambda: js("return !!document.querySelector('.review-pane .file-row');"))
+        assert js("return document.querySelector('.decision .success-button').disabled;")
+        js("document.querySelector('.review-pane .file-row').click(); return true;")
+        until(lambda: js("return !!document.querySelector('.read-file input') && document.querySelector('.code-view').innerText.includes('V6_WORKFLOW_OK');"))
+        js("document.querySelector('.read-file input').click(); return true;")
+        until(lambda: js("return !document.querySelector('.decision .success-button').disabled;"))
+        if not live:
+            artifact = Path(current(rid)["worktree_path"]) / "proof.txt"
+            original = artifact.read_bytes()
+            artifact.write_text("CHANGED AFTER REVIEW", encoding="utf-8")
+            click("刷新变更")
+            until(lambda: js("return !!document.querySelector('.code-view')?.innerText.includes('CHANGED AFTER REVIEW') && !document.querySelector('.read-file input').checked && document.querySelector('.decision .success-button').disabled;"))
+            artifact.write_bytes(original)
+            click("刷新变更")
+            until(lambda: js("return !!document.querySelector('.code-view')?.innerText.includes('V6_WORKFLOW_OK');"))
+            assert js("const box=document.querySelector('.read-file input'); if(box.checked) return false; box.click(); return true;")
+            report["checks"].append("Snapshot change invalidates file confirmations and blocks stale approval")
+        pause(400)
+        win.grab().save(str(base / "review.png"))
         fill("验收备注或退回原因", "已检查真实文件内容与 Diff")
         assert js("const box = document.querySelector('.acceptance input[type=checkbox]'); if (!box) return false; box.click(); return true;")
         pause()
         click("验收通过")
         until(lambda: current(rid)["state"] == "accepted")
+        until(lambda: current(rid).get("worktree_closed"), 10)
         assert current(rid)["worktree_closed"]
         assert (project / "proof.txt").read_text(encoding="utf-8").strip() == "V6_WORKFLOW_OK"
         assert not errors, errors
@@ -222,7 +262,9 @@ def verify(live=False):
                 manager.cancel(run["run_id"], "验收脚本结束")
                 manager.wait(run["run_id"], timeout=15)
         win.close()
-        app.processEvents()
+        if win.server.thread.is_alive():
+            win.server.stop()
+        until(lambda: not win.server.thread.is_alive(), 15)
         assert not win.server.thread.is_alive(), "server did not close"
         (base / ("v6_live_workflow.json" if live else "v6_recovery_workflow.json")).write_text(
             json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")

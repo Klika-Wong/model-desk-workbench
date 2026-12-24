@@ -45,7 +45,8 @@ def problem(value):
 
 
 class NativeReply:
-    def __init__(self, host, session, bind, emit, bound_output=None):
+    def __init__(self, host, session, bind, emit, bound_output=None, on_tool=None):
+        self.on_tool = on_tool
         self.bound_output = bound_output
         self.host, self.session, self.bind, self.emit = host, session, bind, emit
         self.confirmed = self.ended = False
@@ -78,6 +79,12 @@ class NativeReply:
             self.error = problem(event) or "原生服务返回错误"
         if not self.confirmed:
             return
+        if self.on_tool:
+            self.on_tool(event)
+        from task_policy import active_attempt
+        budget = active_attempt()
+        if budget is not None:
+            budget.observe(self.host, event)
         if self.host=="claude":
             if event.get("parent_tool_use_id"):
                 return
@@ -128,7 +135,8 @@ class NativeReply:
                 self.usage[field]=n
 
 
-def run(selection, cwd, prompt, emit, cancel, *, read_only, resume_id, bind, on_dispatch, on_handoff=None):
+def run(selection, cwd, prompt, emit, cancel, *, read_only, resume_id, bind, on_dispatch, on_handoff=None, on_tool=None,
+        mcp_specs=None):
     from v6_runner import _spawn, _readers, kill_process_tree
     from first_use import proxy_env
     host, model=selection["host"],selection["model"]
@@ -153,6 +161,9 @@ def run(selection, cwd, prompt, emit, cancel, *, read_only, resume_id, bind, on_
             args += ["--tools","","--strict-mcp-config"]
         else:
             args += ["--allowedTools", "Edit(/**)"]
+        if mcp_specs:
+            args += ["--mcp-config", json.dumps({"mcpServers":mcp_specs}, ensure_ascii=False),
+                     "--allowedTools", *("mcp__" + name + "__*" for name in mcp_specs)]
     else:
         args += ["--output-format","stream-json","--model",model]
         if read_only:
@@ -162,7 +173,7 @@ def run(selection, cwd, prompt, emit, cancel, *, read_only, resume_id, bind, on_
         import gemini_turn_model
         before = gemini_turn_model.cursor(cwd, session)
     proc=_spawn(args,cwd,env)
-    reply=NativeReply(host,session,bind,emit,bound_output)
+    reply=NativeReply(host,session,bind,emit,bound_output,on_tool)
     streams,readers=_readers(proc)
     def write():
         try:
