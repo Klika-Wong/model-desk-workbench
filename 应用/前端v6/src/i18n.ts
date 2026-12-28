@@ -1,13 +1,16 @@
-import english from '../../文档/界面英文.json' with { type: 'json' };
-
-const phrases:Record<string,string>=english;
+let phrases:Record<string,string> | undefined;
+export async function prepareUiLanguage() {
+  if (!phrases && document.documentElement.lang === 'en') {
+    phrases = (await import('../../文档/界面英文.json')).default;
+  }
+}
 export function uiLocale() {
-  return typeof document!=='undefined' && document.documentElement.lang==='en' ? 'en' : 'zh-CN';
+  return phrases && typeof document!=='undefined' && document.documentElement.lang==='en' ? 'en' : 'zh-CN';
 }
 export function uiText(value:string):string;
 export function uiText<T>(value:T):T;
 export function uiText(value:unknown) {
-  if(typeof value!=='string' || uiLocale()!=='en' || !value)return value;
+  if(!phrases || typeof value!=='string' || uiLocale()!=='en' || !value)return value;
   const key=value.trim();
   let translated=phrases[key];
   if (!translated && key.startsWith('Error: ')) {

@@ -35,19 +35,31 @@ from PySide6.QtWidgets import (  # noqa: E402
     QWidget,
 )
 
-from panels_files import FilesAndRulesPanel, WorkspaceScanJob  # noqa: E402
-from panels_memory_clean import MemoryCleanPanel, MemoryQueryJob  # noqa: E402
-from panels_settings import SettingsAndMorePanel  # noqa: E402
-from panels_stages import StagesPanel  # noqa: E402
-from panels_tasks_clean import TasksCleanPanel  # noqa: E402
-from panels_usage import UsageCalendarPanel  # noqa: E402
 from styles import CLEAN_LIGHT_QSS, get_theme_qss  # noqa: E402
 import worktree_runner  # noqa: E402
 
-try:
-    from panels_pool import CollaborationPoolPanel  # noqa: E402
-except Exception:
-    CollaborationPoolPanel = None  # type: ignore[assignment]
+
+def _load_native_panels():
+    global FilesAndRulesPanel, WorkspaceScanJob, MemoryCleanPanel, MemoryQueryJob
+    global SettingsAndMorePanel, StagesPanel, TasksCleanPanel, UsageCalendarPanel, CollaborationPoolPanel
+    if "CollaborationPoolPanel" in globals():
+        return
+    from panels_files import FilesAndRulesPanel, WorkspaceScanJob
+    from panels_memory_clean import MemoryCleanPanel, MemoryQueryJob
+    from panels_settings import SettingsAndMorePanel
+    from panels_stages import StagesPanel
+    from panels_tasks_clean import TasksCleanPanel
+    from panels_usage import UsageCalendarPanel
+    try:
+        from panels_pool import CollaborationPoolPanel
+    except Exception:
+        CollaborationPoolPanel = None
+
+
+# Keep the original public names for clients that import this module directly.
+# launch.py uses runpy.run_path; only the native window needs the legacy panels.
+if __name__ not in ("<run_path>", "__main__"):
+    _load_native_panels()
 
 
 class CommandPaletteDialog(QDialog):
@@ -106,6 +118,7 @@ class WorkbenchMainWindow(QMainWindow):
     """Calm, spacious, Codex-inspired native desktop workbench (v5)."""
 
     def __init__(self, initial_root: Path | None = None):
+        _load_native_panels()
         super().__init__()
         self.setObjectName("WorkbenchWindow")
         self._close_retry = QTimer(self)
@@ -881,6 +894,8 @@ def main(start_services=None) -> int:
 
     if start_services is not None:
         start_services()
+    from display_preferences import room_graphics_args
+    sys.argv.extend(room_graphics_args())
     app = QApplication(sys.argv)
     settings = QSettings("PersonalWorkbench", "DesktopV5")
     theme = str(settings.value("theme", "light") or "light")

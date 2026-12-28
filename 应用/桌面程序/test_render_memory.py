@@ -17,12 +17,22 @@ class RenderMemoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             name = str(Path(td) / "ui.ini")
             prefs = QSettings(name, QSettings.Format.IniFormat)
-            self.assertTrue(display_preferences.low_memory_rendering(prefs))
+            self.assertEqual(display_preferences.low_memory_rendering(prefs), sys.platform != "win32")
             for value in (False, True):
                 prefs.setValue(display_preferences.LOW_MEMORY_KEY, value)
                 prefs.sync()
                 self.assertIs(display_preferences.low_memory_rendering(
                     QSettings(name, QSettings.Format.IniFormat)), value)
+
+    def test_room_graphics_respects_overrides(self):
+        with patch.object(sys, "platform", "win32"), patch.object(sys, "argv", ["launch.py"]), \
+                patch.dict(os.environ, {}, clear=True), patch.object(display_preferences, "low_memory_rendering", return_value=False) as low:
+            self.assertIn("d3d11", display_preferences.room_graphics_args())
+            low.return_value = True
+            self.assertEqual([], display_preferences.room_graphics_args())
+            low.return_value = False
+            os.environ["QT_QUICK_BACKEND"] = "software"
+            self.assertEqual([], display_preferences.room_graphics_args())
 
     def configure(self, *, enabled=True, environ=None, args=(), backend="", platform="win32"):
         fake = Mock()

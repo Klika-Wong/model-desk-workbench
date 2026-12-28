@@ -10,7 +10,6 @@ from PySide6.QtCore import QSettings, QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout
 
 import workbench_health as health
-from first_use_widgets import settings_style
 from interface_language import english, translate_widgets
 
 
@@ -35,6 +34,32 @@ class ConnectionSettings(QObject):
         self.project_connections.setWordWrap(True)
         self.project_connections.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.project_connections)
+        self._controls_ready = False
+        self.preferences = QSettings("PersonalWorkbench", "DesktopV5")
+        self.acknowledged = set(self.preferences.value("diagnostics/read", [], type=list))
+        self.displayed_ids = set()
+        self.error_count = 0
+        self.local_errors = []
+        self.codex_errors = []
+        self.active_errors = {}
+        self.exe = None
+        self.opened_at = None
+        self.generation = 0
+        self.busy = False
+        self._stopped = False
+        self.warned_until = 0
+        self.timer = QTimer(self)
+        self.timer.setInterval(30000)
+        self.timer.timeout.connect(self.check)
+        self.ready.connect(self.display, Qt.ConnectionType.QueuedConnection)
+        self.toggle.toggled.connect(self.change)
+        self.activate(self.toggle.isChecked())
+
+    def _ensure_controls(self):
+        # Background checks and unread counts do not require a text document.
+        if self._controls_ready:
+            return
+        layout = self.dialog.layout()
         self.status = QLabel()
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
@@ -53,34 +78,22 @@ class ConnectionSettings(QObject):
         self.mark_read.clicked.connect(self.mark_errors_read)
         history.addWidget(self.mark_read)
         layout.addLayout(history)
-        self.preferences = QSettings("PersonalWorkbench", "DesktopV5")
-        self.acknowledged = set(self.preferences.value("diagnostics/read", [], type=list))
-        self.displayed_ids = set()
         self.error_view = QPlainTextEdit()
         self.error_view.setReadOnly(True)
         self.error_view.setMinimumHeight(145)
         self.error_view.setPlaceholderText("尚无报错记录")
         layout.addWidget(self.error_view)
-        self.error_count = 0
-        self.local_errors = []
-        self.codex_errors = []
-        self.active_errors = {}
-        self.exe = None
-        self.opened_at = None
-        self.generation = 0
-        self.busy = False
-        self._stopped = False
-        self.warned_until = 0
-        self.timer = QTimer(self)
-        self.timer.setInterval(30000)
-        self.timer.timeout.connect(self.check)
-        self.ready.connect(self.display, Qt.ConnectionType.QueuedConnection)
-        self.toggle.toggled.connect(self.change)
         self.refresh.clicked.connect(self.check)
         self.launch.clicked.connect(self.open_agy)
-        self.activate(self.toggle.isChecked())
+        self._controls_ready = True
+        self.refresh.setEnabled(self.toggle.isChecked())
+        self.launch.setEnabled(bool(self.exe) and self.opened_at is None)
+        self.set_language(self.language)
+        self.render_errors()
 
     def show(self):
+        from first_use_widgets import settings_style
+        self._ensure_controls()
         reader = getattr(self.window, "reading_size", None)
         self.dialog.setStyleSheet(settings_style(getattr(self.window, "workbench_theme", "dark") == "light",
                                                  reader.value if reader is not None else 13))
@@ -93,6 +106,8 @@ class ConnectionSettings(QObject):
 
     def set_language(self, language):
         self.language = language
+        if not self._controls_ready:
+            return
         translate_widgets(self.dialog, language)
         self.render_status()
 
@@ -117,6 +132,8 @@ class ConnectionSettings(QObject):
         return " · ".join(field(part) for part in parts)
 
     def render_status(self):
+        if not self._controls_ready:
+            return
         if self.snapshot_lines:
             lines = [f"{self.text(name)}　{self.text(value)}" for name,value in self.snapshot_lines]
             self.status.setText("\n\n".join(lines) + (f"\n{self.exe}" if self.exe else ""))
@@ -141,15 +158,17 @@ class ConnectionSettings(QObject):
 
     def render_errors(self):
         events = sorted(self.codex_errors + self.local_errors, key=lambda row: row[0], reverse=True)[:20]
-        blocks = [f"{datetime.fromtimestamp(ts):%m-%d %H:%M:%S}　{title}\n{detail}"
-                  for ts, title, detail in events]
-        content = "\n\n".join(blocks)
-        if content != self.error_view.toPlainText():
-            self.error_view.setPlainText(content)
+        if self._controls_ready:
+            blocks = [f"{datetime.fromtimestamp(ts):%m-%d %H:%M:%S}　{title}\n{detail}"
+                      for ts, title, detail in events]
+            content = "\n\n".join(blocks)
+            if content != self.error_view.toPlainText():
+                self.error_view.setPlainText(content)
         self.displayed_ids = {hashlib.sha256(f"{ts}\0{title}\0{detail}".encode()).hexdigest()
                               for ts, title, detail in events}
         unread = len(self.displayed_ids - self.acknowledged)
-        self.mark_read.setEnabled(bool(unread))
+        if self._controls_ready:
+            self.mark_read.setEnabled(bool(unread))
         count = unread if self.toggle.isChecked() else 0
         if self.error_count != count:
             self.error_count = count
@@ -175,10 +194,12 @@ class ConnectionSettings(QObject):
         self.generation += 1
         self.exe = None
         self.opened_at = None
-        self.launch.setEnabled(False)
+        if self._controls_ready:
+            self.launch.setEnabled(False)
         self.active_errors.clear()
         self.render_errors()
-        self.refresh.setEnabled(enabled)
+        if self._controls_ready:
+            self.refresh.setEnabled(enabled)
         self.set_message("正在检测…" if enabled else "检测已关闭。开启后每 30 秒检查一次。")
         if enabled:
             self.timer.start()
@@ -240,7 +261,8 @@ class ConnectionSettings(QObject):
                 agy += " · 正在等待启动"
         self.snapshot_lines = [("Codex",codex), ("Dot",data["dot"]), ("系统代理",data["proxy"]), ("Antigravity",agy)]
         self.render_status()
-        self.launch.setEnabled(bool(self.exe) and self.opened_at is None)
+        if self._controls_ready:
+            self.launch.setEnabled(bool(self.exe) and self.opened_at is None)
         if deadline and deadline != self.warned_until:
             self.record_error("Codex · 限流保护", codex)
         self.warned_until = deadline
@@ -256,7 +278,8 @@ class ConnectionSettings(QObject):
             self.set_message(message)
             return
         self.opened_at = time.monotonic()
-        self.launch.setEnabled(False)
+        if self._controls_ready:
+            self.launch.setEnabled(False)
         self.set_message("已请求打开 Antigravity，正在等待桌面窗口…")
         QTimer.singleShot(3000, self.check)
         QTimer.singleShot(31000, self.check)

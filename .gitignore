@@ -37,3 +37,8 @@ dist-*/
 /应用/前端v6/wb-fusion-captures/
 # Only ship the assets from a clean build (CI force-adds dist).
 /应用/前端v6/dist/assets/
+
+# Workstation-only consumption index and optional local scenery
+/应用/.room-meter/
+/应用/前端v6/dist/cabin/decor/
+/应用/前端v6/dist/cabin/palette/

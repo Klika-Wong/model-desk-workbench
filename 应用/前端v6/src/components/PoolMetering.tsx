@@ -7,7 +7,8 @@ import { number, request } from '../api/client';
 import type { Hour, PoolEntry, UsageCalendar, UsageDay, Workflow } from '../types/v6';
 import { Badge } from './ui';
 import { ModelHosts, type SaveModel } from './ModelHosts';
-import CollaborationMap from './CollaborationMap';
+import {lazy, Suspense} from 'react';
+const CollaborationMap = lazy(()=>import('./CollaborationMap'));
 const metrics = [['output_tokens', '输出 Token'], ['input_tokens', '输入 Token'], ['reasoning_tokens', '推理 Token'], ['requests', '请求数'], ['duration_ms', '耗时']];
 export default function PoolMetering({ useModel, policy }: { useModel: (entry: PoolEntry) => void; policy:boolean }) {
   const {data,act,refresh}=useWorkbench();
@@ -62,7 +63,7 @@ export default function PoolMetering({ useModel, policy }: { useModel: (entry: P
     },'已更新项目模型');
   };
   if(!policy)return <ModelHosts save={update} useModel={useModel}/>;
-  return <div className="policy-view"><CollaborationMap/><section>{workflow && <div className="workflow-panel">
+  return <div className="policy-view"><Suspense fallback={null}><CollaborationMap/></Suspense><section>{workflow && <div className="workflow-panel">
     <div className="section-heading"><strong><ShieldCheck size={15}/>{uiText("工作流门禁")}</strong>
       <Badge state={workflow.enabled ? 'active' : 'discarded'}/></div>
     <div className="workflow-switches">{([['enabled', '启用工作流'], ['paid_allowed', '允许付费模型'],

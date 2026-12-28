@@ -2,6 +2,7 @@ import { uiText } from '../i18n';
 import type { ReactNode } from 'react';
 
 const glyphs = {
+  rooms: <><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M2 10h16M8 3v7m4 0v7"/></>,
   workbench: <><rect x="2.5" y="3" width="15" height="14" rx="2.5"/><path d="M3 7h14M7.5 7v9.5m3.5-5 1.5 1.5L15 10.5"/></>,
   workspace: <><path d="M2 6V4.5A1.5 1.5 0 0 1 3.5 3h4L10 5.5h6.5A1.5 1.5 0 0 1 18 7v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6Z"/><path d="M2.5 8h15"/></>,
   execution: <><rect x="2" y="3.5" width="16" height="13" rx="2.5"/><path d="m8 7 4.5 3L8 13Z" fill="currentColor" stroke="none"/></>,
@@ -16,7 +17,7 @@ const glyphs = {
 } satisfies Record<string, ReactNode>;
 
 export type WorkbenchIconName = keyof typeof glyphs;
-export const workspaceIconNames = ['workspace', 'execution', 'models', 'memory', 'files'] as const;
+export const workspaceIconNames = ['workspace', 'execution', 'models', 'memory', 'files', 'rooms'] as const;
 
 export function WorkbenchIcon({ name, size = 16, label, className }: {
   name: WorkbenchIconName; size?: number; label?: string; className?: string;

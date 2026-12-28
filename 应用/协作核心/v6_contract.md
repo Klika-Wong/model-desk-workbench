@@ -1,7 +1,13 @@
 # 个人中台 V6 统一架构与前后端冻结契约
 
 
-### Codex原生进程复用
+### Codex连接与首轮上下文
+
+WORKBENCH_CODEX_RETRY_GUARD 默认 0。设为 1 时，Codex 只读、无执行预算的项目对话在同一轮连续收到至少 3 次连接重试通知，且从首次起已满 90 秒时，在该次重试通知处停止等待。收到有效输出或工具进展即重新计数。无重试通知的长推理仍按原上限等待。支持复用进程及无工作台 MCP 的 exec 路径。中断标记为结果未知，先核对原生会话，不补发。
+
+WORKBENCH_CODEX_FIRST_CONTEXT 默认 0。设为 1 后，仅新 Codex 任务对话的 auto 首轮，在交接正文和提交摘要逐字相同、均未截断、长度至少 240 字且状态为 review、accepted 或 blocked 时，交接引用本轮 progress.summary。保留提交原文、独立证据、状态、作者、版本及完整回执。已有会话、已知窗口占用、显式上下文模式按原路径处理。两项均在启动服务前设置。
+
+## Codex原生进程复用
 
 Windows 上的 Codex 原生项目对话仅在只读、无执行预算且已核对 npm x64 0.154.0 启动器时可复用。未注入 MCP 时，默认 WORKBENCH_CODEX_WARM=auto 仅长交接首次触发，后续须同项目、会话、配置、型号、强度及原生用量。私有 stdio 进程每个后端最多保留一个，空闲 45 秒释放。0 关闭，1 将适用范围扩至符合前置条件的短对话。WORKBENCH_CODEX_NATIVE=0 禁用原生直启及进程复用，1 允许适用的只读对话单独直启。普通冷调用默认保留原启动器。
 
@@ -452,6 +458,14 @@ GET usage/companies/today 按 UTC+8 返回可读取的本机调用。companies �
 V6 桌面设置按当前 Windows 用户保存开关。开启时后台读取本机诊断，工作台 Codex 阶段在新进程启动前核对冷却期。桌面按需启动用户选择的 Antigravity 程序并核对窗口。检测启用时，底栏提供最近报错入口，合并 Codex 最近 24 小时的 429 和本次桌面会话检测到的异常，按时间倒序展示最多 20 条。
 
 ### 项目模型与本机运行
+
+GET machine/policy 只读取系统压力，返回 pressure、profile、sample_interval_ms、poll_multiplier。界面可见时每 30 秒刷新。balanced、economy、constrained 对应 3000/5000/10000 毫秒和 1/2/4 倍非关键刷新间隔。恢复需越过阈值 15% 且连续两次满足条件。
+
+桌面隐藏后在第 2、3、5 分钟复用系统内存读数，按相邻两次实际压力判定，连续 critical 可在第 3 分钟、连续 high 或更高可在第 5 分钟探测休眠。普通或未知压力等到第 10 分钟。正在写入、忙碌、页面未就绪或存在未保护编辑时保留页面。仅在同一匿名窗口的本地应用地址交接已收起的对话草稿，键为项目路径、宿主、任务三元组。上限 64 条且序列化后不超过 262144 个 UTF-16 码元，超限不截断。恢复确认前保留内存副本并禁止输入。无需 HTTP 接口，不落盘。
+
+GET machine/resources 增加 workbench（含上述策略、total_mb、available_mb、used_percent、tree_mb、private_mb、process_count、unreadable_count、partial、sampled_at、groups、cache）。内存值以 MiB 计，工作集之和可能重复计算共享页。groups 的 host、renderer、qt_other、executors、other 含 count、working_set_mb、private_mb。只枚举本进程树，未能确认的归属保留在其他项。
+
+POST machine/reclaim 仅接受空对象，返回本次 reclaimed 和 cache。cache 含 total、protected、idle、累计 reclaimed、limit、ttl_seconds。选择、移除及每 30 秒触发空闲检查，三档保留上限分别为 3/1/0，过期时间为 900/300/0 秒。忙碌、锁库及活动项目不回收，不停止进程。仅保留最近 128 个释放路径提示用于同一次运行中重开时跳过重复的 Git 初始化提交，存储检查和写入版本控制照常执行。
 项目快照的 pool_refresh_pending 为 true 时，宿主探测或模型池写入仍在进行。界面暂用最近一次完整视图，首次没有视图时模型列表为空，未观测的安装状态为 null。桌面会重读当前项目的模型池；实际派发会在探测后持写锁重新核对开关和当日用量，再预留调用。
 
 模型池写操作可传 project 校验项目；catalog-refresh 加 preview=true 仅返回 host 和 models，不启用候选。原调用保持兼容。
@@ -474,6 +488,19 @@ save_value 和 clear_value 使用当前 revision 和 variable，仅限登记过�
 本机 Handoff Ledger 的可选上下文块为 ledger-route。仅当本项目本宿主的本地服务已授权 handoff_status、task_handoff 和 task_resume 时提供。按任务或执行阶段生成稳定话题，普通任务对话与反重力任务会话区分静态协议说明与动态信号（写回版本、文件标记、敏感跳过/受限计数、待补交接提醒）：冷启、重同步、重连新连接身份、切换模式/角色或 MCP 授权 revision 变化时发送完整说明并提示核对 handoff_status；同原生会话热轮无变化时不重发，仅动态信号变化时只发精简增量（保留敏感路径提醒、待补交接和冲突重读约束），引导优先用 task_resume 一次取版本、文件变化与摘要，确需全文/检查明细再读 task_handoff，禁止把本地提示或缓存当作审批、验收或写依据；同目录可写执行阶段仅在支持的 CLI 注入。关闭记忆的对话、隔离、限定输入和只读执行阶段不加此块。默认隔离模式（ledger_mode=isolated，handoff_status 报 connection_mode=isolated、private_scope=connection、context_scope=connection）为每个独立服务分配临时身份与临时存储，断开即清。工作台可信启动端（mcp_center.servers/acp 或 grant 授权参数）可选开启共享安全模式（shared=true / ledger_mode=shared，状态报 connection_mode=shared，private_scope、context_scope 与 archive_policy 均为 disabled），中继在工具列表与直接调用两侧仅放行共享交接与项目工具，禁止私有笔记（private_note/private_recall）、原始归档（context_capture/compress/search/expand/status）、增量游标（memory_feed）及单代理片段分享（context_share）；或为单个已验证本机服务显式绑定持久角色（role / ledger_mode=role，小写字母开头 1–48 位，拒绝保留名 author、worker*、shared*，与 shared 互斥），由可信启动端调用各项目绑定的 server.serve（工作台沿用其已安装版本，开发目录沿用 isolated-r1） 仅将具名私有笔记持久化于工作台本地角色目录（状态报 connection_mode=role、private_scope=persistent），原始归档仍绑定单次连接临时目录并在断开时销毁（context_scope=connection），禁止读取项目共享原始归档，拒绝模型通过工具参数切换角色。数字版本提示保留旧回执格式兼容；正式开发任务的可写轮次附无隐私关联编号（hl-12位十六进制，亦支持启动端 turn_ref 绑定），声明文件变更但本轮无匹配有效回执时生成可查待补交接状态（shared_progress.pending_handoff 含 ref/refs 及 ledger-route 提醒）。清除待办要求有效 author、receipt.ok=true、receipt.verified=true、明确 unchanged 文件覆盖且版本严格递增；临时身份必须匹配对应 hl- 关联编号方可消除该轮待办，避免同宿主其他独立连接、其他智能体、旧回执或残缺结果误清；未发送、已取消、中途撤权、no_memory、只读与停用服务均不产生待办、不展示提醒。此提示不代表调用成功，不改变工作台权限、审批、验收或已有记忆存储。
 
 ## 项目任务对话
+
+### OpenCode 原生会话发现与转交
+
+OpenCode 服务发现独立于 workbuddy_gateway。按消息 ID 查 state 时，若该轮最后一条助手消息报告了型号，返回 turn_model（仅 providerID、id、variant），model 仍为当前会话配置。仅该轮以 failed 结束时返回 failure={code,hint}，使用固定提示，code 为 insufficient_quota、authentication、access_denied、rate_limit、provider_network、provider_unavailable 或 unknown。优先识别额度错误，不回传供应商原文、响应头或响应体。查询不触发重试或切换。
+
+MCP `workbench_connection` 返回 `opencode_discovery=workbench_opencode`、`opencode_identity=native_session`；`workbench_status.opencode` 说明发现与发送能力。`workbench_opencode` 支持 `list`（默认）、`state`、`prompt`。通过已安装 OpenCode V2 CLI 的 `api` 命令复用本机服务发现和认证，不读写模型 API Key，不按 Key 或型号缓存会话。首次调用不自动派发。
+
+- `list(cursor="",limit=20)` 查询执行目录的非归档根会话；`limit` 为 1–50，返回 `sessions`、`next_cursor`。每项包含原生 `session`、标题、目录、当前型号、`activity`（running/idle/unknown）与时间。即使游标携带其他筛选条件，也逐项复核规范目录。没有打开桌面窗口的持久原生会话仍可列出，idle 不表示窗口在线。活动状态查询失败时保留目录列表并标记 unknown。连接失败不伪装为空列表。
+- `state(session,message_id="")` 先核对原生会话确实存在且属于当前执行目录。默认只读会话元数据；指定 `message_id` 时先查收件箱，再按最新优先最多读取 250 条消息找到准确用户消息，止于下一用户/合成消息或 idle 边界。返回公开 text 回复（最多 12000 字符及截短标记），不回传推理、工具详情、凭据或其他轮次。`status` 为 queued/running/succeeded/failed/interrupted/superseded/unknown；窗口未命中保持 unknown，并返回历史截短提示。
+- `prompt(session,prompt,request_id,task_id="")` 必须指定会话及 1–100 位稳定请求标识；绑定客户端后才可发送。可选 task_id 必须存在于绑定项目，附上共享任务 ID、标题、当前状态、交接版本和读取提示；不复制原宿主私有对话。原生模型和权限沿用目标会话，`delivery=queue` 不抢占正在执行的轮次。消息 ID 来自项目、会话、客户端、请求标识，原生服务对同 ID 去重；新任务使用新标识。返回 queued 仅确认入队，传输异常为 unknown，沿原 session/message_id 查询，禁止自动重放或换标识重发。此入口不创建新会话，不变更任务领取、提交与控制端验收。
+
+工作树连接仅能发现和转交当前执行目录的会话。旧 MCP 进程重新连接后加载新工具；无需随模型 Key 轮换重新登记。`opencode_bridge.py --project <目录> list|state|prompt` 是相同实现的 CLI 入口，prompt 从 stdin 读取正文，供尚未重连的客户端使用。
+
 GET workspace/task-dialogue 每轮增加 steps（按首次出现排序的 {label, status} 数组）和 steps_omitted（超过 64 项时为 true）。同一工具调用更新原行，状态为 running、completed、failed、cancelled 或 unknown。轮次结束仍无结果的操作显示 unknown。旧记录或宿主未提供工具事件时返回空数组。仅保存固定操作类别与状态，不保存工具参数、输出和调用标识。Antigravity 沿用 agy/state 的 messages 工具行与详情。
 
 在 /api/v6/workspace/task-dialogue 下，GET 按 project、task_id 和 host 返回最近 60 轮持久回执；POST 接收 project、task_id、host、model、text 发起任务对话。host 可选 codex（默认）、workbuddy、opencode、claude、gemini。Claude Code 和 Gemini CLI 首轮使用新 UUID，续轮传 --resume 和同一个 UUID，并核对初始化回执。Claude Code 的可写轮次允许在当前工作目录使用文件编辑工具，只读轮次关闭工具。Claude Code 的 ollama/ 前缀仅指向回环 Ollama。未获得有效回复时不录入对比表。OpenCode 续聊前验证会话所属目录，WorkBuddy 使用原生 ACP 的 session/load 并忽略历史回放。Antigravity 沿用 agy/connect 与 agy/prompt。任务和当前项目须一致。首个正文事件记为 first_ms；usage 记录该轮的原生计数。replay 和推理事件不计入首字。恢复同一会话时发送变更块和移除键。相同任务的在途或未知轮次不自动重放。
@@ -530,6 +557,24 @@ GET workspace/catalog 接受 q、source、group、offset，按最近修改时间
 
 ## 个人知识库
 
+对 ds7b-fast 的适用分节资料，在已授权快照中识别唯一标题及部分常见标题缩写，优先给每个明确对象分配一段，其余位置按对象轮流补齐，仍以五段为上限。最多四个对象，按对象分别选择原文并校验字段和量纲，单个对象明确缺证可导致整问拒答。未走该路径的自由回答也会对部分明确字段检查引用。短文、表格、歧义或无明确标题沿用其他路径。多对象会增加推理时延。此策略不能保证任意比较推断、单位换算或数量计算正确。
+
+ds7b-fast 对可识别的独立分问在同一授权快照内分别选句，支持明确标题或单资料范围、最多四问。每问编号限于本问候选，最终引用仍指向同一份最多五段的来源列表。缺失可逐项提示。逐问记录允许的来源、实际引文和缺项，核对引用范围与原文一致性。对明确的同字段两项差值、合计和同日分钟差可作保守复算。对 ds7b-fast 通用生成路径校验回显、部分数字、否定及引文覆盖，未通过时尝试回退到有明确锚点的原句。仍可能遗漏同义表达或混淆限定条件。缺证时可按数值形态或地点短语补查，逐篇引用支持唯一相同地点的判断。比较同一句中具名且同单位的数值时，可复算绝对差。上述处理不增加模型调用。明确标题和单位时，可从原文提取次数乘单量并进行单位换算、加总、求均值或比较。可直接计算的分支无须生成调用。对可识别的多来源汇总保留逐篇算式和引用，遇到缺项则不计算合并结论。枚举和并列字段在同一段补查。自由表述、隐含主体与多义数据仍需复核。多个明确文档共用「分别」问法时可逐篇取证。分问对部分时间、数值、单位及主体做句内核对，依据不足时以字段重排该问所绑定来源中的原句，最多一次，不追加模型调用。结果仍可能因省略或近义表达误判。单篇明确标题短文也可逐句取证。单文档可对原句中两个唯一标注、同单位的确定数值做差或求整倍数，保留引用原句。跨篇比较、表格、无法拆分的多篇短文沿用联合问答。程序优先保留问题中各数值的原句，核对部分明确所问属性与数量单位。两个字段或两份资料中仅有可比的同单位明确数值时，可计算合计、绝对差或判断相等。自由生成的跨来源合计、差值问答额外核对显式数值、单位、引用和复算结果，无法核实的数字表达可拒答。歧义、近义表达、约数与范围仍需核对原文。
+
+ds7b-fast 对适用的分节资料从融合候选中优先保留分问、版本命中的段落，从最多五段中选取短摘录。程序验证模型所选编号并可按文字重合补选，按原始来源序号引用，检查部分明确的单位、属性、版本和平台要求。对特定日期问法校验完整数字日期及其出处。保留已有表格及明确引用链路径。以上检查不保证覆盖口语、省略、近义词或所有限定条件。
+
+当原文摘录与行号矛盾时，可用问题和已摘录内容与段落重合度检查出处。对于唯一、明确的 Markdown 表格行列交点，可直接按原值返回。两行均定位且所求为单列非负整数时，可核对合计与绝对差值。
+
+明确的双标题条件选择先查两段各自的冲突条款，在两者均有文字依据时可修正模型判断。第一轮提示资料不足时可追加一次本机推理，按符合、不符合或未知分别检查两项。任一项未知则保留资料不足提示。结论与原文一起返回，最多额外调用一次。
+
+检索优先按唯一标题选章，在已授权库的同一快照内沿明确引用、标题或配置名最多串联四篇，遇到分叉、循环停止。ds7b-fast 对首段完整的 Markdown 表按列名组织候选行并校验编号，对可定位的长文摘取相关上下文，关联链可直接引用多段。短文多问若选段与摘录矛盾，可依原文重合及问题线索恢复。所有策略保持 API 字段和检索上限不变。
+
+ds7b-fast 在问答阶段核对所问属性及双方案条件的明文覆盖。可用唯一匹配的现行条款恢复长文证据。首段表格按前两列组合绑定行，明确的单列合计、两行绝对差与平均值由 Decimal 计算并列出来源行。缺值、行键冲突或不能确认必要属性时可返回已有资料不足提示。双标题条件可按双方的明确逐项依据校验选项。分节文档可在关键词和向量候选内按标题和稀有词调整段落顺序，模型按编号选取短段并由本地程序引用。长文生成达到上限时，丢弃残缺 JSON，允许从唯一匹配的条款补证。仅覆盖受支持的问法，不保证处理跨段表格、单位换算或任意自然语言算式。
+
+search 和 ask 最多返回 5 段。SQLite FTS5 前 5 与向量前 12（点积至少 0.35）按零起始名次 r 融合，得分为各路权重除以 (2+r) 再求和，权重依次为 0.25 和 1。再提升唯一代码标识符、明确标题和首段直接关联资料。无 FTS5 或向量调用失败时以 warning 提示降级。
+
+ds7b-fast 单项整数查询可从首段选择数值。普通问答前两段各不超过 200 字符时，模型选择事实短语和资料编号，后端校验并按原文返回。直接关联或双标题对照可合并两段。未命中上述路径时使用常规生成，校验引用范围和中文长答重合度。该检查不能验证事实。其他模型沿用文本引用。字段和授权范围不变。
+
 已认证的 /api/v6/knowledge 下，GET status 返回 config、docs、pending，GET models 枚举本机 Ollama 型号，GET read 接受 path 与可选 version。POST save 接受 title、text、source；attach 接受 name、content（Base64），返回 path、skipped。同名同内容跳过，同名不同内容报错。Markdown 存入条目目录，其他支持的类型存入附件目录；open 打开受控的库内文件。POST settings 配置 folder、remote、branch、days（0/1/7）、hour、model、embedding、agentAccess。POST sync 执行手动同步；启动后后台检查到期计划。POST search 与 ask 接受 query，返回 sources、answer、warning。每段原文包含 path、n、version、heading、text。MCP workbench_knowledge_search 按绑定项目检查授权，只读取用户收录的内容。
 
 勾选「同时收录所选目录及子目录中的 Markdown」可连接已有笔记库（settings.allMarkdown），文件保持原有相对路径。隐藏目录、隐藏文件及常用依赖与构建目录排除。
@@ -559,3 +604,36 @@ GET memory?view=detail 返回 versions，最多 5 个同标题、同类别、正
 复用 POST agy/pending，source=tray。允许一次或拒绝传 scope=once、project、workdir、session、turn、id、receipt、title、detail、choice。无拒绝选项时 choice 为空取消。仅对 can_grant 且有唯一 allow_once 的请求显示「本任务全部允许」，传 scope=turn，复用当前轮次授权检查。已排队和后续符合条件的请求使用单次批准选项，删除、移动等仍需单独确认。回执或请求不匹配时拒绝。
 
 「撤回授权」传 source=tray、action=revoke、project、workdir、session、turn，即使无待审批请求也可撤回。校验现有授权与当前轮次绑定，拒绝过期或跨会话操作。撤回仅阻止后续自动批准，已放行的操作不回滚。轮次结束自动失效。
+
+
+### 阶段并行与续接
+
+在工作台多阶段任务中启用 Git Worktree，关闭自动故障转移，固定 Codex 和推理档位。以下标记单独写在阶段提示前 3 行。
+
+两个互不依赖的首批阶段各写 [独立产物]，并分别填写不同的预期新增文件，父目录须已存在。自动启动时最多两路，独立工作区执行。内存不足、路径重叠、已有产物或未声明等情况沿用串行。结果仍要逐项验收。若独立分支多改文件或写入冲突，保留分支核对，不自动覆盖或重发。
+
+资料块可用独占一行的 [stage:daily]、[stage:latest] 分段，首段之前及 [stage:all] 为公共内容。提示中引用所需标签。无明确匹配时保留全文。显式资料限制与进程隔离任务不做裁剪。
+
+已验收单一上游的后续阶段可写 [沿用上游会话]。仅同一主工作区、同模型和权限、同资料与产物、没有分叉或外部续聊时尝试复用。隔离分支、重做、复审、带 MCP 服务或有独立路由的任务不跨阶段续聊。设置 WORKBENCH_STAGE_AUTO=0 可在新进程关闭以上优化。
+保持原 runs、stages 与 verdict 接口。只有阶段提示明确标记才启用。根阶段并发上限 2，手动指定阶段保持串行，沿用项目调用门禁、取消、提交、人工验收与分支合并检查。并发只对启用隔离、首次派发、未指定资料边界的普通 Codex 开发任务开放。额外工作区只允许普通新增文件，单文件最多 2,000,000 字节，不允许提交到分支。副本核对完成后回收干净的临时工作区。异常仅保留现场。
+
+阶段可选记录 lane、lane_closed、lane_complete。新增 input_audit.session_reused 及 sent_chars，分别表示调度时原生线程选择与装配提示字符数。blocks 中 original_chars 和 original_sha256 标识原始资料，chars 和 sha256 对应实际选段。验收以当前根工作区快照为准，复用须对照原生线程回执与累计用量。
+
+### 对话分页与桌面资源
+
+GET workspace/task-dialogue 保留 project、task_id、host 校验。无分页字段时兼容旧版最近 60 轮。带 limit 时默认每页 12 轮，范围 1 到 30。before、after、since 互斥，分别按 seq 取严格更早、严格更新、含游标的更新记录。turns 以 seq 升序返回，has_more 表示同方向仍有记录。轮次附带 seq、answer_offset 和 answer_more。首段与后续段最多 16,384 个 Unicode 码点。传 turn_id 与 answer_offset 单独读取后续段，返回 answer、answer_offset、answer_more。游标仍限定在同项目、任务和宿主。
+
+GET agy/state 可传 view=window。返回 messages 和 history，含 id、start、end、total、version、unchanged。区间为左闭右开，最多 24 条，正文和工具详情合计软上限 96 Ki 字符，单条超长消息保证完整。携带 history_id 与 before 或 after 分别以独占终点或包含起点定位。连接更换时重置到最新。带 version 且内容不变时 messages 为空数组，调用方保留原消息并继续更新状态和权限。桌面操作 POST 可传 view=window。原有 full、turn、tool 以及外部调用默认行为保留。
+
+Qt 匿名配置启动时将 HTTP 缓存上限限制在均衡 8、节省 4、受限 2 MiB。隐藏 60 秒并通过窗口与页面状态检查后，将 Qt 图像缓存上限降至最多 2 MiB，暂停可控的动画图片，显示或退出时还原设置。保留事件通道和原渲染进程。
+
+## 轻量项目房间
+
+两个接口都沿用 V6 桌面鉴权与项目 epoch 约束。
+
+- GET 和 POST habitat/preferences 返回 preferences 和本机经典场景可用标识 classic。POST 局部更新 mode、sky、layout、motion、external、guided、labels、reactions、order、custom。保存在本机 PersonalWorkbench/project-rooms.json。order 和 custom 只用于显示，不授予目录权限。
+- POST habitat/snapshot 只接受 paths 字符串数组。每页一至四个不重复且存在于工作区登记表的可用目录。按序返回 at 和 rooms。各项含 path、agents、reviews、activities、sources 和 issue。会话标识在当前页内有效。idle 表示有明确结束事件，unknown 和读取异常不能推断已完成。退回由 rejected 标记，历史拒绝和失败单列。默认 external 为 false。开启后才增加本机原生会话和调用台账摘要。该接口不写项目、不切换项目、不派发模型。
+- 工作台窗口复用 agy/pending 的授权与实时活动、projects/select 的挂载与切换、runs 的预算及派发确认。仅显示的串门不修改项目绑定。
+- RoomPort.dock 是可选群聊挂载元素。reveal 展开群聊，preview 仅报告目录供对话切换时校验，standard 与 setStandard 只控制本地全身图集选择，默认标准版。未提供时仍支持独立场景。独立群聊仅取当前目录的 snapshot，项目对话沿用原有写入和权限流程。消息和动作不创建模型调用。
+- RoomPort.settings 可选。settingsForRooms 对已载入的 bootstrap.hosts 和 pool.entries 做字段筛选，仅保留已启用项的 host、hostLabel、model、defaultEffort、efforts。readBinding(worker, settings, override, standard) 按执行端与完整型号唯一匹配。effort 为记录的档位或 null，defaultEffort 为配置值或 null，二者互不回填。返回 face、source、sheet、frames、grid、scene。自定义形象不改执行设置。
+- 静态文件 cabin/rig.json 采用 schema 1，坐标从左上起算。roles 下按角色名索引。body 含格子大小和底边，poses 含 WebP 尺寸、pivot、pin 和 flip。registration(face, job, right) 将脚底或轮椅接地点映射到 182 × 198 角色容器的 (91,195)，按相同变换计算道具位置。伙伴图集使用独立的 partners.pivots。仅标准版按需读取补绘单帧。未增加派发入口。

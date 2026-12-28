@@ -7,6 +7,7 @@ import { renderToString } from 'react-dom/server';
 globalThis.window = { innerHeight: 820 };
 globalThis.localStorage = { getItem: () => null, setItem() {} };
 const client = await import('../src/api/client.ts');
+const {prepareUiLanguage} = await import('../src/i18n.ts');
 
 test('MCP grants show actual tools and only variable names and availability',async()=>{
   const {Grants}=await import('../src/components/McpCenter.tsx');
@@ -84,6 +85,7 @@ test('stage inputs preserve historical hashes, localize labels and accept old sn
   const previous = globalThis.document;
   try {
     globalThis.document = {documentElement:{lang:'en'}};
+    await prepareUiLanguage();
     const block = {id:'block-1', tier:'source', chars:100, source_ids:['original']};
     const audit = {at:'2026-12-14T08:00:00Z', rules:[], upstream:[], blocks:[block]};
     const old = {state:'failed', input_audit:{...audit, blocks:[{...block, sha256:'a'.repeat(64)}],
@@ -112,6 +114,7 @@ test('dynamic collection notes and API errors follow the current language', asyn
   try {
     const report = '匹配 2 份会话记录，1 份待重读；会话.jsonl：第 4 行未结束，等待追加';
     globalThis.document = {documentElement:{lang:'en'}};
+    await prepareUiLanguage();
     assert.equal(collectionNote(report), 'Sessions matched: 2, pending reread: 1; 会话.jsonl: Line 4 is incomplete, waiting for more data');
     assert.equal(uiText('Error: 请求失败 (503)'), 'Error: Request failed (503)');
     assert.equal(uiText('Error: My original error'), 'Error: My original error');
@@ -163,12 +166,13 @@ test('contract errors and unavailable JSON endpoints produce actionable errors',
   globalThis.fetch = async () => new Response('<html></html>');
   await assert.rejects(client.request('/bootstrap'), /有效 JSON/);
 });
-test('display numbers and times follow the active UI language', () => {
+test('display numbers and times follow the active UI language', async () => {
   const previous = globalThis.document;
   try {
     const stamp = '2026-12-12T06:05:00Z';
     for (const lang of ['en', 'zh-CN']) {
       globalThis.document = { documentElement: { lang } };
+      await prepareUiLanguage();
       assert.equal(client.number(12345.6), (12345.6).toLocaleString(lang));
       assert.equal(client.time(stamp), new Date(stamp).toLocaleTimeString(lang, { hour: '2-digit', minute: '2-digit' }));
     }
@@ -196,7 +200,24 @@ test('initial production UI renders without a backend or bootstrap object', asyn
   assert.ok(!html.includes('aria-label="PowerShell 命令"'));
   assert.ok(html.indexOf('rail-projects') < html.indexOf('workspace-tabs'));
   assert.ok(!html.includes('本机原生用量'));
+  assert.ok(!html.includes('class="hub-sources"'));
+  assert.ok(!html.includes('class="record-inventory"'));
   assert.ok(!html.includes('NaN'));
+});
+test('restored workspace section mounts without creating the other hidden lists', async () => {
+  const { default: App } = await import('../src/App.tsx');
+  const { WorkbenchProvider } = await import('../src/store.tsx');
+  const previous = globalThis.localStorage;
+  try {
+    for (const [section, present, absent] of [['挂载资料', 'hub-sources', 'record-inventory'], ['记录来源', 'record-inventory', 'hub-sources']]) {
+      globalThis.localStorage = {getItem: key => key.startsWith('wb-v6:hub-section:') ? JSON.stringify(section) : null};
+      const html = renderToString(React.createElement(WorkbenchProvider, null, React.createElement(App)));
+      assert.ok(html.includes('class="' + present + '"'));
+      assert.ok(!html.includes('class="' + absent + '"'));
+    }
+  } finally {
+    globalThis.localStorage = previous;
+  }
 });
 test('workspace shortcuts ignore editable targets and IME composition', () => {
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
@@ -501,4 +522,46 @@ test('hidden streaming still flushes ordered data with bounded memory', () => {
     buffer.flush();
     assert.deepEqual(batches.flat().map(x=>x.id),Array.from({length:131},(_,i)=>i));
   } finally {globalThis.window=prevWindow;globalThis.document=prevDoc;}
+});
+
+test('memory filters use whole-project counts and retain an empty selected history stage',async()=>{
+  const {default:Filters,memoryStages}=await import('../src/components/MemoryFilters.tsx');
+  const counts={active:3,candidate:5,needs_review:2,superseded:0,discarded:1,total:11};
+  const stages=memoryStages(counts);
+  assert.equal(stages.find(r=>r.id==='candidate').count,7);
+  assert.equal(stages.find(r=>r.id==='all').count,11);
+  const render=(stage,query='')=>renderToString(React.createElement(Filters,{counts,stage,query,select:()=>{},search:()=>{}}));
+  assert.match(render('needs_review'),/aria-pressed="true" data-stage="needs_review"/);
+  assert.doesNotMatch(render('active'),/data-stage="superseded"/);
+  assert.match(render('superseded'),/data-stage="superseded"/);
+  const filtered=render('active','sample');
+  assert.match(filtered,/清除搜索/);
+  assert.doesNotMatch(filtered,/<span>11<\/span>/);
+});
+
+test('resource tiers scale visible layer rows and preserve safe defaults',async()=>{
+  const {applyResourcePolicy,resourcePolicy}=await import('../src/resourcePolicy.ts');
+  const {default:MemoryLayers}=await import('../src/components/MemoryLayers.tsx');
+  const rows=Array.from({length:90},(_,i)=>({id:String(i),data:{label:'row'+i}}));
+  const info=new Map(rows.map(node=>[node,{depth:0,folded:false}]));
+  try {
+    for (const [profile, multiplier, shown] of [['balanced',1,90],['economy',2,31],
+           ['constrained',4,27],['invalid',4,27],['balanced',1,90]]) {
+      applyResourcePolicy({profile});
+      assert.equal(resourcePolicy().multiplier,multiplier);
+      const html=renderToString(React.createElement(MemoryLayers,{rows,info}));
+      assert.equal((html.match(/data-index=/g)||[]).length,shown);
+    }
+  } finally {applyResourcePolicy({profile:'balanced'});}
+});
+
+test('paged answers expose section controls only when more text exists',async()=>{
+  const {DialogueAnswer}=await import('../src/components/DialogueHistory.tsx');
+  const render=(more,status='completed')=>renderToString(React.createElement(DialogueAnswer,{
+    turn:{id:'turn',question:'question',answer:'segment',answer_more:more,answer_offset:7,status},
+    source:'fixture',active:true,url:'/workspace/task-dialogue?project=temp'}));
+  assert.match(render(true),/下一段/);
+  assert.match(render(true),/保存到知识库/);
+  assert.doesNotMatch(render(false),/下一段/);
+  assert.doesNotMatch(render(true,'pending'),/保存到知识库/);
 });

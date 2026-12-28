@@ -398,6 +398,7 @@ class McpStdioCase(unittest.TestCase):
         self.assertIsNotNone(getattr(init, "serverInfo", None))
         names = sorted(tool.name for tool in tools.tools)
         self.assertIn("workbench_status", names)
+        self.assertIn("workbench_opencode", names)
         for forbidden in ("enqueue", "review"):
             self.assertNotIn(forbidden, names)
 
@@ -405,6 +406,8 @@ class McpStdioCase(unittest.TestCase):
         self.assertEqual(payload["project"], str(self.root))
         self.assertEqual(payload["conversation_wakeup"], False)
         self.assertEqual(payload["acceptance"], "controller_only")
+        self.assertEqual(payload["opencode"]["identity"], "native_session")
+        self.assertFalse(payload["opencode"]["prompt"])
         self.assertEqual([item["id"] for item in payload["tasks"]], [self.task["id"]])
 
 

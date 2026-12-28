@@ -1,0 +1,48 @@
+/* A single, non-interactive prop between the two floor marks. The same
+   room clock advances both actors and holds this prop until both arrive. */
+.c-exchange {display:none; pointer-events:none}
+.c-exchange[data-kind] {
+  display:block; position:absolute; left:390px; top:231px; width:0; height:0;
+  z-index:92; --paper:#fff2cb; --ink:#49352a; --rim:#cf935c;
+}
+.c-exchange::before {
+  content:attr(data-label); position:absolute; left:0; bottom:122px;
+  transform:translateX(-50%); white-space:nowrap;
+  padding:5px 16px; border-radius:5px; background:#263638f5; color:var(--paper);
+  font-size:18px; font-weight:600; letter-spacing:.06em; line-height:1.45;
+  border:1px solid #e6c48d9c; box-shadow:0 3px 5px #100c0c33;
+}
+.c-exchange[data-kind=approved]::before {background:#235948}
+.c-exchange[data-kind=returned]::before {background:#7e4037}
+.c-person[data-duet] .c-object,.c-person[data-duet] .c-art::before {display:none!important}
+.c-person[data-act=partners] .c-art {visibility:hidden}
+.c-exchange canvas {
+  position:absolute;left:-190px;top:-127px;width:380px;height:238px;
+  pointer-events:none;
+}
+/* A visual beat is enough for leisure. Real work keeps its compact status. */
+.c-exchange:is([data-kind=readTogether],[data-kind=toast],[data-kind=greet])::before {content:none}
+.c-exchange[data-kind=greet][data-beat="1"]::after {
+  content:'';position:absolute; width:18px;height:24px;left:-9px;top:-63px;
+  background:#fff3b2;clip-path:polygon(50% 0,63% 39%,100% 50%,63% 61%,50% 100%,37% 61%,0 50%,37% 39%);
+  animation:room-spark 800ms 160ms ease-out both;
+}
+@keyframes room-spark {0%,100% {transform:scale(.1);opacity:0} 32%,65% {transform:scale(1.1);opacity:1}}
+:is(.c-paused,.c-offscreen,.c-static) .c-exchange::after {animation-play-state:paused!important}
+@media (prefers-reduced-motion:reduce) {.c-exchange[data-kind] {display:none}}
+
+/* Keep the window hotspot behind a passing actor. */
+.habitat .c-prop.look {z-index:1}
+.c-waypoint[data-invite] {
+  width:108px; height:36px; left:-54px; top:-27px;
+  background:#224644; color:#fff4d4; border:1px solid #ffda94;
+  border-radius:5px; box-shadow:0 2px 5px #1c121644;
+  font-size:18px; font-weight:600; line-height:34px; text-align:center;
+}
+.c-waypoint[data-invite]::before {content:attr(data-invite)}
+
+/* Single-person gestures reuse the matching full-body cells on the same baseline. */
+.habitat .c-person[data-solo][data-cast=standard] .c-art {background:var(--cel)!important;clip-path:inset(8px 0 0)}
+.habitat .c-person[data-solo] .c-object {display:none!important}
+.habitat .c-person[data-solo][data-face=chatgpt][data-slot="1"] .c-art,
+.habitat .c-person[data-solo][data-face=claude][data-slot="0"] .c-art {transform:scaleX(-1)}

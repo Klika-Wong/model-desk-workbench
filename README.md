@@ -9,13 +9,23 @@
 [![前端构建](https://github.com/Klika-Wong/model-desk-workbench/actions/workflows/frontend-build.yml/badge.svg?branch=main)](https://github.com/Klika-Wong/model-desk-workbench/actions/workflows/frontend-build.yml)
 [![界面版本](https://img.shields.io/github/package-json/v/Klika-Wong/model-desk-workbench?filename=%E5%BA%94%E7%94%A8%2F%E5%89%8D%E7%AB%AFv6%2Fpackage.json&label=UI)](应用/前端v6/package.json)
 [![Windows 10/11 x64 ZIP](https://img.shields.io/badge/Windows_10%2F11_x64-下载_ZIP-176B55)](https://github.com/Klika-Wong/model-desk-workbench/archive/refs/heads/main.zip)
-[![MIT License](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
+[![MIT code license](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
 
 [下载 Windows ZIP](https://github.com/Klika-Wong/model-desk-workbench/archive/refs/heads/main.zip) · [快速开始](#快速开始) · [AI 接入手册](应用/协作核心/模型手册.md)
 
 ![工作台演示：先读项目目标，再打开模型提交的任务，最后在变更审查中逐行核对 README](docs/readme/walkthrough.gif)
 
 *约 10 秒，正式前端界面，使用示例任务和用量数据。*
+
+## 项目房间
+
+按 **Alt + 6** 或点击侧栏的「项目房间」。每个房间对应一个已挂载的工作目录。滚轮缩放，按 **0** 回到全景。点房间右侧的群聊可以核对进展、退回原因和成员。切换到「项目对话」会先核对并切换目标目录。
+
+浏览、动作和群聊整理在本机运行，不调用模型。主动发送、派发、复核或授权后继续执行的任务可能消耗 Token。扩展实况默认关闭。下图是临时项目的桌面实测，人物状态是测试数据。
+
+![四个临时项目中的读图、编写与复核，以及右侧群聊](docs/readme/project-rooms.png)
+
+角色作者 ZipZipPipe，DeepSeek 原设上善。角色及相关截图仅限非商业使用，DeepSeek 素材按 CC BY-NC-SA 4.0 共享。请阅读[美术署名和许可](应用/前端v6/public/cabin/NOTICE.md)，代码许可不覆盖这些素材。
 
 ## 从提交到验收
 

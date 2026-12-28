@@ -9,7 +9,7 @@ import PermissionChoices, { type Permission } from './PermissionChoices';
 import ExecutionSteps, { type ToolStep } from './ExecutionSteps';
 
 type Pending = Permission & { workdir: string; project: string; session: string };
-type Activity = { turn: string; kind?: 'stage' | 'review' | 'terminal' | 'setup'; project: string; workdir?: string; session?: string; topic: string; task_title?: string; model: string;
+export type Activity = { turn: string; kind?: 'stage' | 'review' | 'terminal' | 'setup'; project: string; workdir?: string; session?: string; topic: string; task_title?: string; model: string;
   host: string; status: string; started: number; ended?: number; granted?: boolean; automatic?: number;
   waiting?: number; steps: (ToolStep & {decision?: string})[]; omitted?: boolean };
 type Feed = {items: Pending[]; activity?: Activity[]};
@@ -41,8 +41,10 @@ function latest(a: Activity) {
 function stepLabel(step: Activity['steps'][number]) {
   return (step.decision ? uiText(decisions[step.decision]) + ' · ' : '') + uiText(step.label);
 }
-export default function PendingPermissions() {
-  const [{items=[],activity=[]}, setFeed] = useState<Feed>({items:[]});
+const emptyFeed: Activity[] = [];
+export default function PendingPermissions({onFeed}: {onFeed?: (rows: Activity[]) => void}) {
+  const [{items=[],activity=emptyFeed}, setFeed] = useState<Feed>({items:[],activity:[]});
+  useEffect(() => { onFeed?.(activity); }, [activity, onFeed]);
   const [expanded, setExpanded] = useState(false);
   useEffect(() => {
     const open = () => setExpanded(true);
@@ -60,7 +62,9 @@ export default function PendingPermissions() {
       const next = await request<Feed>('/agy/pending', undefined, signal);
       if (signal.aborted) return;
       setPollError('');
-      setFeed(next);
+      // Keep active ticks live for elapsed time, but skip repeated empty snapshots.
+      setFeed(previous => !previous.items?.length && !previous.activity?.length &&
+        !next.items?.length && !next.activity?.length ? previous : next);
       if (!next.items?.length && !next.activity?.length) setExpanded(false);
       return next.items?.length || next.activity?.some(a=>!a.ended) ? 900 : 1800;
     }, e => setPollError(e.message), 1800);

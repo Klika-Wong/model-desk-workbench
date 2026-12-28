@@ -9,13 +9,21 @@
 [![Frontend build](https://github.com/Klika-Wong/model-desk-workbench/actions/workflows/frontend-build.yml/badge.svg?branch=main)](https://github.com/Klika-Wong/model-desk-workbench/actions/workflows/frontend-build.yml)
 [![UI version](https://img.shields.io/github/package-json/v/Klika-Wong/model-desk-workbench?filename=%E5%BA%94%E7%94%A8%2F%E5%89%8D%E7%AB%AFv6%2Fpackage.json&label=UI)](应用/前端v6/package.json)
 [![Windows 10/11 x64 ZIP](https://img.shields.io/badge/Windows_10%2F11_x64-Download_ZIP-176B55)](https://github.com/Klika-Wong/model-desk-workbench/archive/refs/heads/main.zip)
-[![MIT License](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
+[![MIT code license](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
 
 [Download for Windows](https://github.com/Klika-Wong/model-desk-workbench/archive/refs/heads/main.zip) · [Quick start](#quick-start) · [Agent handbook (Chinese)](应用/协作核心/模型手册.md)
 
 ![Open a project brief, inspect the submitted task, and review its README diff in the desktop UI.](docs/readme/walkthrough.gif)
 
 *Ten seconds in the desktop UI, with sample project data. The Chinese labels below match the controls in the app.*
+
+## Project rooms
+
+Press **Alt + 6** to see one room per mounted project folder. Zoom with the wheel and press **0** for the overview. Choose a room to review its activity, returns and team. Opening a project conversation first switches to the selected directory. Room activity, animation and the timeline are local. Sending messages, dispatching work and resuming approved tasks can consume tokens. Reading additional local client logs is opt-in.
+
+![Desktop test with four temporary projects and simulated agent states](docs/readme/project-rooms.png)
+
+Artwork by ZipZipPipe, with the DeepSeek character based on 上善's design. Character art and associated screenshots are for non-commercial use only. DeepSeek assets are shared under CC BY-NC-SA 4.0. See the [art credits and terms](应用/前端v6/public/cabin/NOTICE.md) for exclusions from the MIT code license.
 
 ## Review a delivery before releasing the next stage
 

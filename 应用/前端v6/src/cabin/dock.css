@@ -1,0 +1,82 @@
+/* Shared desktop dock. The central workspace always has an independent scroll boundary. */
+.work-split{display:grid;grid-template-columns:minmax(0,1fr) clamp(296px,25vw,390px);min-width:0;min-height:0;position:relative}
+.work-split[data-compact=true]{grid-template-columns:minmax(0,1fr) 36px}
+.project-dock{display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--surface);border-left:1px solid var(--line)}
+.dock-tabs{display:flex;gap:6px;align-items:stretch;border-bottom:1px solid var(--line);padding-inline:12px 6px;height:48px;flex:none}
+.project-dock .dock-tabs button,.project-dock .c-tabs button{border:0;background:none;color:var(--muted);border-radius:0;padding:0 9px;font-size:14px;white-space:nowrap}
+.project-dock .dock-tabs button:is(:hover,[aria-pressed=true]),.project-dock .c-tabs button:is(:hover,[aria-pressed=true]){color:var(--text);background:none}
+.project-dock .dock-tabs button[aria-pressed=true],.project-dock .c-tabs button[aria-pressed=true]{box-shadow:inset 0 -2px var(--accent);font-weight:600}
+.project-dock .dock-tabs button.dock-fold{margin-left:auto}
+[data-compact=true] .dock-tabs{padding:0}
+[data-compact=true] .dock-tabs button:not(.dock-fold),[data-compact=true] .dock-cost,.project-dock [hidden]{display:none!important}
+.dock-slot{min-height:0;display:flex;flex-direction:column;flex:1}
+.dock-cost{display:block;flex:none;font-size:12px;padding:10px 12px;color:var(--accent);border-top:1px solid var(--line);text-align:center}
+.dock-cost span{color:var(--muted)}
+.project-dock .project-chat,.project-dock .c-drawer{position:static;inset:auto;display:flex;flex-direction:column;flex:1;width:100%;height:100%;min-width:0;min-height:0;overflow:hidden;background:var(--surface);color:var(--text);border:none;animation:none;box-shadow:none}
+.project-dock .project-chat-heading,.project-dock .c-drawer-head{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:50px;padding:10px 14px;border:0}
+.project-dock .project-chat-heading strong,.project-dock .c-drawer-head strong{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:15px;font-weight:600}
+.project-dock .project-chat-heading select{font-size:13px;max-width:50%}
+.project-dock .agy-chat{padding:0 14px 12px;gap:9px}
+.project-dock .agy-chat header{gap:10px;padding:10px 0}
+.project-dock .agy-chat label{display:flex;width:100%;max-width:100%;flex-wrap:wrap;font-size:13px}
+.project-dock .agy-chat header small{min-width:0;overflow-wrap:anywhere;line-height:1.5}
+.project-dock .agy-chat select{min-width:0;max-width:100%;flex:1}
+.project-dock .agy-chat form{align-items:end;gap:6px;flex-wrap:wrap;margin-top:auto}
+.project-dock .agy-chat textarea{resize:vertical;min-height:78px;max-height:34vh;flex:1 1 100%;font:inherit;padding:10px;line-height:1.5}
+.project-dock .agy-chat form button{margin-left:auto}
+.project-dock .chat-route,.project-dock .chat-more{color:var(--muted);font-size:13px;margin:0}
+.project-dock .chat-route summary span{float:right;max-width:65%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.project-dock .chat-connection{justify-content:space-between;color:var(--muted);font-size:13px}
+.project-dock .chat-more>div{padding-top:6px}
+.project-dock .agy-transcript{flex:1;min-height:116px;overflow:auto;border-block:1px solid var(--line);border-inline:none;border-radius:0;background:none;padding:12px 0}
+.project-dock .chat-empty{font-size:13px;color:var(--muted);line-height:1.7;margin:10px 2px}
+.project-dock .chat-empty b{font-weight:500;color:var(--text);font-size:14px}
+.project-dock .chat-empty p{margin:5px 0}
+.project-dock .c-tabs{display:flex;gap:4px;color:var(--muted);padding:0 6px;height:38px;flex:none;border-bottom:1px solid var(--line)}
+.project-dock .c-log{display:flex;flex-direction:column;overflow:auto;overflow-wrap:anywhere;flex:1;padding:14px;gap:16px;min-height:0;font-size:14px;color:var(--text);background:transparent}
+.project-dock .c-log>p{margin:0;color:var(--muted);line-height:1.75}
+.project-dock .c-msg{margin:0;line-height:1.6}
+.project-dock .c-msg header{display:flex;align-items:baseline;justify-content:space-between;gap:6px;font-size:13px;color:var(--text);margin:0 0 4px}
+.project-dock .c-msg time,.project-dock .c-drawer-head small{white-space:nowrap;color:var(--muted);font-size:12px}
+.project-dock .c-msg>div{width:fit-content;max-width:calc(100% - 35px);padding:8px 11px;border-radius:2px 6px 6px 6px;margin-left:35px;color:var(--text);background:color-mix(in srgb,var(--accent) 10%,var(--surface));border:1px solid var(--line);font-size:14px}
+.project-dock .c-msg.rejected>div{color:var(--text);border-left:3px solid #cb845b;background:color-mix(in srgb,#c67444 10%,var(--surface))}
+.project-dock .c-msg p{margin-top:6px;padding-top:6px;border-top:1px solid var(--line)}
+.project-dock .c-actions{display:flex;justify-content:end;gap:6px;border-top:1px solid var(--line);padding:9px 12px}
+.project-dock .c-actions button,.project-dock .c-member button{font-size:13px;padding:4px 9px;min-height:28px}
+.project-dock .c-member{display:grid;justify-items:start;gap:5px;line-height:1.6;font-size:13px;border-bottom:1px solid var(--line);padding:0 0 12px;color:var(--muted)}
+.project-dock .c-member span,.project-dock .c-member small{color:var(--muted)}
+.project-dock .talk-by{display:flex;align-items:center;gap:8px;color:var(--text)}
+.talk-initial,.talk-by .talk-sprite{display:grid;place-items:center;flex:none;width:27px;height:27px;border-radius:5px;background-color:var(--hover);font-style:normal;color:var(--accent);font-weight:600}
+@media(max-width:1070px){
+ .work-split{grid-template-columns:minmax(0,1fr) 278px}
+ .work-split .workspace-topbar{gap:6px;padding:0 10px}
+ .work-split .project-cli span{display:none}
+}
+@media(max-width:930px){
+ .work-split:not([data-compact=true]){display:block}
+ .work-split .workspace-content{height:100%}
+ .work-split:not([data-compact=true]) .project-dock{position:absolute;inset:0 0 0 auto;width:min(340px,92%);z-index:6;box-shadow:-6px 0 16px #0001}
+}
+
+.work-split>button.chat-backdrop{display:block;position:absolute;inset:0;z-index:5;background:#080d1238;padding:0;border:0;border-radius:0}
+.project-dock .chat-route>summary{padding:6px 0}
+.project-dock .chat-connection{padding:2px 0 6px}
+.project-dock .chat-route[open]{padding-bottom:5px}
+.project-dock .chat-more>summary{padding:4px 0}
+.project-dock .c-msg>.talk-by{font-size:13px}
+.project-dock .c-tabs button[aria-pressed=true]{border:0}
+.project-dock .c-drawer .c-log>div{flex-shrink:0}
+.project-dock .c-drawer .c-member{border-color:var(--line)}
+.project-dock :is(.c-drawer,.agy-chat) button:focus-visible{outline:2px solid var(--accent)}
+.work-split:has(.c-veil)>.project-dock{pointer-events:none}
+
+.talk-by .talk-sprite{background-image:url('/cabin/compact/icons.webp');background-size:400% 400%;background-repeat:no-repeat}
+.talk-by .talk-sprite.standard{background-image:url('/cabin/standard/icons.webp')}
+
+.room-split{flex:1;min-height:0;overflow:hidden}
+.room-split .room-main{display:flex;flex-direction:column;min-height:0;min-width:0;height:100%;overflow:hidden}
+.room-split .project-dock .project-chat-heading{flex-wrap:wrap}
+.room-split .project-dock .project-chat-heading select{max-width:100%}
+.room-split .dock-slot .project-chat{margin:0}
+.room-split .dock-tabs button{cursor:pointer}
+.room-chat-target{display:block;padding:10px 14px 0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;flex:none}

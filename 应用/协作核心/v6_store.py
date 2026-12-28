@@ -15,6 +15,7 @@ import threading
 import time
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 import uuid
+from weakref import WeakValueDictionary
 
 from call_ledger import CallLedger, undispatched
 from context_archive import ContextArchive
@@ -31,7 +32,7 @@ EFFORTS = {"codex": ["low", "medium", "high", "xhigh"],
            "local": ["default"]}
 METRICS = ["output_tokens", "input_tokens", "reasoning_tokens",
            "cache_read_tokens", "requests", "duration_ms"]
-_LOCKS = {}
+_LOCKS = WeakValueDictionary()
 _LOCK_GUARD = threading.Lock()
 
 
@@ -64,7 +65,7 @@ def safe_relative(root, value):
 
 
 class V6Store:
-    def __init__(self, project, *, hosts_override=None):
+    def __init__(self, project, *, hosts_override=None, resume=False):
         self.project = _validated_project(project)
         with _LOCK_GUARD:
             self.lock = _LOCKS.setdefault(str(self.project).casefold(), threading.RLock())
@@ -101,6 +102,8 @@ class V6Store:
             if "actual_model" not in turn_columns:
                 db.execute("ALTER TABLE task_dialogue_turns ADD COLUMN actual_model TEXT")
             db.execute("CREATE INDEX IF NOT EXISTS dialogue_by_stage ON task_dialogue_turns(task,host,role,seq)")
+            # History spans roles. Keep keyset pagination ordered without sorting stage records.
+            db.execute("CREATE INDEX IF NOT EXISTS dialogue_by_history ON task_dialogue_turns(task,host,seq)")
             if 'activity_at' not in turn_columns:
                 db.execute("ALTER TABLE task_dialogue_turns ADD COLUMN activity_at TEXT")
                 db.execute("UPDATE task_dialogue_turns SET activity_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')")
@@ -119,7 +122,7 @@ class V6Store:
         self._defaults_ready = False
         self.models = ModelPoolStore(self.project)
         self.ledger = CallLedger(self.project)
-        self.memory = MemoryFlow(self.project)
+        self.memory = MemoryFlow(self.project, resume=resume)
         self.archive = ContextArchive(self.memory)
         self._probe_lock = threading.Lock()
         self._probe = None
@@ -576,11 +579,11 @@ class V6Store:
                 stage["unresolved_turn_id"] = row["id"]
 
     @contextmanager
-    def _task_snapshot(self):
+    def _task_snapshot(self, *, timeout=30):
         # Task reads only need a committed SQLite snapshot, even while a
         # project writer holds the Python lock or waits for another process.
         check_db(self.path)
-        with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=30)) as db:
+        with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=timeout)) as db:
             db.row_factory = sqlite3.Row
             db.execute("BEGIN")
             yield db
@@ -632,8 +635,8 @@ class V6Store:
                     candidates.append((rid, pending))
             return candidates
 
-    def active_run_ids(self):
-        with self._task_snapshot() as db:
+    def active_run_ids(self, *, timeout=30):
+        with self._task_snapshot(timeout=timeout) as db:
             return [row[0] for row in db.execute(
                 "SELECT DISTINCT run_id FROM v6_stages WHERE state IN ('running','reviewing')")]
 

@@ -1,3 +1,4 @@
+import { useResourcePolicy } from '../resourcePolicy';
 import { pollWhileVisible } from '../pollWhileVisible';
 import { uiError, uiText, uiLocale } from '../i18n';
 import { lazy, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
@@ -134,13 +135,14 @@ export default function UsageAtlas({initialProject = ''}: {initialProject?: stri
   const availableProjects = graph.value?.available_projects || data?.projects || [];
   const selectedProject = data?.projects.find(p=>p.path===project);
   const projects = selectedProject && !availableProjects.some(p=>p.path===project) ? [...availableProjects,selectedProject] : availableProjects;
+  const refreshMs = 60000 * useResourcePolicy().multiplier;
   useEffect(()=>{
     if (source!=='live') return;
     return pollWhileVisible(async () => {
       setRevision(r=>r+1);
-      return 60000;
-    }, () => {}, 60000, 60000);
-  },[source]);
+      return refreshMs;
+    }, () => {}, refreshMs, refreshMs);
+  },[source,refreshMs]);
   const hourly = useReport<Graph>('/usage/atlas?'+params+'&view=hours&metric='+metric+'&quality='+quality,revision);
   const registered = !project || !!data?.projects.some(p=>p.path===project);
   const ledgerParams = new URLSearchParams(params);

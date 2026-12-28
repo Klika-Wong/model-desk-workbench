@@ -8,6 +8,9 @@ export function bindProjectEpoch(next: number) {
 }
 let switching = false;
 let snapshotReady = true;
+export function idleProject(epoch: number) {
+  return epoch === projectEpoch && snapshotReady && !switching && activeWrites.size === 0;
+}
 export async function pauseProjectWrites() {
   switching = true;
   await Promise.allSettled([...activeWrites]);

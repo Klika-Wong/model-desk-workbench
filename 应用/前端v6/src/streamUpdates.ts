@@ -1,3 +1,4 @@
+import { resourcePolicy } from './resourcePolicy';
 import type { Run, StreamEvent } from './types/v6';
 
 const maxEvents = 1500;
@@ -69,7 +70,7 @@ export function streamBuffer(commit: (batch: StreamEvent[]) => void) {
     pending.push(event);
     chars += event.text?.length || 0;
     // Keep the stream connected. Background work is still capped by count and size.
-    const interval = typeof document !== 'undefined' && document.hidden ? 250 : intervalMs;
+    const interval = typeof document !== 'undefined' && document.hidden ? 250 : intervalMs * resourcePolicy().multiplier;
     const delay = interval - (performance.now() - last);
     if (delay <= 0 || pending.length >= 128 || chars >= 65536) flush();
     else if (timer === undefined) timer = window.setTimeout(flush, Math.ceil(delay));

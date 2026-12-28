@@ -1,0 +1,2067 @@
+{
+ "schema": 1,
+ "origin": "top-left",
+ "unit": "px",
+ "grid": {
+  "columns": 8,
+  "rows": 9,
+  "frames": [
+   6,
+   8,
+   8,
+   4,
+   5,
+   8,
+   6,
+   6,
+   6
+  ]
+ },
+ "scene": {
+  "baseline": 3,
+  "beatsMs": [
+   0,
+   750,
+   1880,
+   3100
+  ]
+ },
+ "partners": {
+  "url": "partners-12.webp",
+  "cell": 362,
+  "columns": 4,
+  "rows": 3,
+  "pivots": [
+   [
+    195,
+    347
+   ],
+   [
+    184,
+    349
+   ],
+   [
+    168,
+    347
+   ],
+   [
+    187,
+    349
+   ],
+   [
+    194,
+    347
+   ],
+   [
+    182,
+    348
+   ],
+   [
+    168,
+    347
+   ],
+   [
+    192,
+    348
+   ],
+   [
+    194,
+    349
+   ],
+   [
+    184,
+    350
+   ],
+   [
+    169,
+    349
+   ],
+   [
+    188,
+    350
+   ]
+  ]
+ },
+ "roles": {
+  "deepseek": {
+   "name": "蓝鲸管家",
+   "costume": "白围裙与深蓝裙领",
+   "height": 194,
+   "neckDrop": 132.7,
+   "body": {
+    "standard": {
+     "url": "standard/deepseek.webp",
+     "cell": [
+      144,
+      156
+     ],
+     "pivot": [
+      72,
+      156
+     ]
+    },
+    "compact": {
+     "url": "compact/deepseek.webp",
+     "cell": [
+      120,
+      130
+     ],
+     "pivot": [
+      60,
+      130
+     ]
+    }
+   },
+   "poses": {
+    "image": {
+     "url": "cast/deepseek-image.webp",
+     "size": [
+      142,
+      246
+     ],
+     "pivot": [
+      73,
+      245
+     ],
+     "pin": [
+      101.4,
+      70.6
+     ],
+     "collar": [
+      75.9,
+      76.7
+     ],
+     "flip": false
+    },
+    "code": {
+     "url": "cast/deepseek-code.webp",
+     "size": [
+      154,
+      246
+     ],
+     "pivot": [
+      75,
+      245
+     ],
+     "pin": [
+      129.4,
+      103.5
+     ],
+     "collar": [
+      80.7,
+      76.7
+     ],
+     "flip": false
+    },
+    "review": {
+     "url": "cast/deepseek-review.webp",
+     "size": [
+      135,
+      246
+     ],
+     "pivot": [
+      75.5,
+      245
+     ],
+     "pin": [
+      85.8,
+      97.4
+     ],
+     "collar": [
+      73.6,
+      76.7
+     ],
+     "flip": false
+    },
+    "special": {
+     "url": "cast/deepseek-special.webp",
+     "size": [
+      166,
+      246
+     ],
+     "pivot": [
+      76.5,
+      244
+     ],
+     "pin": [
+      159.7,
+      71.9
+     ],
+     "collar": [
+      85.4,
+      74.3
+     ],
+     "flip": false
+    },
+    "returned": {
+     "url": "cast/deepseek-returned.webp",
+     "size": [
+      172,
+      246
+     ],
+     "pivot": [
+      77,
+      244
+     ],
+     "pin": [
+      142,
+      99.9
+     ],
+     "collar": [
+      76.3,
+      74.3
+     ],
+     "flip": false
+    }
+   }
+  },
+  "gemini": {
+   "name": "星夜猫耳",
+   "costume": "星饰短披肩",
+   "height": 194,
+   "neckDrop": 136.7,
+   "body": {
+    "standard": {
+     "url": "standard/gemini.webp",
+     "cell": [
+      144,
+      156
+     ],
+     "pivot": [
+      72,
+      156
+     ]
+    },
+    "compact": {
+     "url": "compact/gemini.webp",
+     "cell": [
+      120,
+      130
+     ],
+     "pivot": [
+      60,
+      130
+     ]
+    }
+   },
+   "poses": {
+    "image": {
+     "url": "cast/gemini-image.webp",
+     "size": [
+      153,
+      246
+     ],
+     "pivot": [
+      80.5,
+      244
+     ],
+     "pin": [
+      108.2,
+      53.6
+     ],
+     "collar": [
+      80.2,
+      70.6
+     ],
+     "flip": false
+    },
+    "code": {
+     "url": "cast/gemini-code.webp",
+     "size": [
+      159,
+      246
+     ],
+     "pivot": [
+      81.5,
+      244
+     ],
+     "pin": [
+      131.9,
+      85.2
+     ],
+     "collar": [
+      83.2,
+      71.9
+     ],
+     "flip": false
+    },
+    "review": {
+     "url": "cast/gemini-review.webp",
+     "size": [
+      141,
+      246
+     ],
+     "pivot": [
+      79.5,
+      244
+     ],
+     "pin": [
+      88.8,
+      95
+     ],
+     "collar": [
+      71.7,
+      73.1
+     ],
+     "flip": false
+    },
+    "special": {
+     "url": "cast/gemini-special.webp",
+     "size": [
+      159,
+      246
+     ],
+     "pivot": [
+      85,
+      244
+     ],
+     "pin": [
+      150.1,
+      21.9
+     ],
+     "collar": [
+      83.2,
+      70.6
+     ],
+     "flip": false
+    },
+    "returned": {
+     "url": "cast/gemini-returned.webp",
+     "size": [
+      177,
+      246
+     ],
+     "pivot": [
+      79.5,
+      245
+     ],
+     "pin": [
+      147,
+      79.2
+     ],
+     "collar": [
+      77.5,
+      65.8
+     ],
+     "flip": false
+    }
+   }
+  },
+  "grok": {
+   "name": "蝶翼信使",
+   "costume": "黑金高领与蝶饰",
+   "height": 194,
+   "neckDrop": 147.3,
+   "body": {
+    "standard": {
+     "url": "standard/grok.webp",
+     "cell": [
+      144,
+      156
+     ],
+     "pivot": [
+      72,
+      156
+     ]
+    },
+    "compact": {
+     "url": "compact/grok.webp",
+     "cell": [
+      120,
+      130
+     ],
+     "pivot": [
+      60,
+      130
+     ]
+    }
+   },
+   "poses": {
+    "image": {
+     "url": "cast/grok-image.webp",
+     "size": [
+      137,
+      246
+     ],
+     "pivot": [
+      62.5,
+      244
+     ],
+     "pin": [
+      92.9,
+      58.5
+     ],
+     "collar": [
+      69.7,
+      57.2
+     ],
+     "flip": false
+    },
+    "code": {
+     "url": "cast/grok-code.webp",
+     "size": [
+      149,
+      246
+     ],
+     "pivot": [
+      63.5,
+      245
+     ],
+     "pin": [
+      123.2,
+      84
+     ],
+     "collar": [
+      75.7,
+      57.2
+     ],
+     "flip": false
+    },
+    "review": {
+     "url": "cast/grok-review.webp",
+     "size": [
+      133,
+      246
+     ],
+     "pivot": [
+      76.5,
+      245
+     ],
+     "pin": [
+      84.8,
+      88.9
+     ],
+     "collar": [
+      67.7,
+      57.2
+     ],
+     "flip": false
+    },
+    "special": {
+     "url": "cast/grok-special.webp",
+     "size": [
+      156,
+      246
+     ],
+     "pivot": [
+      68,
+      244
+     ],
+     "pin": [
+      135.2,
+      28
+     ],
+     "collar": [
+      78,
+      58.5
+     ],
+     "flip": false
+    },
+    "returned": {
+     "url": "cast/grok-returned.webp",
+     "size": [
+      168,
+      246
+     ],
+     "pivot": [
+      70,
+      245
+     ],
+     "pin": [
+      141.2,
+      79.2
+     ],
+     "collar": [
+      76.7,
+      58.5
+     ],
+     "flip": false
+    }
+   }
+  },
+  "qwen": {
+   "name": "千问",
+   "costume": "蓝白交领长袖",
+   "height": 194,
+   "neckDrop": 147.1,
+   "body": {
+    "standard": {
+     "url": "standard/qwen.webp",
+     "cell": [
+      144,
+      156
+     ],
+     "pivot": [
+      72,
+      156
+     ]
+    },
+    "compact": {
+     "url": "compact/qwen.webp",
+     "cell": [
+      120,
+      130
+     ],
+     "pivot": [
+      60,
+      130
+     ]
+    }
+   },
+   "poses": {
+    "image": {
+     "url": "cast/qwen-image.webp",
+     "size": [
+      140,
+      246
+     ],
+     "pivot": [
+      75,
+      245
+     ],
+     "pin": [
+      94.4,
+      56
+     ],
+     "collar": [
+      74.9,
+      58.5
+     ],
+     "flip": false
+    },
+    "code": {
+     "url": "cast/qwen-code.webp",
+     "size": [
+      147,
+      246
+     ],
+     "pivot": [
+      73.5,
+      244
+     ],
+     "pin": [
+      122.2,
+      87.7
+     ],
+     "collar": [
+      77.2,
+      59.7
+     ],
+     "flip": false
+    },
+    "review": {
+     "url": "cast/qwen-review.webp",
+     "size": [
+      136,
+      246
+     ],
+     "pivot": [
+      72.5,
+      245
+     ],
+     "pin": [
+      86.3,
+      82.8
+     ],
+     "collar": [
+      72.9,
+      58.5
+     ],
+     "flip": false
+    },
+    "special": {
+     "url": "cast/qwen-special.webp",
+     "size": [
+      144,
+      246
+     ],
+     "pivot": [
+      76.5,
+      245
+     ],
+     "pin": [
+      28.2,
+      65.8
+     ],
+     "collar": [
+      69.6,
+      58.5
+     ],
+     "flip": true
+    },
+    "returned": {
+     "url": "cast/qwen-returned.webp",
+     "size": [
+      164,
+      246
+     ],
+     "pivot": [
+      70,
+      245
+     ],
+     "pin": [
+      140.5,
+      71.9
+     ],
+     "collar": [
+      71,
+      57.2
+     ],
+     "flip": false
+    }
+   }
+  },
+  "glm": {
+   "name": "智谱",
+   "costume": "深色立领与白裙",
+   "height": 194,
+   "neckDrop": 150.2,
+   "body": {
+    "standard": {
+     "url": "standard/glm.webp",
+     "cell": [
+      144,
+      156
+     ],
+     "pivot": [
+      72,
+      156
+     ]
+    },
+    "compact": {
+     "url": "compact/glm.webp",
+     "cell": [
+      120,
+      130
+     ],
+     "pivot": [
+      60,
+      130
+     ]
+    }
+   },
+   "poses": {
+    "image": {
+     "url": "cast/glm-image.webp",
+     "size": [
+      135,
+      246
+     ],
+     "pivot": [
+      65.5,
+      245
+     ],
+     "pin": [
+      89.4,
+      48.7
+     ],
+     "collar": [
+      72.4,
+      52.4
+     ],
+     "flip": false
+    },
+    "code": {
+     "url": "cast/glm-code.webp",
+     "size": [
+      144,
+      246
+     ],
+     "pivot": [
+      65.5,
+      244
+     ],
+     "pin": [
+      119.5,
+      84
+     ],
+     "collar": [
+      74.4,
+      52.4
+     ],
+     "flip": false
+    },
+    "review": {
+     "url": "cast/glm-review.webp",
+     "size": [
+      133,
+      246
+     ],
+     "pivot": [
+      67,
+      244
+     ],
+     "pin": [
+      84.8,
+      75.5
+     ],
+     "collar": [
+      68.9,
+      53.6
+     ],
+     "flip": false
+    },
+    "special": {
+     "url": "cast/glm-special.webp",
+     "size": [
+      129,
+      246
+     ],
+     "pivot": [
+      62.5,
+      244
+     ],
+     "pin": [
+      49.9,
+      93.8
+     ],
+     "collar": [
+      64.5,
+      53.6
+     ],
+     "flip": true
+    },
+    "returned": {
+     "url": "cast/glm-returned.webp",
+     "size": [
+      162,
+      246
+     ],
+     "pivot": [
+      62.5,
+      244
+     ],
+     "pin": [
+      137,
+      70.6
+     ],
+     "collar": [
+      67.6,
+      53.6
+     ],
+     "flip": false
+    }
+   }
+  },
+  "kimi": {
+   "name": "月光旅人",
+   "costume": "浅色披肩与月饰",
+   "height": 194,
+   "neckDrop": 148.1,
+   "body": {
+    "standard": {
+     "url": "standard/kimi.webp",
+     "cell": [
+      144,
+      156
+     ],
+     "pivot": [
+      72,
+      156
+     ]
+    },
+    "compact": {
+     "url": "compact/kimi.webp",
+     "cell": [
+      120,
+      130
+     ],
+     "pivot": [
+      60,
+      130
+     ]
+    }
+   },
+   "poses": {
+    "image": {
+     "url": "cast/kimi-image.webp",
+     "size": [
+      139,
+      246
+     ],
+     "pivot": [
+      73,
+      244
+     ],
+     "pin": [
+      95.1,
+      51.1
+     ],
+     "collar": [
+      68.3,
+      57.2
+     ],
+     "flip": false
+    },
+    "code": {
+     "url": "cast/kimi-code.webp",
+     "size": [
+      149,
+      246
+     ],
+     "pivot": [
+      77,
+      244
+     ],
+     "pin": [
+      123.2,
+      82.8
+     ],
+     "collar": [
+      75.7,
+      58.5
+     ],
+     "flip": false
+    },
+    "review": {
+     "url": "cast/kimi-review.webp",
+     "size": [
+      134,
+      246
+     ],
+     "pivot": [
+      77.5,
+      245
+     ],
+     "pin": [
+      84,
+      79.2
+     ],
+     "collar": [
+      67,
+      57.2
+     ],
+     "flip": false
+    },
+    "special": {
+     "url": "cast/kimi-special.webp",
+     "size": [
+      155,
+      246
+     ],
+     "pivot": [
+      78,
+      245
+     ],
+     "pin": [
+      23.9,
+      79.2
+     ],
+     "collar": [
+      71.4,
+      56
+     ],
+     "flip": true
+    },
+    "returned": {
+     "url": "cast/kimi-returned.webp",
+     "size": [
+      171,
+      246
+     ],
+     "pivot": [
+      76,
+      244
+     ],
+     "pin": [
+      146.4,
+      65.8
+     ],
+     "collar": [
+      70.9,
+      53.6
+     ],
+     "flip": false
+    }
+   }
+  },
+  "doubao": {
+   "name": "豆包",
+   "costume": "白领与彩色缎带",
+   "height": 194,
+   "neckDrop": 144.2,
+   "body": {
+    "standard": {
+     "url": "standard/doubao.webp",
+     "cell": [
+      144,
+      156
+     ],
+     "pivot": [
+      72,
+      156
+     ]
+    },
+    "compact": {
+     "url": "compact/doubao.webp",
+     "cell": [
+      120,
+      130
+     ],
+     "pivot": [
+      60,
+      130
+     ]
+    }
+   },
+   "poses": {
+    "image": {
+     "url": "cast/doubao-image.webp",
+     "size": [
+      148,
+      246
+     ],
+     "pivot": [
+      70,
+      245
+     ],
+     "pin": [
+      95.9,
+      56
+     ],
+     "collar": [
+      72.8,
+      62.1
+     ],
+     "flip": false
+    },
+    "code": {
+     "url": "cast/doubao-code.webp",
+     "size": [
+      140,
+      246
+     ],
+     "pivot": [
+      60.5,
+      244
+     ],
+     "pin": [
+      113.8,
+      84
+     ],
+     "collar": [
+      72.4,
+      64.5
+     ],
+     "flip": false
+    },
+    "review": {
+     "url": "cast/doubao-review.webp",
+     "size": [
+      134,
+      246
+     ],
+     "pivot": [
+      64.5,
+      244
+     ],
+     "pin": [
+      82.8,
+      85.2
+     ],
+     "collar": [
+      65.8,
+      64.5
+     ],
+     "flip": false
+    },
+    "special": {
+     "url": "cast/doubao-special.webp",
+     "size": [
+      136,
+      246
+     ],
+     "pivot": [
+      71.5,
+      245
+     ],
+     "pin": [
+      54.6,
+      77.9
+     ],
+     "collar": [
+      65.6,
+      62.1
+     ],
+     "flip": true
+    },
+    "returned": {
+     "url": "cast/doubao-returned.webp",
+     "size": [
+      182,
+      246
+     ],
+     "pivot": [
+      75.5,
+      244
+     ],
+     "pin": [
+      154.3,
+      86.5
+     ],
+     "collar": [
+      77.6,
+      60.9
+     ],
+     "flip": false
+    }
+   }
+  },
+  "ernie": {
+   "name": "文心",
+   "costume": "素白衣领与蓝袖",
+   "height": 185,
+   "neckDrop": 136.6,
+   "body": {
+    "standard": {
+     "url": "standard/ernie.webp",
+     "cell": [
+      144,
+      156
+     ],
+     "pivot": [
+      72,
+      156
+     ]
+    },
+    "compact": {
+     "url": "compact/ernie.webp",
+     "cell": [
+      120,
+      130
+     ],
+     "pivot": [
+      60,
+      130
+     ]
+    }
+   },
+   "poses": {
+    "image": {
+     "url": "cast/ernie-image.webp",
+     "size": [
+      147,
+      246
+     ],
+     "pivot": [
+      71,
+      245
+     ],
+     "pin": [
+      86.9,
+      53.6
+     ],
+     "collar": [
+      62.5,
+      63.3
+     ],
+     "flip": false
+    },
+    "code": {
+     "url": "cast/ernie-code.webp",
+     "size": [
+      152,
+      246
+     ],
+     "pivot": [
+      72,
+      245
+     ],
+     "pin": [
+      74.8,
+      119.3
+     ],
+     "collar": [
+      65,
+      63.3
+     ],
+     "flip": false
+    },
+    "review": {
+     "url": "cast/ernie-review.webp",
+     "size": [
+      149,
+      246
+     ],
+     "pivot": [
+      73.5,
+      244
+     ],
+     "pin": [
+      92.8,
+      84
+     ],
+     "collar": [
+      63.5,
+      63.3
+     ],
+     "flip": false
+    },
+    "special": {
+     "url": "cast/ernie-special.webp",
+     "size": [
+      151,
+      246
+     ],
+     "pivot": [
+      70,
+      244
+     ],
+     "pin": [
+      41.4,
+      119.3
+     ],
+     "collar": [
+      64.5,
+      63.3
+     ],
+     "flip": true
+    },
+    "returned": {
+     "url": "cast/ernie-returned.webp",
+     "size": [
+      185,
+      246
+     ],
+     "pivot": [
+      81.5,
+      244
+     ],
+     "pin": [
+      157,
+      86.5
+     ],
+     "collar": [
+      75.5,
+      62.1
+     ],
+     "flip": false
+    }
+   }
+  },
+  "minimax": {
+   "name": "MiniMax",
+   "costume": "格纹领巾与短裙",
+   "height": 194,
+   "neckDrop": 147.1,
+   "body": {
+    "standard": {
+     "url": "standard/minimax.webp",
+     "cell": [
+      144,
+      156
+     ],
+     "pivot": [
+      72,
+      156
+     ]
+    },
+    "compact": {
+     "url": "compact/minimax.webp",
+     "cell": [
+      120,
+      130
+     ],
+     "pivot": [
+      60,
+      130
+     ]
+    }
+   },
+   "poses": {
+    "image": {
+     "url": "cast/minimax-image.webp",
+     "size": [
+      128,
+      246
+     ],
+     "pivot": [
+      39,
+      245
+     ],
+     "pin": [
+      77.4,
+      54.8
+     ],
+     "collar": [
+      55.5,
+      58.5
+     ],
+     "flip": false
+    },
+    "code": {
+     "url": "cast/minimax-code.webp",
+     "size": [
+      126,
+      246
+     ],
+     "pivot": [
+      38,
+      245
+     ],
+     "pin": [
+      97.1,
+      85.2
+     ],
+     "collar": [
+      55.7,
+      58.5
+     ],
+     "flip": false
+    },
+    "review": {
+     "url": "cast/minimax-review.webp",
+     "size": [
+      114,
+      246
+     ],
+     "pivot": [
+      40,
+      244
+     ],
+     "pin": [
+      69.2,
+      85.2
+     ],
+     "collar": [
+      48.5,
+      58.5
+     ],
+     "flip": false
+    },
+    "special": {
+     "url": "cast/minimax-special.webp",
+     "size": [
+      134,
+      246
+     ],
+     "pivot": [
+      41,
+      245
+     ],
+     "pin": [
+      108.4,
+      68.2
+     ],
+     "collar": [
+      52.4,
+      58.5
+     ],
+     "flip": false
+    },
+    "returned": {
+     "url": "cast/minimax-returned.webp",
+     "size": [
+      164,
+      246
+     ],
+     "pivot": [
+      44,
+      245
+     ],
+     "pin": [
+      136.8,
+      74.3
+     ],
+     "collar": [
+      63.7,
+      57.2
+     ],
+     "flip": false
+    }
+   }
+  },
+  "hunyuan": {
+   "name": "混元",
+   "costume": "朱红围巾",
+   "height": 194,
+   "neckDrop": 150.2,
+   "body": {
+    "standard": {
+     "url": "standard/hunyuan.webp",
+     "cell": [
+      144,
+      156
+     ],
+     "pivot": [
+      72,
+      156
+     ]
+    },
+    "compact": {
+     "url": "compact/hunyuan.webp",
+     "cell": [
+      120,
+      130
+     ],
+     "pivot": [
+      60,
+      130
+     ]
+    }
+   },
+   "poses": {
+    "image": {
+     "url": "cast/hunyuan-image.webp",
+     "size": [
+      152,
+      246
+     ],
+     "pivot": [
+      79,
+      244
+     ],
+     "pin": [
+      105.2,
+      49.9
+     ],
+     "collar": [
+      77.2,
+      53.6
+     ],
+     "flip": false
+    },
+    "code": {
+     "url": "cast/hunyuan-code.webp",
+     "size": [
+      149,
+      246
+     ],
+     "pivot": [
+      71,
+      244
+     ],
+     "pin": [
+      122,
+      80.4
+     ],
+     "collar": [
+      76.9,
+      53.6
+     ],
+     "flip": false
+    },
+    "review": {
+     "url": "cast/hunyuan-review.webp",
+     "size": [
+      133,
+      246
+     ],
+     "pivot": [
+      69.5,
+      244
+     ],
+     "pin": [
+      86,
+      81.6
+     ],
+     "collar": [
+      66.5,
+      53.6
+     ],
+     "flip": false
+    },
+    "special": {
+     "url": "cast/hunyuan-special.webp",
+     "size": [
+      189,
+      246
+     ],
+     "pivot": [
+      92.5,
+      244
+     ],
+     "pin": [
+      153,
+      26.8
+     ],
+     "collar": [
+      88.4,
+      54.8
+     ],
+     "flip": false
+    },
+    "returned": {
+     "url": "cast/hunyuan-returned.webp",
+     "size": [
+      177,
+      246
+     ],
+     "pivot": [
+      71.5,
+      245
+     ],
+     "pin": [
+      148.2,
+      75.5
+     ],
+     "collar": [
+      67.8,
+      53.6
+     ],
+     "flip": false
+    }
+   }
+  },
+  "metamuse": {
+   "name": "Muse",
+   "costume": "奶白蕾丝领",
+   "height": 194,
+   "neckDrop": 150.2,
+   "body": {
+    "standard": {
+     "url": "standard/metamuse.webp",
+     "cell": [
+      144,
+      156
+     ],
+     "pivot": [
+      72,
+      156
+     ]
+    },
+    "compact": {
+     "url": "compact/metamuse.webp",
+     "cell": [
+      120,
+      130
+     ],
+     "pivot": [
+      60,
+      130
+     ]
+    }
+   },
+   "poses": {
+    "image": {
+     "url": "cast/metamuse-image.webp",
+     "size": [
+      128,
+      246
+     ],
+     "pivot": [
+      60.5,
+      244
+     ],
+     "pin": [
+      87.1,
+      49.9
+     ],
+     "collar": [
+      67.7,
+      53.6
+     ],
+     "flip": false
+    },
+    "code": {
+     "url": "cast/metamuse-code.webp",
+     "size": [
+      138,
+      246
+     ],
+     "pivot": [
+      61.5,
+      244
+     ],
+     "pin": [
+      112.8,
+      81.6
+     ],
+     "collar": [
+      72.7,
+      53.6
+     ],
+     "flip": false
+    },
+    "review": {
+     "url": "cast/metamuse-review.webp",
+     "size": [
+      122,
+      246
+     ],
+     "pivot": [
+      61,
+      244
+     ],
+     "pin": [
+      72,
+      81.6
+     ],
+     "collar": [
+      62.2,
+      54.8
+     ],
+     "flip": false
+    },
+    "special": {
+     "url": "cast/metamuse-special.webp",
+     "size": [
+      134,
+      246
+     ],
+     "pivot": [
+      63.5,
+      244
+     ],
+     "pin": [
+      107.2,
+      64.5
+     ],
+     "collar": [
+      65.8,
+      53.6
+     ],
+     "flip": false
+    },
+    "returned": {
+     "url": "cast/metamuse-returned.webp",
+     "size": [
+      163,
+      246
+     ],
+     "pivot": [
+      60,
+      244
+     ],
+     "pin": [
+      136.3,
+      79.2
+     ],
+     "collar": [
+      68.1,
+      54.8
+     ],
+     "flip": false
+    }
+   }
+  },
+  "mimo": {
+   "name": "MiMo",
+   "costume": "橙色工装领口",
+   "height": 194,
+   "neckDrop": 143.4,
+   "body": {
+    "standard": {
+     "url": "standard/mimo.webp",
+     "cell": [
+      144,
+      156
+     ],
+     "pivot": [
+      72,
+      156
+     ]
+    },
+    "compact": {
+     "url": "compact/mimo.webp",
+     "cell": [
+      120,
+      130
+     ],
+     "pivot": [
+      60,
+      130
+     ]
+    }
+   },
+   "poses": {
+    "image": {
+     "url": "cast/mimo-image.webp",
+     "size": [
+      132,
+      246
+     ],
+     "pivot": [
+      61,
+      244
+     ],
+     "pin": [
+      92.8,
+      53.6
+     ],
+     "collar": [
+      72.1,
+      62.1
+     ],
+     "flip": false
+    },
+    "code": {
+     "url": "cast/mimo-code.webp",
+     "size": [
+      136,
+      246
+     ],
+     "pivot": [
+      64.5,
+      244
+     ],
+     "pin": [
+      111.8,
+      82.8
+     ],
+     "collar": [
+      71.7,
+      62.1
+     ],
+     "flip": false
+    },
+    "review": {
+     "url": "cast/mimo-review.webp",
+     "size": [
+      126,
+      246
+     ],
+     "pivot": [
+      63.5,
+      244
+     ],
+     "pin": [
+      80,
+      79.2
+     ],
+     "collar": [
+      64.2,
+      62.1
+     ],
+     "flip": false
+    },
+    "special": {
+     "url": "cast/mimo-special.webp",
+     "size": [
+      139,
+      246
+     ],
+     "pivot": [
+      61,
+      245
+     ],
+     "pin": [
+      114.6,
+      58.5
+     ],
+     "collar": [
+      68.3,
+      63.3
+     ],
+     "flip": false
+    },
+    "returned": {
+     "url": "cast/mimo-returned.webp",
+     "size": [
+      168,
+      246
+     ],
+     "pivot": [
+      63,
+      244
+     ],
+     "pin": [
+      140,
+      75.5
+     ],
+     "collar": [
+      70.6,
+      63.3
+     ],
+     "flip": false
+    }
+   }
+  },
+  "mistral": {
+   "name": "风之旅人",
+   "costume": "深红衣领与金边",
+   "height": 194,
+   "neckDrop": 146.3,
+   "body": {
+    "standard": {
+     "url": "standard/mistral.webp",
+     "cell": [
+      144,
+      156
+     ],
+     "pivot": [
+      72,
+      156
+     ]
+    },
+    "compact": {
+     "url": "compact/mistral.webp",
+     "cell": [
+      120,
+      130
+     ],
+     "pivot": [
+      60,
+      130
+     ]
+    }
+   },
+   "poses": {
+    "image": {
+     "url": "cast/mistral-image.webp",
+     "size": [
+      159,
+      246
+     ],
+     "pivot": [
+      82.5,
+      244
+     ],
+     "pin": [
+      105.1,
+      53.6
+     ],
+     "collar": [
+      85.6,
+      58.5
+     ],
+     "flip": false
+    },
+    "code": {
+     "url": "cast/mistral-code.webp",
+     "size": [
+      164,
+      246
+     ],
+     "pivot": [
+      83,
+      244
+     ],
+     "pin": [
+      135.6,
+      81.6
+     ],
+     "collar": [
+      89.3,
+      58.5
+     ],
+     "flip": false
+    },
+    "review": {
+     "url": "cast/mistral-review.webp",
+     "size": [
+      147,
+      246
+     ],
+     "pivot": [
+      79.5,
+      244
+     ],
+     "pin": [
+      102.7,
+      82.8
+     ],
+     "collar": [
+      78.4,
+      58.5
+     ],
+     "flip": false
+    },
+    "special": {
+     "url": "cast/mistral-special.webp",
+     "size": [
+      163,
+      246
+     ],
+     "pivot": [
+      88.5,
+      244
+     ],
+     "pin": [
+      138.7,
+      40.2
+     ],
+     "collar": [
+      87.6,
+      58.5
+     ],
+     "flip": false
+    },
+    "returned": {
+     "url": "cast/mistral-returned.webp",
+     "size": [
+      178,
+      246
+     ],
+     "pivot": [
+      76,
+      244
+     ],
+     "pin": [
+      149.9,
+      80.4
+     ],
+     "collar": [
+      78,
+      58.5
+     ],
+     "flip": false
+    }
+   }
+  },
+  "chatgpt": {
+   "name": "银翼龙娘",
+   "costume": "银紫领口与翼根",
+   "height": 194,
+   "neckDrop": 150.2,
+   "body": {
+    "standard": {
+     "url": "standard/chatgpt.webp",
+     "cell": [
+      144,
+      156
+     ],
+     "pivot": [
+      72,
+      156
+     ]
+    },
+    "compact": {
+     "url": "compact/chatgpt.webp",
+     "cell": [
+      120,
+      130
+     ],
+     "pivot": [
+      60,
+      130
+     ]
+    }
+   },
+   "poses": {
+    "image": {
+     "url": "cast/chatgpt-image.webp",
+     "size": [
+      162,
+      246
+     ],
+     "pivot": [
+      82.5,
+      244
+     ],
+     "pin": [
+      106.6,
+      48.7
+     ],
+     "collar": [
+      84.7,
+      53.6
+     ],
+     "flip": false
+    },
+    "code": {
+     "url": "cast/chatgpt-code.webp",
+     "size": [
+      159,
+      246
+     ],
+     "pivot": [
+      81,
+      244
+     ],
+     "pin": [
+      131.9,
+      79.2
+     ],
+     "collar": [
+      84.4,
+      54.8
+     ],
+     "flip": false
+    },
+    "review": {
+     "url": "cast/chatgpt-review.webp",
+     "size": [
+      156,
+      246
+     ],
+     "pivot": [
+      82,
+      244
+     ],
+     "pin": [
+      106,
+      76.7
+     ],
+     "collar": [
+      81.7,
+      53.6
+     ],
+     "flip": false
+    },
+    "special": {
+     "url": "cast/chatgpt-special.webp",
+     "size": [
+      159,
+      246
+     ],
+     "pivot": [
+      83,
+      244
+     ],
+     "pin": [
+      134.3,
+      43.8
+     ],
+     "collar": [
+      79.5,
+      54.8
+     ],
+     "flip": false
+    },
+    "returned": {
+     "url": "cast/chatgpt-returned.webp",
+     "size": [
+      187,
+      246
+     ],
+     "pivot": [
+      86,
+      245
+     ],
+     "pin": [
+      154.4,
+      75.5
+     ],
+     "collar": [
+      81.3,
+      53.6
+     ],
+     "flip": false
+    }
+   }
+  },
+  "claude": {
+   "name": "花笺大小姐",
+   "costume": "白色衣领与花饰",
+   "height": 194,
+   "neckDrop": 154.8,
+   "body": {
+    "standard": {
+     "url": "standard/claude.webp",
+     "cell": [
+      144,
+      156
+     ],
+     "pivot": [
+      72,
+      156
+     ]
+    },
+    "compact": {
+     "url": "compact/claude.webp",
+     "cell": [
+      120,
+      130
+     ],
+     "pivot": [
+      60,
+      130
+     ]
+    }
+   },
+   "poses": {
+    "image": {
+     "url": "cast/claude-image.webp",
+     "size": [
+      154,
+      246
+     ],
+     "pivot": [
+      80.5,
+      245
+     ],
+     "pin": [
+      101.4,
+      41.4
+     ],
+     "collar": [
+      81.9,
+      47.5
+     ],
+     "flip": false
+    },
+    "code": {
+     "url": "cast/claude-code.webp",
+     "size": [
+      159,
+      246
+     ],
+     "pivot": [
+      77.5,
+      244
+     ],
+     "pin": [
+      129.4,
+      76.7
+     ],
+     "collar": [
+      84.4,
+      48.7
+     ],
+     "flip": false
+    },
+    "review": {
+     "url": "cast/claude-review.webp",
+     "size": [
+      142,
+      246
+     ],
+     "pivot": [
+      78.5,
+      245
+     ],
+     "pin": [
+      97.8,
+      70.6
+     ],
+     "collar": [
+      75.9,
+      48.7
+     ],
+     "flip": false
+    },
+    "special": {
+     "url": "cast/claude-special.webp",
+     "size": [
+      156,
+      246
+     ],
+     "pivot": [
+      77,
+      245
+     ],
+     "pin": [
+      130.4,
+      39
+     ],
+     "collar": [
+      78,
+      48.7
+     ],
+     "flip": false
+    },
+    "returned": {
+     "url": "cast/claude-returned.webp",
+     "size": [
+      183,
+      246
+     ],
+     "pivot": [
+      81.5,
+      245
+     ],
+     "pin": [
+      151.2,
+      65.8
+     ],
+     "collar": [
+      79.3,
+      48.7
+     ],
+     "flip": false
+    }
+   }
+  }
+ }
+}

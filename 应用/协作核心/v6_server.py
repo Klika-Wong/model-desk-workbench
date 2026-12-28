@@ -7,6 +7,7 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import socket
@@ -14,7 +15,7 @@ import subprocess
 import threading
 import time
 
-import httpx
+import v6_httpx as httpx
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
@@ -26,15 +27,14 @@ import uvicorn
 
 from antigravity_acp import AntigravityChat
 from env_resolver import resolve_environment
-from agent_memory import client_store, pool_directories
-from company_usage import CompanyUsage
+from room_meter import RoomCompanyUsage as CompanyUsage
 import desktop_chat_bridge
-from feedback_inbox import FeedbackInbox
 from memory_flow import _validated_project, _unlinked
 from model_cards import refresh_workbuddy_catalog_standalone
-from pool_import import scan_pool_tree, import_to_project, export_to_pool
+from project_cache import ProjectCache, ProjectLease
+from resource_control import ResourceControl
+from workbench_resources import ResourceMonitor
 from stage_executors import recover_stage_context, resolve_opencode_cli
-from v6_collector import NativeCollector
 from v6_runner import EventBus, RunManager, TerminalManager, compress_context
 from v6_store import V6Store, ZONE, digest, dumps, safe_relative
 from workspace_tree import scan_workspace_tree, read_workspace_file, resolve_effective_rules
@@ -51,7 +51,7 @@ class TaskProjectConflict(ValueError):
     """The task action came from a project that is no longer selected."""
 
 
-class WorkbenchService:
+class WorkbenchService(ProjectCache, ResourceControl):
     def __init__(self, project, *, runner_override=None, hosts_override=None, pick_directory=None,
                  sessions_root=None, stats_runner=None):
         self.root = _validated_project(project)
@@ -67,6 +67,8 @@ class WorkbenchService:
         self._shutdown_done = False
         self.manages_desktop_services = False
         self.projects = {}
+        self._init_cache()
+        self.resource_monitor = ResourceMonitor()
         self.dialogue_cancellations = set()
         self.dialogue_activity = {}
         self._starting = 0
@@ -81,23 +83,24 @@ class WorkbenchService:
         workspace_hub.import_desktop_projects(self.context(self.root)["store"])
         recover_stage_context(self.root)
 
-    def context(self, project=None):
+    def context(self, project=None, *, lease=None):
         with self.lock:
             path = project or self.active_project
             key = str(path)
             if key in self.projects:
-                return self.projects[key]
+                return self._touch(key, lease)
         with self.project_lock:
-            if key in self.projects:
-                return self.projects[key]
-            store = V6Store(path, hosts_override=self.hosts_override)
+            with self.lock:
+                if key in self.projects:
+                    return self._touch(key, lease)
+            store = V6Store(path, hosts_override=self.hosts_override, resume=key in self._evicted)
             bus = EventBus()
             ctx = dict(store=store, bus=bus,
                 runs=RunManager(store, bus, runner_override=self.runner_override, inherited_roots=self.rule_ancestors),
                 terminal=TerminalManager(path, bus), agy=AntigravityChat(path, store))
             with self.lock:
                 self.projects[key] = ctx
-            return ctx
+                return self._touch(key, lease)
 
     @property
     def bus(self):
@@ -123,12 +126,12 @@ class WorkbenchService:
         if expected is not None and expected != str(self.project_epoch):
             raise TaskProjectConflict("工作目录已切换，请刷新当前项目后重试。")
 
-    def bound_context(self, expected):
+    def bound_context(self, expected, *, lease=None):
         with self.lock:
             self.check_epoch(expected)
             project = self.active_project
         # Never resolve against a later selection, even on a cold open.
-        return self.context(project)
+        return self.context(project, lease=lease)
 
     def activate(self, project):
         # Called under project_lock. Re-selecting the same directory is a no-op.
@@ -137,6 +140,8 @@ class WorkbenchService:
                 # Selection changes invalidate short read leases, never the user's one-turn choice.
                 for key in (str(self.active_project), str(project)):
                     ctx = self.projects.get(key)
+                    if ctx:
+                        self._touch(key)
                     if ctx and (chat := ctx.get("agy")):
                         with chat.lock:
                             chat.read_grant = None
@@ -309,6 +314,13 @@ class WorkbenchService:
         return dict(host=host, models=models, pool=store.pool())
 
     def dispatch(self, method, path, query, data):
+        with self._operation():
+            result = self._dispatch_guarded(method, path, query, data)
+        if method == "POST" and path in ("projects/select", "projects/remove"):
+            self.reclaim_idle(**self.cache_policy())
+        return result
+
+    def _dispatch_guarded(self, method, path, query, data):
         launching = method == "POST" and (
             path in ("workspace/task-dialogue", "terminal/exec", "agy/connect", "agy/model", "agy/prompt", "runs")
             or (path == "agy/agent" and data.get("action") != "state")
@@ -396,7 +408,11 @@ class WorkbenchService:
             return check_upstream()
         if path == "machine/resources" and method == "GET":
             from machine_status import resources
-            return resources()
+            return dict(resources(), workbench=self.resource_snapshot())
+        if path == "machine/policy" and method == "GET":
+            return self.resource_monitor.policy()
+        if path == "machine/reclaim" and method == "POST":
+            return self.release_idle(data)
         if path == "machine/harness" and method in ("GET", "POST"):
             from machine_status import harness_state
             if method == "POST" and type(data.get("enabled")) is not bool:
@@ -436,6 +452,7 @@ class WorkbenchService:
         if path == "usage/companies/today" and method == "GET":
             return self.company_usage.today()
         if path == "usage/atlas/collect" and method == "POST":
+            from v6_collector import NativeCollector
             selected = next((r["path"] for r in self.roots() if r["path"] == data.get("project")), None)
             if selected is None:
                 raise ValueError("请选择已登记项目")
@@ -522,6 +539,9 @@ class WorkbenchService:
         if path == "bootstrap" and method == "GET":
             return self.bootstrap(summary=query.get("view") == "summary")
         ctx = self.bound_context(_http_epoch.get())
+        if path in ("habitat/preferences", "habitat/snapshot"):
+            from cabin_service import handle
+            return handle(self, method, path, data)
         store, runner, terminal = ctx["store"], ctx["runs"], ctx["terminal"]
         if path == "workspace/mcp" and method in ("GET", "POST"):
             from mcp_center import manage
@@ -590,7 +610,7 @@ class WorkbenchService:
                     result["context_stats"] = context_stats(store,task,host)
                 return result
         if path == "workspace/task-dialogue" and method in ("GET","POST"):
-            from task_dialogue import native_chat, rows
+            from task_dialogue import native_chat, dialogue_history
             args = query if method=="GET" else data
             if args.get("project")!=str(store.project):
                 raise TaskProjectConflict("项目已切换，请回到原项目")
@@ -599,7 +619,7 @@ class WorkbenchService:
             if method=="GET":
                 host=args.get("host","codex")
                 if host not in ("codex","antigravity","opencode","workbuddy","claude","gemini"): raise ValueError("不支持的对话宿主")
-                return dict(turns=rows(store,task,host))
+                return dialogue_history(store, task, host, query)
             cancel=threading.Event()
             preparing = secrets.token_hex(16)
             with self.lock:
@@ -635,6 +655,8 @@ class WorkbenchService:
                 return dict(workdirs=[str(p) for p in dirs if str(p) in scoped or not required(store.project, p)],
                             scoped_workdirs=scoped, local_relay_available=bool(scoped) and local_proxy_available(proxy_env()))
             if path == "agy/state" and method == "GET":
+                if query.get("view") == "window":
+                    return ctx["agy"].snapshot(view="window", cursor=query)
                 return ctx["agy"].snapshot()
             if method == "POST":
                 if path == "agy/permission" and data.get("scope") == "task_read":
@@ -750,6 +772,7 @@ class WorkbenchService:
         if path == "usage/native" and method == "GET":
             return dict(opencode=store.get_value("opencode_native", None), report=store.get_value("native_refresh_report"))
         if path == "usage/sync-opencode" and method == "POST":
+            from v6_collector import NativeCollector
             note = NativeCollector(store, stats_runner=self.stats_runner).collect_opencode()
             return dict(opencode=store.get_value("opencode_native", None), note=note)
         if path == "projects/select" and method == "POST":
@@ -868,6 +891,7 @@ class WorkbenchService:
             return store.usage_calendar(int(query.get("year", stamp.year)), int(query.get("month", stamp.month)),
                                         query.get("metric", "output_tokens"), query.get("date", ""))
         if path == "usage/collect-native" and method == "POST":
+            from v6_collector import NativeCollector
             if data.get("project", str(store.project)) != str(store.project):
                 raise ValueError("工作目录已切换，请重新刷新")
             report = NativeCollector(store, sessions_root=self.sessions_root, stats_runner=self.stats_runner).collect()
@@ -927,6 +951,7 @@ class WorkbenchService:
             agent_id = params.get("agent_id")
             if agent_id == "":
                 agent_id = None
+            from agent_memory import client_store
             private = client_store(store.project, client, agent_id)
             if method == "GET":
                 return dict(entries=private.query(q=params.get("q", ""), limit=100)["entries"])
@@ -977,6 +1002,7 @@ class WorkbenchService:
                         store.set_value(key, block_id)
                     return dict(block_id=block_id)
             if data.get("scope") == "public":
+                from agent_memory import pool_directories
                 directory = pool_directories(store.project)["public"]
             elif data.get("scope") == "child":
                 name = data.get("child", "")
@@ -988,8 +1014,11 @@ class WorkbenchService:
                 directory = store.project / ".workbench-family" / child.name
             else:
                 raise ValueError("请选择分享范围")
+            from pool_import import export_to_pool
             return export_to_pool(entry, directory, "")
         if (path, method) in {("memory/scan-pool", "GET"), ("memory/import-pool", "POST")}:
+            from agent_memory import pool_directories
+            from pool_import import scan_pool_tree, import_to_project
             params = query if method == "GET" else data
             pools = pool_directories(store.project)
             scope = params.get("scope", "public")
@@ -1023,6 +1052,7 @@ class WorkbenchService:
             terminal.kill(data.get("session_id", "default"))
             return {}
         if path == "handoff" and method == "GET":
+            from feedback_inbox import FeedbackInbox
             lines = [f"# 项目交接：{store.project.name}"]
             for run in store.list_runs():
                 lines.append(f"\n## {run['title']} · {run['run_id']} · {run['state']}")
@@ -1033,6 +1063,7 @@ class WorkbenchService:
             text = "\n".join(lines)
             return dict(summary_text=text, sha256=digest(text), feedback=FeedbackInbox(store.project).list_items())
         if path == "feedback" and method == "POST":
+            from feedback_inbox import FeedbackInbox
             inbox = FeedbackInbox(store.project)
             if data.get("action") == "create":
                 inbox.submit(data.get("title"), data.get("detail"), source="v6-desktop")
@@ -1042,6 +1073,13 @@ class WorkbenchService:
                 raise ValueError("不支持的反馈操作")
             return dict(items=inbox.list_items())
         raise KeyError("接口不存在")
+
+
+def _room_artwork(path: str) -> bool:
+    # Only packaged art. No user files, API results, HTML, code or failed responses.
+    return bool(re.fullmatch(
+        r"cabin/(?:(?:cast|rest|standard|compact|palette|decor|views)/[a-z0-9-]+\.webp|"
+        r"partners-12\.webp|(?:sky|city|dawn|forest)\.svg)", path))
 
 
 def create_app(project, *, auth_nonce=None, runner_override=None, hosts_override=None,
@@ -1059,11 +1097,15 @@ def create_app(project, *, auth_nonce=None, runner_override=None, hosts_override
         worker.start()
         knowledge_worker = threading.Thread(target=service.knowledge.scheduled, args=(stop,), daemon=True, name="knowledge-sync")
         knowledge_worker.start()
+        maintenance = threading.Thread(target=service.maintain_resources, args=(stop,),
+                                       daemon=True, name="project-cache")
+        maintenance.start()
         try:
             with getattr(app.state, "desktop_chat", nullcontext()):
                 yield
         finally:
             stop.set()
+            await run_in_threadpool(maintenance.join)
             await run_in_threadpool(worker.join)
             await run_in_threadpool(knowledge_worker.join)
             await run_in_threadpool(service.shutdown)
@@ -1100,21 +1142,39 @@ def create_app(project, *, auth_nonce=None, runner_override=None, hosts_override
         except Exception as exc:
             return JSONResponse(dict(ok=False, error=f"服务内部错误：{type(exc).__name__}"), status_code=500)
 
+    class ProjectEvents(EventSourceResponse):
+        async def __call__(self, scope, receive, send):
+            try:
+                await super().__call__(scope, receive, send)
+            finally:
+                service._release(self.lease)
+
     async def events(request):
         last_id = request.headers.get("last-event-id", "")
         if last_id and not last_id.isdecimal():
             return JSONResponse(dict(ok=False, error="事件游标格式错误"), status_code=400)
+        lease = ProjectLease()
         try:
-            ctx = await run_in_threadpool(service.bound_context, request.query_params.get("project_epoch", "0"))
+            ctx = await run_in_threadpool(service.bound_context, request.query_params.get("project_epoch", "0"), lease=lease)
         except TaskProjectConflict as exc:
+            service._release(lease)
             return JSONResponse(dict(ok=False, error=str(exc)), status_code=409)
+        except BaseException:
+            service._release(lease)
+            raise
 
         def snapshot():
             store = ctx["store"]
             runs = store.run_summaries() if request.query_params.get("view") == "summary" else store.list_runs()
             return dict(runs=runs, terminal=ctx["terminal"].status("default"))
 
-        return EventSourceResponse(ctx["bus"].events(request, snapshot), ping=15)
+        try:
+            response = ProjectEvents(ctx["bus"].events(request, snapshot), ping=15)
+            response.lease = lease
+            return response
+        except BaseException:
+            service._release(lease)
+            raise
 
     async def index(request):
         target = dist / "index.html"
@@ -1173,7 +1233,9 @@ def create_app(project, *, auth_nonce=None, runner_override=None, hosts_override
                 provided.encode("utf-8"), expected_key.encode("utf-8")):
             return JSONResponse(dict(ok=False, error="本地会话认证失败"), status_code=403)
         response = await call_next(request)
-        response.headers["Cache-Control"] = "no-store"
+        art = (is_asset and request.method == "GET" and response.status_code == 200
+               and _room_artwork(request.url.path[1:]))
+        response.headers["Cache-Control"] = "private, max-age=300" if art else "no-store"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Content-Type-Options"] = "nosniff"
         return response

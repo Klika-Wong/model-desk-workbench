@@ -11,7 +11,7 @@ import threading
 from time import monotonic
 
 from PySide6.QtCore import QEvent, QEventLoop, QFile, QIODevice, QObject, QTimer, QUrl, Signal, Slot, Qt
-from PySide6.QtGui import QColor, QDesktopServices, QIcon
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPixmapCache
 from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow, QMenu, QMessageBox, QPushButton
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import QWebEngineScript, QWebEnginePage, QWebEngineProfile, QWebEngineSettings
@@ -23,6 +23,66 @@ if str(CORE) not in sys.path:
 from interface_language import english
 from v6_server import ServerHandle
 from claude_connection import desktop_gateway, register_projects
+
+
+def _limit_profile_cache(profile, mode):
+    """Configure only the anonymous profile, before it has a live event stream."""
+    if not profile.isOffTheRecord():
+        return
+    limit = {"balanced": 8, "economy": 4, "constrained": 2}.get(mode, 4) * 1024 * 1024
+    current = profile.httpCacheMaximumSize()
+    if current <= 0 or current > limit:
+        profile.setHttpCacheMaximumSize(limit)
+
+
+class _HiddenGraphics:
+    """Lower disposable graphics budgets without suspending JS, SSE or approvals."""
+    PIXMAP_KIB = 2048
+
+    def __init__(self, host):
+        self.host = host
+        self.timer = QTimer(host)
+        self.timer.setSingleShot(True)
+        self.timer.setInterval(60000)
+        self.timer.timeout.connect(self.reduce)
+        self.previous_limit = self.previous_animation = None
+
+    def visibility(self, visible):
+        if visible or self.host._closing:
+            self.restore()
+        elif not self.timer.isActive():
+            self.timer.start()
+
+    def reduce(self):
+        host = self.host
+        if host._closing or (host.isVisible() and not host.isMinimized()):
+            return
+        # The pixmap cache is application-wide. Leave visible Qt dialogs alone.
+        if (host._saving_page or not host._usage_page_ready or host.page.isVisible()
+                or host.page.isLoading() or host.page.recentlyAudible()
+                or any(w.isVisible() and not w.isMinimized() for w in QApplication.topLevelWidgets())):
+            self.timer.start()
+            return
+        limit = QPixmapCache.cacheLimit()
+        if limit > self.PIXMAP_KIB:
+            self.previous_limit = limit
+            QPixmapCache.setCacheLimit(self.PIXMAP_KIB)
+        settings = host.page.settings()
+        if hasattr(settings, "setImageAnimationPolicy"):  # Qt 6.8+
+            disabled = QWebEngineSettings.ImageAnimationPolicy.Disallow
+            if settings.imageAnimationPolicy() != disabled:
+                self.previous_animation = settings.imageAnimationPolicy()
+                settings.setImageAnimationPolicy(disabled)
+
+    def restore(self):
+        self.timer.stop()
+        if self.previous_limit is not None and QPixmapCache.cacheLimit() == self.PIXMAP_KIB:
+            QPixmapCache.setCacheLimit(self.previous_limit)
+        if self.previous_animation is not None:
+            settings = self.host.page.settings()
+            if settings.imageAnimationPolicy() == QWebEngineSettings.ImageAnimationPolicy.Disallow:
+                settings.setImageAnimationPolicy(self.previous_animation)
+        self.previous_limit = self.previous_animation = None
 
 
 def _configure_rendering():
@@ -119,6 +179,7 @@ class WorkbenchV6Window(QMainWindow):
         self._usage_page_ready = False
         self._readiness_generation = 0
         self._usage_pending = False
+        self._activity_pending = False
         self._pending_dialogs = []
         self._dialog_lock = threading.Lock()
         self._connection_lock = threading.Lock()
@@ -143,10 +204,16 @@ class WorkbenchV6Window(QMainWindow):
         # An unnamed profile is memory-only; authentication does not survive exit.
         _configure_rendering()
         self.profile = QWebEngineProfile(self)
+        _limit_profile_cache(self.profile, service.resource_monitor.policy()["profile"])
         self.view = QWebEngineView(self)
         self.page = _Page(self.profile, self.view)
+        self._graphics = _HiddenGraphics(self)
+        from renderer_standby import RendererStandby
+        self._standby = RendererStandby(self)
         self.page.server_port = self.server.port
         self.page.setBackgroundColor(QColor("#11151c"))
+        self.page.renderProcessPidChanged.connect(
+            lambda pid: self.server.app.state.service.resource_monitor.set_renderer_pids([pid]))
         self.view.setPage(self.page)
         self._last_renderer_restart = float("-inf")
         self._recovery_button = None
@@ -165,13 +232,16 @@ class WorkbenchV6Window(QMainWindow):
         self._load_timer.timeout.connect(self._load_ready)
         self._load_timer.start(25)
         self._install_theme_listener()
-        from first_use_settings import open_settings
         self.page.agy_login_requested.connect(self._agy_login)
-        self.page.settings_requested.connect(lambda: self._open_themed(lambda: open_settings(self)))
+        self.page.settings_requested.connect(lambda: self._open_themed(self._open_settings))
         self.page.diagnostics_requested.connect(lambda: self._open_themed(self.connection_settings.show_errors))
         self.connection_settings.errors_changed.connect(self._publish_errors)
         self.view.loadStarted.connect(self._usage_loading)
         self.view.loadFinished.connect(self._usage_loaded)
+
+    def _open_settings(self):
+        from first_use_settings import open_settings
+        open_settings(self)
 
     def _agy_login(self, url):
         from PySide6.QtCore import QUrlQuery
@@ -182,6 +252,10 @@ class WorkbenchV6Window(QMainWindow):
         service = self.server.app.state.service
         if project != str(service.active_project):
             return
+        with service._operation():
+            self._login_current(service, project, workdir, topic, GoogleLogin, policy_file)
+
+    def _login_current(self, service, project, workdir, topic, GoogleLogin, policy_file):
         chat = service.context()["agy"]
         with chat.lock:
             if ((chat.workdir, chat.topic) != (workdir, topic) or not chat.scoped
@@ -249,6 +323,8 @@ class WorkbenchV6Window(QMainWindow):
     def _usage_loaded(self, ok):
         if self._closing:
             return
+        # Qt may have created the first renderer before the PID signal was connected.
+        self.server.app.state.service.resource_monitor.set_renderer_pids([self.page.renderProcessPid()])
         # HTML load success alone does not mean React mounted. Conversely, a
         # native link intercepted by Qt can report failure with the shell intact.
         generation = self._invalidate_readiness()
@@ -259,13 +335,23 @@ class WorkbenchV6Window(QMainWindow):
             return (not self._closing and not self._usage_page_ready
                     and generation == self._readiness_generation)
 
+        def restored(ok):
+            if not active():
+                return
+            if not ok:
+                self._readiness_generation += 1
+                self._readiness_problem("draft recovery failed; reload to retry")
+                return
+            if self._recovery_button is not None:
+                self.statusBar().hide()
+            self._page_available(True)
+
         def observed(available):
             nonlocal waiting
-            waiting = False
             if active() and available is True and monotonic() < deadline:
-                if self._recovery_button is not None:
-                    self.statusBar().hide()
-                self._page_available(True)
+                self._standby.restore_drafts(generation, restored)
+            else:
+                waiting = False
 
         def poll():
             nonlocal waiting
@@ -290,6 +376,8 @@ class WorkbenchV6Window(QMainWindow):
         self._publish_errors(self.connection_settings.error_count)
         if self._usage_pending:
             self._open_usage_details()
+        if self._activity_pending:
+            self._open_activity()
 
     @Slot(int)
     def _publish_errors(self, count):
@@ -306,6 +394,9 @@ class WorkbenchV6Window(QMainWindow):
 
     def _open_activity(self):
         if not self._closing:
+            self._activity_pending = not self._usage_page_ready
+            if self._activity_pending:
+                return
             self.page.runJavaScript("window.dispatchEvent(new Event('workbench:activity'))")
 
     def _open_usage_details(self):
@@ -410,6 +501,7 @@ class WorkbenchV6Window(QMainWindow):
                 self.server.stop()
                 self.server = ServerHandle(self.project, pick_directory=self.pick_directory, desktop_chat=True).start()
                 self.page.server_port = self.server.port
+                self.server.app.state.service.resource_monitor.set_renderer_pids([self.page.renderProcessPid()])
                 from first_use import network
                 if network()["gateway"]:
                     from workbuddy_gateway import start_desktop_gateway
@@ -497,11 +589,17 @@ new QWebChannel(qt.webChannelTransport, channel => {
 
     def showEvent(self, event):
         super().showEvent(event)
+        if hasattr(self, "_graphics"):
+            self._graphics.visibility(not self.isMinimized())
+            self._standby.visibility(not self.isMinimized())
         if hasattr(self, "usage_tray"):
             self.usage_tray.host_visibility(not self.isMinimized())
 
     def hideEvent(self, event):
         super().hideEvent(event)
+        if hasattr(self, "_graphics"):
+            self._graphics.visibility(False)
+            self._standby.visibility(False)
         if hasattr(self, "usage_tray"):
             self.usage_tray.host_visibility(False)
 
@@ -509,6 +607,8 @@ new QWebChannel(qt.webChannelTransport, channel => {
         super().changeEvent(event)
         if event.type() == QEvent.Type.WindowStateChange and hasattr(self, "usage_tray"):
             self.usage_tray.host_visibility(self.isVisible() and not self.isMinimized())
+            if hasattr(self, "_graphics"):
+                self._graphics.visibility(self.isVisible() and not self.isMinimized())
         if event.type() == QEvent.Type.PaletteChange:
             self._sync_theme()
         if (event.type() == QEvent.Type.WindowStateChange and self.isMinimized()
@@ -517,6 +617,9 @@ new QWebChannel(qt.webChannelTransport, channel => {
 
     def _begin_close(self):
         self._closing = True
+        self._graphics.restore()
+        self._standby.visibility(True)
+        self._standby.pending_drafts = None
         self.usage_tray.stop()
         self.connection_settings.stop()
         self._load_timer.stop()
@@ -553,6 +656,11 @@ new QWebChannel(qt.webChannelTransport, channel => {
 
     def _save_page(self, continuation, on_failure=None):
         if self._closing or self._saving_page:
+            return
+        if self._standby.asleep:
+            # No renderer exists to answer the save callback. Only a pristine
+            # page ever enters this state and no writes can start from it.
+            continuation()
             return
         self._saving_page = True
         self.view.setEnabled(False)

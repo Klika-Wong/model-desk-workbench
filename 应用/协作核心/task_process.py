@@ -6,6 +6,25 @@ import signal
 import subprocess
 import threading
 import time
+import weakref
+
+
+_executors = weakref.WeakSet()
+_executors_lock = threading.Lock()
+
+
+def live_executor_pids():
+    """Return only live CLI and gateway roots launched by this host."""
+    with _executors_lock:
+        processes = tuple(_executors)
+    pids = set()
+    for proc in processes:
+        try:
+            if proc.poll() is None:
+                pids.add(proc.pid)
+        except OSError:
+            continue  # The process can disappear while sampling.
+    return pids
 
 
 def _resume_initial_thread(pid):
@@ -88,6 +107,8 @@ class TaskProcess(subprocess.Popen):
         self.task_attempt = task_attempt
         if os.name != "nt":
             super().__init__(args, **kwargs)
+            with _executors_lock:
+                _executors.add(self)
             return
         import win32job
         if task_attempt is not None:
@@ -155,6 +176,8 @@ class TaskProcess(subprocess.Popen):
                     if stream is not None:
                         stream.close()
             raise
+        with _executors_lock:
+            _executors.add(self)
 
     def stop_windows_tree(self):
         if self.poll() is None:

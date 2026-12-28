@@ -402,11 +402,14 @@ def serve(exchange, client=None, execution_dir=None, agent_id=None):
         "Follow its handoff guide. Never edit exchange storage. "
         "Only if needed, plan context then read one hash-pinned routed source. No project scans. "
         "Claim one assigned task within scope. Submit for independent controller review. "
+        "Discover OpenCode sessions with workbench_opencode(action='list'); select an exact session ID. "
         "Resume desktop chats via workbench_antigravity when available."), log_level="ERROR")
 
     @server.tool()
     def workbench_connection() -> dict:
-        """Get the bound project, next tool and WorkBuddy gateway status without sending a prompt."""
+        """Get project and discovery tools. Use workbench_opencode(list) for OpenCode.
+        workbuddy_gateway only describes WorkBuddy. No inference is requested.
+        """
         from claude_connection import desktop_gateway
         priority = priority_status(exchange.project)
         return dict(project=str(exchange.project), memory_client=client, agent_id=agent_id, collaboration_guide=topics()["协作交接"], handbook="workbench_handbook",
@@ -417,7 +420,8 @@ def serve(exchange, client=None, execution_dir=None, agent_id=None):
                     workbuddy_gateway=desktop_gateway(),
                     workbuddy_discovery="workbench_workbuddy_models",
                     skill_catalog="workbench_skill_catalog", invocations="workbench_invocations",
-                    magpie_skills="workbench_magpie_skills", magpie_image="workbench_magpie_image_status")
+                    magpie_skills="workbench_magpie_skills", magpie_image="workbench_magpie_image_status",
+                    opencode_discovery="workbench_opencode", opencode_identity="native_session")
 
     @server.tool()
     def workbench_skill_catalog(query: str = "", offset: int = 0, view: str = "full",
@@ -505,6 +509,21 @@ def serve(exchange, client=None, execution_dir=None, agent_id=None):
             if action == "ask":
                 return ask(exchange.project, args)
             return request(exchange.project, action, args)
+
+    @server.tool()
+    def workbench_opencode(action: str = "list", session: str = "", prompt: str = "",
+                           request_id: str = "", message_id: str = "", task_id: str = "",
+                           cursor: str = "", limit: int = 20) -> dict:
+        """Discover project OpenCode sessions without provider keys. list is read-only.
+        state takes session and optional message ID from a prompt receipt. Check
+        turn_model and failure.code/hint for that message if present.
+        prompt requires an exact session, prompt and stable request_id; task_id attaches
+        shared handoff pointers. Uses that session's model, queues once, never auto-replays.
+        """
+        from opencode_bridge import request
+        return request(exchange, client, action, session=session, prompt=prompt,
+                       request_id=request_id, message_id=message_id, task_id=task_id,
+                       cursor=cursor, limit=limit, execution_dir=execution_dir)
 
     @server.tool()
     def workbench_workbuddy_models(desktop: bool = False) -> dict:
@@ -602,7 +621,9 @@ def serve(exchange, client=None, execution_dir=None, agent_id=None):
         """Get the bound project and actual connector capabilities."""
         return dict(project=str(exchange.project), tasks=exchange.list_tasks(),
                     conversation_wakeup=bool(client and client != "antigravity"),
-                    model_switch="explicit" if client and client != "antigravity" else "manual", acceptance="controller_only")
+                    model_switch="explicit" if client and client != "antigravity" else "manual", acceptance="controller_only",
+                    opencode=dict(tool="workbench_opencode", discovery=True,
+                                  prompt=bool(client), identity="native_session"))
 
     @server.tool()
     def workbench_get(task_id: str) -> dict:

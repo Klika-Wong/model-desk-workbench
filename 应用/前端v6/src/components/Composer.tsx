@@ -191,12 +191,14 @@ const empty = (id: string, config: Config): Draft => ({ ...config, stage_id: id,
 export default function Composer({
   onCreated,
   preferred,
+  roomTarget = false,
   template,
   reviewId,
 }: {
   reviewId: string;
   onCreated: (run: Run) => void;
   preferred?: PoolEntry;
+  roomTarget?: boolean;
   template: { text: string; id: number } | null;
 }) {
   const { data, act, notify } = useWorkbench();
@@ -205,7 +207,7 @@ export default function Composer({
   const [stages, setStages] = useState<Draft[]>([empty('s1', { host: '', model: '', effort: 'default' })]);
   const [index, setIndex] = useState(0);
   const [isolate, setIsolate] = useState(true);
-  const [failover, setFailover] = useState(true);
+  const [failover, setFailover] = useState(!roomTarget);
   const [busy, setBusy] = useState(false);
   const [picker, setPicker] = useState<'files' | 'blocks' | null>(null);
   const [files, setFiles] = useState<FileTree['entries']>([]);
@@ -361,6 +363,9 @@ export default function Composer({
     for (let i = 0; i < used.length; i++) {
       const s = used[i];
       const entry = findMatchingEntry(policyEntries, s.host, s.model) || findMatchingEntry(baseEntries, s.host, s.model);
+      if (i === 0 && roomTarget && preferred && (s.host !== preferred.host || s.model !== preferred.model)) {
+        return { ok: false, reason: '当前执行策略不匹配所选角色，请检查型号或从新建任务另行选择。' };
+      }
       if (!entry || !entry.dispatch_allowed) {
         return { ok: false, reason: entry?.reason || '请选择允许派发的型号' };
       }

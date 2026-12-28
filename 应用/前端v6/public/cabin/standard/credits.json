@@ -1,0 +1,70 @@
+{
+  "source": "https://github.com/savanna0425/llm-pet",
+  "revision": "fdd821feb49b294ea8abe42c9cf41e6c52e3aacf",
+  "artist": "ZipZipPipe",
+  "deepseek": "上善 / ZipZipPipe",
+  "notice": "../NOTICE.md",
+  "changes": "Frame-preserving WebP resize and avatar atlas",
+  "catalog": {
+    "chatgpt": {
+      "path": "pets/chatgpt-standard/spritesheet.webp",
+      "blob": "aeff3461df7e505ca9434bee5c82f489ec2daa48"
+    },
+    "claude": {
+      "path": "pets/claude-standard/spritesheet.webp",
+      "blob": "fe4eac6bd3ffad4c4dfa4348459c5f11d9bb59ee"
+    },
+    "deepseek": {
+      "path": "pets/deepseek-standard/spritesheet.webp",
+      "blob": "c83dbe447391d694394c09a8756638ccd5094a21"
+    },
+    "gemini": {
+      "path": "pets/gemini-standard/spritesheet.webp",
+      "blob": "b8c1fb5d3bd0b8224bbda5cdeb4d568de10b02f3"
+    },
+    "grok": {
+      "path": "pets/grok-standard/spritesheet.webp",
+      "blob": "59989297dbff39c0ef2efbaf82037e7f1bcb16e6"
+    },
+    "qwen": {
+      "path": "pets/qwen-standard/spritesheet.webp",
+      "blob": "1ec17dd3176a3674a340c61791f73bb43832b6e0"
+    },
+    "glm": {
+      "path": "pets/glm-standard/spritesheet.webp",
+      "blob": "aa84e0762be0f604f63eb3857a0a3f009ac001e4"
+    },
+    "kimi": {
+      "path": "pets/kimi-standard/spritesheet.webp",
+      "blob": "023773a628e5f06fe6248c7305f50f97b3cb8708"
+    },
+    "doubao": {
+      "path": "pets/doubao-standard/spritesheet.webp",
+      "blob": "5ae8cd5911e2ca8b58a068050ca8cfb5407b0fcc"
+    },
+    "ernie": {
+      "path": "pets/ernie-standard/spritesheet.webp",
+      "blob": "2986caf0e9b37c5c764469d378c1799f3aa0b153"
+    },
+    "minimax": {
+      "path": "pets/minimax-standard/spritesheet.webp",
+      "blob": "f223b96dbc19d31f64eb2aefe1b685f9eb8c17a9"
+    },
+    "hunyuan": {
+      "path": "pets/hunyuan-standard/spritesheet.webp",
+      "blob": "1cd3950dd30ca78a3eac3135835c2a53a9cfc221"
+    },
+    "metamuse": {
+      "path": "pets/metamuse-standard/spritesheet.webp",
+      "blob": "b08c8f9f84ae857b3df66c3e3730ff6d2cb0adf0"
+    },
+    "mimo": {
+      "path": "pets/mimo-standard/spritesheet.webp",
+      "blob": "063f4db6d339ec33361be74efcee74c73f49f9b7"
+    },
+    "mistral": {
+      "path": "pets/mistral-standard/spritesheet.webp",
+      "blob": "ff9c61d2ce88281bf3f6d64731a9837b095a93b2"
+    }
+  }
+}

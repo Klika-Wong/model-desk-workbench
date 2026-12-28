@@ -203,6 +203,49 @@ if __name__ == "__main__":
             until("document.querySelector('.hub-path').textContent.endsWith('Beta')")
             assert js("buttons.every(b=>b.isConnected) && empty===0")
             print("cancel and select failure kept view; bootstrap failure removed stale controls; retry selected Beta",flush=True)
+
+            # Keyboard navigation from the project-only picker must preserve the global palette.
+            def project_picker():
+                js("""{
+                    const trigger = document.querySelector('.project-switch');
+                    trigger.focus();
+                    trigger.click();
+                }""")
+                until("document.activeElement.matches('[role=dialog] input[data-autofocus]')")
+                assert js("""Array.from(document.querySelectorAll('.command-list button'), b => b.title)
+                    .sort().join('|') === buttons.filter(b => !b.disabled).map(b => b.title).sort().join('|')""")
+
+            def popup_key(key):
+                js("document.activeElement.dispatchEvent(new KeyboardEvent('keydown',"
+                   "{bubbles:true, cancelable:true, key:" + json.dumps(key) + "}))")
+
+            def choose_project(query, target):
+                project_picker()
+                js("""{
+                    const input = document.activeElement;
+                    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input, %s);
+                    input.dispatchEvent(new Event('input', {bubbles:true}));
+                }""" % json.dumps(query))
+                expected = json.dumps(str(target))
+                until("document.querySelectorAll('.command-list button').length===1 && "
+                      "document.querySelector('.command-list button.selected')?.title===" + expected)
+                popup_key("Enter")
+                until("!document.querySelector('.command-list') && !document.querySelector('.main-stack').inert && "
+                      "document.querySelector('.project-switch')?.title===" + expected)
+                assert service.active_project == target
+
+            project_picker()
+            popup_key("Escape")
+            until("!document.querySelector('.command-list') && document.activeElement.matches('.project-switch')")
+            assert service.active_project == roots[1]
+            choose_project("gAmMa", roots[2])
+            choose_project(str(roots[0]), roots[0])
+            js("window.dispatchEvent(new KeyboardEvent('keydown',{ctrlKey:true,key:'k'}))")
+            until("document.activeElement.matches('[role=dialog] input[data-autofocus]')")
+            assert js("document.querySelector('.command-list').textContent.includes('打开 Gemini CLI')")
+            popup_key("Escape")
+            until("!document.querySelector('.command-list')")
+            print("Project picker name/path filtering, focus return and global Ctrl+K passed.", flush=True)
             js("buttons[0].click()")
             until("nameNow()==='Alpha' && !document.querySelector('.main-stack').inert")
             assert not js("document.body.innerText.includes('旧版工作区入口') || !!document.querySelector('.legacy-projects')")
@@ -229,6 +272,12 @@ if __name__ == "__main__":
             print("Global gateway tab survived project switch.", flush=True)
             view.resize(680, 760)
             until("document.querySelector('.directory-compact-toggle').offsetWidth>0")
+            js("document.querySelector('.directory-compact-toggle').click()")
+            until("document.querySelector('.rail-projects').offsetWidth>0")
+            until("document.activeElement.matches('.directory-panel .directory-select[aria-current=true]')")
+            popup_key("Escape")
+            until("document.activeElement.matches('.directory-compact-toggle[aria-expanded=false]') && "
+                  "!document.querySelector('.rail-projects').offsetWidth")
             js("document.querySelector('.directory-compact-toggle').click()")
             until("document.querySelector('.rail-projects').offsetWidth>0")
             js("document.querySelector('[aria-label=\"打开文件夹 Gamma\"]').click()")

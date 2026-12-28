@@ -1,3 +1,4 @@
+import { applyResourcePolicy } from './resourcePolicy';
 import { pollWhileVisible } from './pollWhileVisible';
 import { appendEvents, appendOutput, historyItem, streamBuffer } from './streamUpdates';
 import { uiError, uiText } from './i18n';
@@ -12,7 +13,20 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const [data, setData] = useState<Bootstrap | null>(null), [runs, setRuns] = useState<Run[]>([]), [events, setEvents] = useState<StreamEvent[]>([]), [connection, setConnection] = useState<Store['connection']>('connecting'), [loading, setLoading] = useState(true), [error, setError] = useState(''), [epoch, setEpoch] = useState(0);
   const [toasts, setToasts] = useState<{ id: number; message: string; error?: boolean }[]>([]);
   const flushCanvas = useRef<(() => Promise<boolean>) | null>(null);
+  useEffect(() => {
+    const probe = () => {
+      if (!selecting.current && !pendingTarget.current && !needsSnapshot.current && !flushCanvas.current)
+        document.documentElement.dataset.standbyIdle = 'true';
+    };
+    window.addEventListener('workbench:standby-probe', probe);
+    return () => window.removeEventListener('workbench:standby-probe', probe);
+  }, []);
   const chunks = useRef<ReturnType<typeof streamBuffer> | null>(null);
+  useEffect(() => pollWhileVisible(async signal => {
+    const policy = await request<{profile:string}>('/machine/policy',undefined,signal);
+    if (!signal.aborted) applyResourcePolicy(policy);
+    return 30000;
+  }, () => {}, 30000), []);
   const serial = useRef(0), generation = useRef(0);
   const boundEpoch = useRef<number | undefined>(undefined);
   const currentPath = useRef(''), selecting = useRef(false), needsSnapshot = useRef(false);
@@ -161,6 +175,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     const receive = (type: string) => (event: MessageEvent) => {
       if (!active || version !== streamEpoch.current || needsSnapshot.current) return;
       try {
+        // Veto disposal before a stream batch reaches React (including hidden terminal output).
+        document.documentElement.dataset.streamSeen = 'true';
         const payload = JSON.parse(event.data);
         if (type === 'stream_reset') {
           buffer.clear();

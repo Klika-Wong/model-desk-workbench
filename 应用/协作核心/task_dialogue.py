@@ -1,4 +1,5 @@
 """Project-local, durable native dialogue receipts. Only completed turns advance context."""
+import codecs
 import hashlib
 import json
 import re
@@ -8,7 +9,7 @@ import uuid
 from pathlib import Path
 
 from shared_memory import pinned_context
-from context_policy import TaskBlocks, handoff_delta, progress_delta
+from context_policy import TaskBlocks, first_context, handoff_delta, progress_delta
 from dialogue_steps import DialogueSteps
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS task_dialogue_turns(
@@ -98,7 +99,11 @@ def rows(store, task, host):
             json_patch(t.usage,coalesce(s.usage,'{}')) AS usage
             FROM task_dialogue_turns t LEFT JOIN calls.native_usage_supplements s ON s.call_id='dialog-' || t.id
             WHERE task=? AND host=? ORDER BY seq DESC LIMIT 60""",(task,host)).fetchall()
-    turns = [dict(dict(r),changed=json.loads(r["changed"]),usage=json.loads(r["usage"])) for r in reversed(values)]
+    return _format_turns(reversed(values), host)
+
+
+def _format_turns(values, host):
+    turns = [dict(dict(r),changed=json.loads(r["changed"]),usage=json.loads(r["usage"])) for r in values]
     for turn in turns:
         snapshot = json.loads(turn["steps"] or "{}")
         turn["steps"] = snapshot.get("items", [])
@@ -112,6 +117,100 @@ def rows(store, task, host):
         else:
             turn.pop("actual_model")
     return turns
+
+
+ANSWER_CHARS = 16384
+_CURSORS = {"before": "<", "after": ">", "since": ">="}
+_HISTORY_KEYS = {"limit", "answer_offset", "turn_id", *_CURSORS}
+
+
+def _integer(value, name, low, high):
+    if isinstance(value, str) and re.fullmatch(r"0|[1-9][0-9]{0,15}", value):
+        number = int(value)
+        if low <= number <= high:
+            return number
+    raise ValueError(f"对话历史参数 {name} 超出范围或格式无效")
+
+
+def _answer_part(db, seq, offset, encoding):
+    # SQLite substr(TEXT, ...) materializes the entire value and stops at NUL.
+    # Decode only bounded slices of the stored TEXT, including split UTF-8 sequences.
+    decoder = codecs.getincrementaldecoder(encoding)()
+    remaining, needed, parts = offset, ANSWER_CHARS + 1, []
+    with db.blobopen("task_dialogue_turns", "answer", seq, readonly=True) as source:
+        while needed and source.tell() < len(source) and offset < len(source):
+            chunk = source.read(min(65536, (remaining + needed) * 4))
+            text = decoder.decode(chunk, final=source.tell() == len(source))
+            if remaining >= len(text):
+                remaining -= len(text)
+                continue
+            segment = text[remaining:remaining + needed]
+            parts.append(segment)
+            needed -= len(segment)
+            remaining = 0
+    if offset and not parts:
+        raise ValueError("答复偏移超出范围")
+    part = "".join(parts)[:ANSWER_CHARS]
+    return dict(answer=part, answer_offset=offset + len(part), answer_more=needed == 0)
+
+
+def dialogue_history(store, task, host, query):
+    """Project-checked GET only. The absence of paging options preserves legacy callers."""
+    if host not in CHAT_HOSTS or not isinstance(task, str) or not task:
+        raise ValueError("对话任务或宿主无效")
+    keys = _HISTORY_KEYS.intersection(query)
+    if not keys:
+        return dict(turns=rows(store, task, host))
+    if keys & {"turn_id", "answer_offset"}:
+        turn_id = query.get("turn_id")
+        if (keys != {"turn_id", "answer_offset"} or not isinstance(turn_id, str)
+                or not turn_id.strip() or len(turn_id) > 256):
+            raise ValueError("请单独提供轮次和答复偏移")
+        offset = _integer(query["answer_offset"], "answer_offset", 0, 1_000_000_000)
+        with store._task_snapshot() as db:
+            row = db.execute("""SELECT seq FROM task_dialogue_turns
+                               WHERE task=? AND host=? AND id=?""",
+                             (task, host, turn_id)).fetchone()
+            if row is None:
+                raise KeyError("当前任务下没有该轮对话")
+            return _answer_part(db, row[0], offset, db.execute("PRAGMA encoding").fetchone()[0])
+
+    limit = _integer(query.get("limit", "12"), "limit", 1, 30)
+    cursors = keys.intersection(_CURSORS)
+    if len(cursors) > 1:
+        raise ValueError("一次只能提供一个对话游标")
+    cursor = next(iter(cursors), None)
+    reverse = cursor not in ("since", "after")
+    direction = "DESC" if reverse else "ASC"
+    predicate = ""
+    args = [task, host]
+    if cursor:
+        predicate = " AND seq " + _CURSORS[cursor] + " ?"
+        args.append(_integer(query[cursor], cursor, 1, 2**53 - 1))
+    # Seek only numeric keys, including one lookahead. Fetch data for at most
+    # limit rows in the same snapshot. A deleted cursor still acts as a boundary.
+    with store._task_snapshot() as db:
+        ids = [r[0] for r in db.execute(
+            "SELECT seq FROM task_dialogue_turns WHERE task=? AND host=?" + predicate
+            + " ORDER BY seq " + direction + " LIMIT ?", (*args, limit + 1))]
+        if not ids:
+            return dict(turns=[], has_more=False)
+        selected = ids[:limit]
+        placeholders = ",".join("?" for _ in selected)
+        db.execute("ATTACH DATABASE ? AS calls", (str(store.ledger.exchange.database),))
+        values = db.execute(f"""SELECT t.seq,t.id,t.role,t.model,t.native,t.status,t.question,
+            t.changed,t.first_ms,t.duration_ms,
+            coalesce(t.actual_model,'') AS actual_model,t.steps,
+            json_patch(t.usage,coalesce(s.usage,'{{}}')) AS usage
+            FROM task_dialogue_turns t LEFT JOIN calls.native_usage_supplements s ON s.call_id='dialog-' || t.id
+            WHERE t.seq IN ({placeholders}) AND t.task=? AND t.host=? ORDER BY t.seq ASC""",
+            (*selected, task, host)).fetchall()
+        turns = _format_turns(values, host)
+        encoding = db.execute("PRAGMA encoding").fetchone()[0]
+        for turn in turns:
+            turn.update(_answer_part(db, turn["seq"], 0, encoding))
+    return dict(turns=turns, has_more=len(ids) > limit)
+
 
 def render_attachment(host, updated, removed, resync):
     if not updated and not removed:
@@ -129,7 +228,7 @@ def render_attachment(host, updated, removed, resync):
 
 
 class Turn:
-    def __init__(self, store, task, host, model, text, blocks, *, scope="", role="chat", native="", ident=None, submission=None):
+    def __init__(self, store, task, host, model, text, blocks, *, scope="", role="chat", native="", ident=None, submission=None, prior_stage=""):
         self.started=time.monotonic()
         self.store,self.id=store,ident or uuid.uuid4().hex
         self.dispatched=False
@@ -161,6 +260,9 @@ class Turn:
                     self.ledger_ref = turn_ref(self.id)
         with store.connect(write=True) as db:
             prev=db.execute("SELECT status,native,receipt,model,scope,context_metrics FROM task_dialogue_turns WHERE task=? AND host=? AND role=? AND status != 'not_sent' ORDER BY seq DESC LIMIT 1",(task,host,role)).fetchone()
+            if prior_stage and not prev and not native and is_stage and host=="codex" and scope:
+                from stage_flow import prior_turn
+                prev=prior_turn(db,task,prior_stage,model,scope,blocks)
             if prev and prev["status"] in ("pending","unknown"):
                 raise ValueError("上一轮仍在运行或结果未知，请先核对原生会话。")
             if prev and prev["model"]==model and prev["scope"]==scope and prev['native'] and native and prev["native"]!=native:
@@ -206,6 +308,12 @@ class Turn:
             if metrics is not None and host == "codex":
                 wire = handoff_delta(source, wire, old, previous, metrics, cached, encode)
                 wire = progress_delta(source, wire, old, previous, metrics, encode, text)
+            deduped = False
+            if (metrics is not None and host == "codex" and role == "chat"
+                    and not self.native and not resync and not self.removed):
+                initial = first_context(source, wire, encode)
+                deduped = initial is not wire
+                wire = initial
             attachment, prepend = render_attachment(host, wire, self.removed, resync)
             body_text = f"{text}\n[交接关联编号: {self.ledger_ref}]" if self.ledger_ref else text
             self.prompt = attachment+body_text if prepend else body_text+attachment
@@ -214,7 +322,7 @@ class Turn:
             if metrics is not None:
                 sent = len(attachment.encode())
                 reference = metrics.get("reference_bytes", sent)
-                if not cached and (source != self.delta or self.removed):
+                if not cached and (deduped or source != self.delta or self.removed):
                     reference = len(render_attachment(host, source, [], resync)[0].encode())
                 if resync:
                     # Resync instructions apply only once. Invalidate the fast path.
@@ -447,6 +555,9 @@ def _send_chat(store,data,cancel,report=None,*,submission=None):
     duration=round((time.monotonic()-turn.started)*1000)
     obs=[dict(id=cid+":"+key,metric=key,value=usage.get(key),quality="actual" if usage.get(key) is not None else "unknown",source=host+"-native") for key in TOKEN_FIELDS]
     store.ledger.finish(cid,"completed" if ok else "failed",duration,obs)
+    if not ok and host=="codex" and result.get("retry_stalled"):
+        from codex_retry import STALL
+        raise ValueError(STALL)
     if not ok and result.get("unavailable"): raise ValueError(result["unavailable"])
     if not ok: raise ValueError(f"{host} 未确认成功完成本轮，请核对原生执行记录。")
     if host == "gemini":

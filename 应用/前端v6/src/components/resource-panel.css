@@ -1,0 +1,52 @@
+.machine-sampling, .resource-header, .resource-action {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:6px 16px;
+}
+.machine-sampling { justify-content:space-between; margin-bottom:12px }
+.machine-sampling p, .resource-panel p, .resource-cache dt {
+  color:var(--muted);
+  font-size:.75rem;
+}
+.resource-panel { container-type:inline-size; overflow-wrap:anywhere }
+.resource-header { padding-bottom:12px; border-bottom:1px solid var(--line) }
+.resource-header h3 { margin-right:auto }
+.resource-header strong { margin-left:3px; color:var(--text); white-space:nowrap }
+.resource-header [data-pressure="high"] strong,
+.resource-header [data-pressure="critical"] strong,
+.resource-panel .resource-note { color:color-mix(in srgb,var(--amber) 70%,var(--text)) }
+.resource-columns {
+  display:grid;
+  grid-template-columns:minmax(0,1.5fr) minmax(280px,1fr);
+  gap:20px;
+  margin-top:14px;
+}
+.resource-columns table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums }
+.resource-columns :is(th,td) { text-align:right; padding:5px 0 5px 8px; font-weight:400 }
+.resource-columns th:first-child { text-align:left; padding-left:0 }
+.resource-columns thead th { padding-top:0; color:var(--muted); font-size:.75rem }
+.resource-columns tbody tr:nth-child(odd) { background:color-mix(in srgb,var(--hover) 60%,transparent) }
+.resource-columns tfoot :is(th,td) { border-top:1px solid var(--line); font-weight:600; padding-top:8px }
+.resource-cache { min-width:0; padding-left:20px; border-left:1px solid var(--line) }
+.resource-cache dl { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 14px; margin:10px 0 }
+.resource-cache dd { font-size:1.125rem; font-weight:600; margin:0 }
+.resource-action { gap:8px 12px; margin-top:12px }
+.resource-panel .resource-action button {
+  margin:0;
+  padding:6px 12px;
+  border-color:color-mix(in srgb,var(--accent) 55%,var(--line));
+  background:color-mix(in srgb,var(--accent) 10%,var(--surface));
+  white-space:normal;
+}
+.resource-action [role="status"]:not(:empty) { flex:1 1 100px; color:var(--text) }
+@container (max-width: 740px) {
+  .resource-columns { grid-template-columns:minmax(0,1fr); gap:12px }
+  .resource-cache { padding:12px 0 0; border:0; border-top:1px solid var(--line) }
+  .resource-cache dl { grid-template-columns:repeat(4,minmax(0,1fr)) }
+}
+@container (max-width: 450px) {
+  .resource-header h3 { flex-basis:100% }
+  .resource-cache dl { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .resource-columns :is(th,td) { font-size:.75rem; padding-left:4px }
+}

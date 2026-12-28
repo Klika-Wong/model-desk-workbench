@@ -63,6 +63,7 @@ class IndependentAcceptance(unittest.TestCase):
                             "workbench_connection", "workbench_handbook", "workbench_task_handoff",
                             "workbench_invocations", "workbench_skill_catalog", "workbench_shared_catalog",
                             "workbench_workbuddy_models", "workbench_workbuddy_ask",
+                            "workbench_opencode",
                             "workbench_magpie_skills", "workbench_magpie_set_skill",
                             "workbench_magpie_image_status", "workbench_magpie_draw", "workbench_magpie_image_result",
                             "workbench_claim", "workbench_submit", "workbench_project_brief",

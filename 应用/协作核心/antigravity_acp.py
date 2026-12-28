@@ -425,10 +425,13 @@ class AntigravityChat:
             if read_ok and self.read_grant:
                 self.read_grant["automatic"] += 1
 
-    def snapshot(self, *, view="full", tool_id=""):
+    def snapshot(self, *, view="full", tool_id="", cursor=None):
         with self.lock:
             state = self.state
-            if view != "full":
+            if view == "window":
+                from transcript_window import transcript_window
+                state = transcript_window(state, self.setup_id, cursor or {})
+            elif view != "full":
                 if not self.activity or view not in ("turn", "tool"):
                     raise ValueError("没有可读取的当前轮次，请用 full 核对会话。")
                 # Project before copying. Never mutate the desktop transcript or permission payload.
@@ -983,7 +986,7 @@ class AntigravityChat:
                             self.send(id=p["id"], error=dict(code=-32000, message=str(exc)))
                             raise
                         self.send(id=p["id"], result=dict(content=content))
-                    return self.snapshot()
+                    return self.snapshot(view="window" if data.get("view") == "window" else "full")
                 outcome = dict(outcome="cancelled")
                 if choice is not None:
                     if choice not in {o["id"] for o in p["options"]}:
@@ -1039,7 +1042,7 @@ class AntigravityChat:
                 raise ValueError("当前会话无法执行此操作。")
             if op == "prompt" and data.get("view") == "turn" and self.activity:
                 return self.snapshot(view="turn")
-            return self.snapshot()
+            return self.snapshot(view="window" if data.get("view") == "window" else "full")
 
     def finished(self, result):
         reason = result.get("stopReason", "")

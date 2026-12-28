@@ -1,0 +1,53 @@
+.habitat{--top:48px;--bottom:38px}
+.habitat .c-top,.habitat .c-bottom{gap:5px;padding:0 14px}
+.habitat .c-top button.c-add{padding:0;width:27px;min-height:27px;line-height:1;font-size:18px;display:grid;place-items:center;border:1px solid var(--line);border-radius:5px}
+.habitat .c-top .c-title{font-size:15px}
+.habitat .c-advanced{border-top:1px solid #ffffff25;margin-top:12px;padding:10px 0 2px}
+.habitat .c-advanced summary{color:#dfded8;font-size:14px}
+.habitat .c-advanced h4,.habitat .c-advanced .c-check{display:flex;align-items:center;gap:7px;margin:12px 0 7px;font-weight:400}
+.habitat .c-advanced small{display:block;color:#b7c4c9;margin-top:8px}
+.habitat .c-advanced input[type=checkbox]{accent-color:#a3c9ba}
+.habitat .c-box:not(.c-taskbox){background:#202323;border:1px solid #4f5956}
+.habitat .c-box:not(.c-taskbox) strong{color:#e7e1d6}
+.habitat .c-box .c-options{margin-bottom:8px}
+.habitat .c-box .c-actions{display:flex;gap:4px;flex-wrap:wrap}
+.habitat .c-bay .c-sign{gap:12px}
+.habitat .c-viewport .c-bay button.c-person{will-change:auto}
+/* A walking cel already changes its background on every step. Promoting
+   it separately also promotes the overlapping desk and foreground. */
+.habitat .c-bottom button[title="全景"]{inline-size:72px;contain:layout paint;white-space:nowrap;font-variant-numeric:tabular-nums}
+.habitat .c-viewport{contain:layout paint style}
+.habitat .c-menu{max-height:min(80vh,490px);overflow:auto}
+@media(max-width:1090px){.habitat .c-top .c-signal,.habitat .c-bottom small.c-hint{display:none}}
+
+.habitat .c-viewport.c-tiny .c-bay button.c-sign{font-size:30px}
+.habitat .c-viewport.c-tiny .c-bay .c-plates button{font-size:26px}
+.habitat .c-bay.c-distant:not(:has(.c-visitor)){opacity:.32}
+.habitat .c-viewport .c-world .c-plates{gap:3px}
+.habitat .c-viewport .c-world .c-plates button{background:#141816df}
+.habitat .c-viewport.c-tiny .c-bay .c-plates{bottom:6px}
+.habitat .c-viewport.c-tiny .c-bay .c-plates button{max-width:49%}
+/* Both costumes anchor to the same baseline, behind the desktop or in the aisle. */
+.habitat .c-bay button.c-person[data-cast=standard] .c-art{inset:-16px -7px 0}
+.habitat .c-person[data-cast=standard][data-pose=sleep] .c-art{transform:translateY(13px) rotate(-12deg);transform-origin:50% 47%}
+/* Keep the artist's own book, hands and inspection poses unobstructed. */
+.habitat .c-person[data-cast=standard]:is([data-pose=inspect],[data-pose=photo],[data-pose=scan],[data-pose=work]) .c-object{display:none}
+.habitat .c-person[data-cast=standard][data-depth=rear][data-pose=book] .c-object{top:31%;transform:scale(.68) rotate(-5deg)}
+.habitat .c-person[data-cast=standard][data-depth=rear][data-pose=typing] .c-object{top:42%}
+.habitat .c-person[data-cast=standard][data-depth=rear][data-pose=tea] .c-object{top:28%;left:52%}
+
+.habitat .c-box .c-cast{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.habitat .c-box .c-cast button{display:grid;justify-items:center;padding:8px 0;color:#cbcfcf;background:#181b1c}
+.habitat .c-cast-sample{display:block;width:144px;max-width:100%;aspect-ratio:12/13;background-size:800% 900%;background-repeat:no-repeat;background-position:0 0}
+/* Preview only the author's frames. Never pivot, recolour or interpolate the artwork. */
+.habitat:not(.c-offscreen):not(.c-static):not(.c-quiet) .c-box .c-cast-sample{animation:c-sample-pose 6s infinite;animation-play-state:running!important}
+@keyframes c-sample-pose{
+ 0%{background-position:0 0;animation-timing-function:steps(6,jump-none)}
+ 30%{background-position:71.428571% 0;animation-timing-function:step-end}
+ 30.01%{background-position:0 12.5%;animation-timing-function:steps(8,jump-none)}
+ 50%{background-position:100% 12.5%;animation-timing-function:step-end}
+ 50.01%{background-position:0 87.5%;animation-timing-function:steps(6,jump-none)}
+ 80%{background-position:71.428571% 87.5%;animation-timing-function:step-end}
+ 80.01%{background-position:0 37.5%;animation-timing-function:steps(4,jump-none)}
+ 100%{background-position:42.857143% 37.5%}
+}

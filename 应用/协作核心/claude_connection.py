@@ -6,7 +6,6 @@ import shutil
 import subprocess
 from uuid import UUID
 
-import httpx
 
 
 def register_projects(root, projects, *, stopped=None):
@@ -61,6 +60,7 @@ def register_projects(root, projects, *, stopped=None):
 
 def desktop_gateway():
     """Read only the WorkBuddy profile. Never forward Desktop credentials or invoke inference."""
+    import httpx
     import pywintypes
     from win32com.shell import shell, shellcon
     try:

@@ -41,8 +41,8 @@ def enable_desktop_fault_log():
 
 def start_services(*, detached=False):
     from first_use import network
-    from workbuddy_gateway import start_desktop_gateway, wait_for_gateway_binding
     if network()["gateway"]:
+        from workbuddy_gateway import start_desktop_gateway, wait_for_gateway_binding
         if detached:
             process = subprocess.Popen([sys.executable, str(home / "应用/协作核心/workbuddy_gateway.py"), "serve"],
                              cwd=home, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

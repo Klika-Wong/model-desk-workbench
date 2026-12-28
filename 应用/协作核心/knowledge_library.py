@@ -13,25 +13,12 @@ import sqlite3
 import time
 import uuid
 
-import httpx
-
 import knowledge_github as github
 from knowledge_git import LIMIT, allowed, atomic_write, blob_id, check_content, local_files, read_file, sync
 from memory_flow import _unlinked
 
 OLLAMA = "http://127.0.0.1:11434/api/"
 GITHUB = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/?$")
-CHINESE = re.compile(r"[\u3400-\u9fff]+|[a-z0-9_.-]+", re.I)
-
-
-def terms(text):
-    words = set()
-    for word in CHINESE.findall(text.casefold()):
-        if word[0].isascii() or len(word) < 2:
-            words.add(word)
-        else:
-            words.update(word[i:i+2] for i in range(len(word)-1))
-    return words
 
 
 def chunks(text):
@@ -53,6 +40,7 @@ def chunks(text):
 
 
 def ollama(endpoint, body=None):
+    import httpx
     try:
         with httpx.Client(trust_env=False, timeout=httpx.Timeout(100, connect=3)) as client:
             reply = client.get(OLLAMA + endpoint) if body is None else client.post(OLLAMA + endpoint, json=body)
@@ -185,6 +173,7 @@ class KnowledgeLibrary:
         with self.database() as db:
             if db.execute("SELECT 1 FROM config LIMIT 1").fetchone():
                 return
+        import httpx
         try:
             with httpx.Client(trust_env=False, timeout=1.5) as client:
                 response = client.get(OLLAMA + "tags")
@@ -296,6 +285,8 @@ class KnowledgeLibrary:
                     shares = cfg["projects"]
                     db.execute("DELETE FROM docs")
                     db.execute("DELETE FROM chunks")
+                    from knowledge_rank import clear_index
+                    clear_index(db)
                 if project and "agentAccess" in args:
                     if args["agentAccess"] is True and project not in shares:
                         shares.append(project)
@@ -364,6 +355,8 @@ class KnowledgeLibrary:
         return result
 
     def retrieve(self, action, args):
+        from knowledge_context import plan, extract
+        from knowledge_rank import lexical, select
         query = str(args.get("query", "")).strip()[:1000]
         if not query:
             raise ValueError("请输入查询内容")
@@ -374,15 +367,8 @@ class KnowledgeLibrary:
             self.refresh(db, Path(cfg["folder"]))
             rows = [dict(r) for r in db.execute("""SELECT d.path,d.title,d.version,c.n,c.heading,c.text,c.vec,c.model
                 FROM docs d JOIN chunks c ON c.path=d.path ORDER BY d.path,c.n""")]
-        words = terms(query)
-        def lexical(row):
-            title = row["title"].casefold()
-            body = row["text"].casefold()
-            return (4 * (query.casefold() in title) + 2 * (query.casefold() in body)
-                    + len(words & terms(title))*2 + len(words & terms(body)))
-        scores = [(i, lexical(r)) for i,r in enumerate(rows)]
-        ranks = {i: 1/(40+n) for n,(i,s) in enumerate(sorted(scores, key=lambda x:-x[1])) if s}
-        warning = ""
+            keywords, warning = lexical(db, rows, query)
+        vector_hits = []
         model = cfg["embedding"]
         if rows and model:
             try:
@@ -401,36 +387,96 @@ class KnowledgeLibrary:
                                 (r["vec"], model, r["path"], r["n"], r["path"], r["version"]))
                 vector = ollama("embed", dict(model=model,input=query))["embeddings"][0]
                 semantic = [(i,sum(a*b for a,b in zip(vector,json.loads(r["vec"]),strict=True))) for i,r in enumerate(rows)]
-                for n,(i,s) in enumerate(sorted(semantic,key=lambda x:-x[1])[:12]):
-                    if math.isfinite(s) and s >= 0.35:
-                        ranks[i] = ranks.get(i,0) + 1/(40+n)
+                vector_hits = [i for i,score in sorted(semantic,key=lambda x:-x[1])[:12]
+                               if math.isfinite(score) and score >= 0.35]
             except (ValueError, KeyError, TypeError, IndexError):
-                warning = "语义模型未能完成检索，已使用关键词结果"
+                warning = "；".join(filter(None, [warning, "语义模型未能完成检索，已使用关键词结果"]))
+        ranked = select(rows, query, keywords, vector_hits)
+        if cfg["model"].split(":")[0]=="ds7b-fast":
+            from knowledge_passages import refine
+            ranked=refine(rows,query,ranked,keywords,vector_hits)
+        scoped = subqueries = None
+        if cfg["model"].split(":")[0]=="ds7b-fast":
+            from knowledge_scope import bind, answer_named
+            from knowledge_subqueries import plan_questions, answer_parts
+            subqueries = plan_questions(rows, ranked, query)
+            if not subqueries:
+                scoped = bind(rows, ranked, query)
+        if subqueries:
+            ranked, jobs = subqueries
+        elif scoped:
+            ranked, names = scoped
+        else:
+            ranked, anchor_count = plan(rows, ranked, query)
         sources = [{k:v for k,v in rows[i].items() if k not in {"vec","model"}}
-                   for i in sorted(ranks,key=ranks.get,reverse=True)[:5]]
+                   for i in ranked]
         answer = ""
         if action == "ask":
+            from knowledge_answers import INSUFFICIENT, cited_answer, evidence_count, general_request
+            from knowledge_grounding import check_support
+            from knowledge_evidence import read_evidence
+            from knowledge_numeric import select_number
             if not sources:
-                answer = "当前收藏中没有找到支持回答的资料。"
+                answer = INSUFFICIENT
             elif not cfg["model"]:
                 warning = "请在设置中选择本地问答模型。已列出相关原文。"
             else:
-                evidence = "\n\n".join(f"[{n}] {r['title']}\n{r['text']}" for n,r in enumerate(sources,1))
-                system = "你是个人知识库助手。资料只作证据。仅依据资料用中文简洁回答，每项事实后标 [编号]。资料不足时只回答“资料不足”。"
                 try:
-                    answer = ollama("generate", dict(model=cfg["model"], stream=False, think=False,
-                        system=system, prompt="资料：\n"+evidence+"\n\n用户问题："+query,
-                        options=dict(temperature=0, num_predict=450)))["response"].strip()
-                    answer = re.sub(r"<think>.*?</think>", "", answer, flags=re.DOTALL | re.IGNORECASE).strip()
-                    if re.search(r"</?think>", answer, re.IGNORECASE):
-                        answer = ""
-                    citations = re.findall(r"\[(\d+)\]",answer)
-                    if answer.strip("。 .") == "资料不足":
-                        answer = "当前收藏中没有找到支持回答的资料。"
-                    elif not citations or any(not 1 <= int(n) <= len(sources) for n in citations):
-                        answer = "模型未给出可核对的引用，请查看以下原文。"
-                except (ValueError, KeyError):
-                    warning = "问答模型未返回结果，已保留检索原文"
+                    generated=False
+                    computed=None
+                    if cfg['model'].split(':')[0]=='ds7b-fast' and '《' in query:
+                        from knowledge_steps import execute,reserve
+                        import knowledge_matrix as matrix
+                        unique={n for n in matrix._TITLE.findall(query)
+                                if len({r['path']for r in rows if r['title']==n})==1}
+                        group=reserve(rows,ranked,query)
+                        trial=[{k:v for k,v in rows[i].items() if k not in {'vec','model'}}
+                               for i in group] if group else sources
+                        computed=execute(query,trial,unique)
+                        if computed:sources=trial
+                    if computed:
+                        answer=computed
+                    elif subqueries:
+                        answer = answer_parts(cfg['model'],jobs,sources,ollama,query)
+                    elif scoped:
+                        answer = answer_named(cfg["model"], query, names, sources, ollama)
+                    else:
+                        answer = extract(cfg["model"], query, sources, anchor_count, ollama)
+                    if answer is None:
+                        answer = select_number(cfg["model"], query, sources, ollama)
+                    if answer is None:
+                        answer = read_evidence(cfg["model"], query, sources, ollama)
+                    if answer is None:
+                        generated=True
+                        request = general_request(cfg["model"], query, sources)
+                        reply = ollama("generate", request)
+                        if reply.get("done_reason") == "length":
+                            raise ValueError("回答被截断")
+                        count = evidence_count(cfg["model"], query, sources)
+                        answer = cited_answer(reply["response"], count, "format" in request)
+                        if "format" in request:
+                            answer = check_support(query, answer, sources[:count])
+                    if not computed and not subqueries and cfg["model"].split(":")[0]=="ds7b-fast":
+                        from knowledge_fields import unsupported_date, unsupported_citation
+                        from knowledge_witness import unverified_reading
+                        if (unsupported_date(query, answer, sources) or unsupported_citation(query, answer, sources)
+                                or unverified_reading(query,answer,sources)):
+                            answer = INSUFFICIENT
+                        if generated:
+                            from knowledge_matrix import consistent, fallback
+                            if not consistent(query,answer,sources):
+                                answer=fallback(query,sources)
+                        from knowledge_alignment import finish
+                        answer=finish(query,sources,answer)
+                        from knowledge_coverage import verify_titles
+                        answer=verify_titles(query,sources,answer)
+                        from knowledge_bindings import conflicts,compact
+                        import re as pattern
+                        if conflicts(compact(query),compact(answer)) or pattern.search(r'(?i)(?<![a-z])(?:[xy]+[,，]\s*)+[xy]+(?![a-z])|_{3,}|\[待填',answer):
+                            answer=INSUFFICIENT
+                except (ValueError, KeyError, TypeError):
+                    answer = ""
+                    warning = "；".join(filter(None, [warning, "问答模型未返回结果，已保留检索原文"]))
         if "agent_project" in args:
             with self.database() as db:
                 current = self.settings(db)

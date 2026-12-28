@@ -1,5 +1,7 @@
 """Local, shared reading size for the V6 desktop and its settings panels."""
 import json
+import os
+import sys
 from PySide6.QtCore import QObject, QSettings, Signal
 from PySide6.QtGui import QFontDatabase, QKeySequence, QShortcut
 from PySide6.QtWebEngineCore import QWebEngineScript
@@ -23,7 +25,20 @@ LOW_MEMORY_KEY = "appearance/lowMemoryRendering"
 
 def low_memory_rendering(settings=None):
     prefs = settings if settings is not None else QSettings("PersonalWorkbench", "DesktopV5")
-    return prefs.value(LOW_MEMORY_KEY, True, type=bool)
+    return prefs.value(LOW_MEMORY_KEY, sys.platform != "win32", type=bool)
+
+
+def room_graphics_args():
+    """Keep explicit user settings and Qt overrides ahead of the Windows V6 default."""
+    if sys.platform != "win32" or any(os.environ.get(k) for k in
+            ("QSG_RHI_BACKEND", "QT_QUICK_BACKEND", "QTWEBENGINE_CHROMIUM_FLAGS")):
+        return []
+    if any(arg in sys.argv for arg in ("-platform", "-rhi", "--webEngineArgs", "--native", "--v5-web")):
+        return []
+    if low_memory_rendering():
+        return []
+    return ["-rhi", "d3d11", "--webEngineArgs", "--force-gpu-mem-available-mb=96",
+            "--force-gpu-mem-discardable-limit-mb=24", "--num-raster-threads=2"]
 
 
 class ReadingSize(QObject):

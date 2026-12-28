@@ -254,7 +254,7 @@ def _serialized(operation=None, *, with_db=False):
 
 
 class MemoryFlow:
-    def __init__(self, project, *, clock=None):
+    def __init__(self, project, *, clock=None, resume=False):
         self.project = _validated_project(project)
         self.root = self.project / MEMORY_DIR_NAME
         self.events_dir = self.root / "events"
@@ -270,13 +270,13 @@ class MemoryFlow:
         self._cursors_wrapped = False
         _unlinked(self.root)
         self.root.mkdir(exist_ok=True)
-        self._initialize()
+        self._initialize(resume=resume)
 
     @_serialized
-    def _initialize(self):
+    def _initialize(self, *, resume=False):
         self._ensure_storage()
         self.settings = self._load_settings()
-        self._init_version_control()
+        self._init_version_control(resume=resume)
 
     # -- 存储与设置 --------------------------------------------------------
 
@@ -1506,10 +1506,14 @@ class MemoryFlow:
 
     # -- 独立版本管理 ------------------------------------------------------
 
-    def _init_version_control(self):
+    def _init_version_control(self, *, resume=False):
         try:
             if self.settings.get("version_control") == "git":
-                self._ensure_git_repo()
+                repo = self._ensure_git_repo()
+                # Recreating a recently evicted desktop context is not a new session.
+                # Keep normal versioning for first open, missing repositories and all writes.
+                if resume and not repo["initialized"] and (self.root / ".git" / "index").is_file():
+                    return
                 self._git_commit("initialize memory flow")
         except Exception as exc:  # 降级：版本控制不可用不影响记忆写入
             self._vc_error = str(exc)

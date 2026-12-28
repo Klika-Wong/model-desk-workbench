@@ -31,6 +31,53 @@ class UsageTray(QFrame):
         self._stopped = False
         self.setObjectName("UsageFlyout")
         self.setFixedWidth(416)
+        self._panel_ready = False
+        # Keep the direct actions, badge and permission notifications available
+        # even when the popup and its text editors have never been displayed.
+        self.active_rows = []
+        self._selected_turn = None
+        self.waiting = set()
+        self.current_activity = None
+        self.all_requests = []
+        self.pending = []
+        self.in_flight = None
+        self.activity_button = QPushButton("查看运行任务", self)
+        self.activity_button.clicked.connect(self.open_activity)
+        self.activity_button.hide()
+        self.task_list = QComboBox(self)
+        self.task_list.setAccessibleName("运行任务")
+        self.task_list.hide()
+        self.task_list.currentIndexChanged.connect(self.change_task)
+        self.detail_button = QPushButton("查看用量详情", self)
+        self.detail_button.setObjectName("details")
+        self.detail_button.clicked.connect(self.open_details)
+        self.icon = QSystemTrayIcon(window.windowIcon(), window)
+        self.icon.setToolTip(self.text("个人中台 · 今日用量"))
+        menu = QMenu(window)
+        self.activity_action = menu.addAction("查看运行任务", self.open_activity)
+        self.activity_action.setVisible(False)
+        menu.addAction("今日用量", self.open_panel)
+        menu.addAction("打开工作台", self.restore)
+        menu.addAction("收起到托盘", window.hide)
+        menu.addSeparator()
+        menu.addAction("退出工作台", self.exit_workbench)
+        self.icon.setContextMenu(menu)
+        self.icon.activated.connect(self.activated)
+        self.icon.messageClicked.connect(self.open_activity)
+        self.activity_timer = QTimer(self, interval=1500)
+        self.activity_timer.timeout.connect(self.refresh_activity)
+        self.activity_timer.start()
+        self.icon.show()
+        self.last_badge = None
+        self.timer = QTimer(self, interval=60000)
+        self.timer.timeout.connect(self.refresh)
+        self.refreshed.connect(self.render)
+        self.timer.start()
+        QTimer.singleShot(0, self.refresh)
+
+    def _ensure_panel(self):
+        if self._panel_ready:
+            return
         self.setStyleSheet("""
             #UsageFlyout { background:#181b1f; border:1px solid #393f48; font-size:13px; }
             #UsageFlyout QFrame#body, #UsageFlyout QFrame#rank, #UsageFlyout QScrollArea,
@@ -72,25 +119,16 @@ class UsageTray(QFrame):
         box = QVBoxLayout(self.body)
         box.setContentsMargins(18, 15, 18, 14)
         box.setSpacing(7)
-        self.active_rows = []
-        self.waiting = set()
         self.activity_label = QLabel()
         self.activity_label.setTextFormat(Qt.TextFormat.PlainText)
         self.activity_label.setWordWrap(True)
         self.activity_label.hide()
-        self.activity_button = QPushButton("查看运行任务")
-        self.activity_button.clicked.connect(self.open_activity)
-        self.activity_button.hide()
         self.activity_label.setObjectName("active")
         self.activity_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         top = QHBoxLayout()
         top.addWidget(self.activity_label, 1)
         top.addWidget(self.activity_button)
         box.addLayout(top)
-        self.task_list = QComboBox()
-        self.task_list.setAccessibleName("运行任务")
-        self.task_list.hide()
-        self.task_list.currentIndexChanged.connect(self.change_task)
         box.addWidget(self.task_list)
         self.task_summary = QLabel()
         self.task_summary.setTextFormat(Qt.TextFormat.PlainText)
@@ -127,10 +165,6 @@ class UsageTray(QFrame):
         controls.addWidget(self.revoke)
         box.addLayout(controls)
         box.addWidget(self.step_view)
-        self.current_activity = None
-        self.all_requests = []
-        self.pending = []
-        self.in_flight = None
         self.permission_box = QFrame()
         self.permission_box.setObjectName("metrics")
         panel = QVBoxLayout(self.permission_box)
@@ -227,53 +261,35 @@ class UsageTray(QFrame):
         open_btn.clicked.connect(self.restore)
         actions.addWidget(open_btn)
         actions.addStretch()
-        detail_btn = QPushButton("查看用量详情")
-        detail_btn.setObjectName("details")
-        detail_btn.clicked.connect(self.open_details)
-        actions.addWidget(detail_btn)
+        actions.addWidget(self.detail_button)
         box.addLayout(actions)
-        self.icon = QSystemTrayIcon(window.windowIcon(), window)
-        self.icon.setToolTip(self.text("个人中台 · 今日用量"))
-        menu = QMenu(window)
-        self.activity_action = menu.addAction("查看运行任务", self.open_activity)
-        self.activity_action.setVisible(False)
-        menu.addAction("今日用量", self.open_panel)
-        menu.addAction("打开工作台", self.restore)
-        menu.addAction("收起到托盘", window.hide)
-        menu.addSeparator()
-        menu.addAction("退出工作台", self.exit_workbench)
-        self.icon.setContextMenu(menu)
-        self.icon.activated.connect(self.activated)
-        self.icon.messageClicked.connect(self.open_activity)
-        self.activity_timer = QTimer(self, interval=1500)
-        self.activity_timer.timeout.connect(self.refresh_activity)
-        self.activity_timer.start()
-        self.icon.show()
-        self.last_badge = None
-        self.timer = QTimer(self, interval=60000)
-        self.timer.timeout.connect(self.refresh)
-        self.refreshed.connect(self.render)
-        self.timer.start()
-        QTimer.singleShot(0, self.refresh)
+        self._panel_ready = True
+        self._translate_panel()
 
     def text(self, phrase):
         return english().get(phrase, phrase) if self.language == "en" else phrase
 
+    def _translate_panel(self):
+        translate_widgets(self, self.language)
+        if self._panel_ready:
+            self.count_title.setText("Usage records" if self.language == "en" else "用量记录")
+            self.project.setText("Local totals · Top 8 models excluding auto-review" if self.language == "en"
+                                 else "本机总量 · 下方模型排行不含自动审批")
+
     def set_language(self, language):
         self.language = language
-        translate_widgets(self, language)
+        self._translate_panel()
         translate_widgets(self.icon.contextMenu(), language)
-        self.count_title.setText("Usage records" if language == "en" else "用量记录")
-        self.project.setText("Local totals · Top 8 models excluding auto-review" if language == "en"
-                             else "本机总量 · 下方模型排行不含自动审批")
         if self.has_sample:
             self.paint_sample(self.last_sample)
         else:
             self.icon.setToolTip(self.text("个人中台 · 今日用量"))
-        if self.loading_panel:
+        if self.loading_panel and self.isVisible():
             self.show_loading()
-        if self.active_rows:
+        if self.active_rows and self.isVisible() and self.current_activity:
             self.paint_activity()
+        elif self.active_rows and not self.has_sample:
+            self._update_activity_badge()
 
     def draw_badge(self, label, color):
         if self.last_badge != (label, color):
@@ -305,28 +321,55 @@ class UsageTray(QFrame):
         totals = "records\nInput + output tokens: " if self.language == "en" else "条记录\n输入 + 输出 Token："
         self.icon.setToolTip(f"{heading} {calls:,} {totals}{token_label}" + (self.text("（部分记录）") if partial else ""))
 
+    @staticmethod
+    def _activity_summary(rows):
+        # Even the lightweight server feed may reference the full step history.
+        return [dict(turn=r["turn"], status=r.get("status"), waiting=r.get("waiting")) for r in rows]
+
     def refresh_activity(self, *, notify=True):
+        # Explicit silent refreshes prepare the popup before show() runs.
+        self._refresh_activity(notify=notify, detailed=self.isVisible() or not notify)
+
+    def _refresh_activity(self, *, notify, detailed):
         if self._stopped:
             return
-        detailed = self.isVisible() or not notify
+        if detailed:
+            self._ensure_panel()
         feed = self.service.activity_feed(tray=True, details=True) if detailed else self.service.activity_feed(tray=True)
         if feed is None:
             return
-        rows = sorted(feed["activity"], key=lambda r: (r.get("status") == "idle_read_lease", not r.get("waiting")))
+        rows = feed["activity"]
         self.all_requests = feed.get("items", []) if detailed else []
         if not rows and not self.active_rows:
             return
+        if detailed:
+            rows = sorted(rows, key=lambda r: (r.get("status") == "idle_read_lease", not r.get("waiting")))
+        else:
+            rows = self._activity_summary(rows)
+            if rows == self.active_rows:
+                return
         prev_running = any(r.get("status") != "idle_read_lease" for r in self.active_rows)
         now_running = any(r.get("status") != "idle_read_lease" for r in rows)
         waiting = {r["turn"] for r in rows if r.get("waiting")}
         new_request = waiting - self.waiting
         self.waiting = waiting
         self.active_rows = rows
+        self.activity_action.setVisible(now_running)
+        if detailed:
+            self._update_panel(self.active_rows, now_running)
+            if self.isVisible():
+                self.place()
+        if not detailed or not rows:
+            self._update_activity_badge()
+        if notify and not self.window_host.isVisible() and (new_request or (prev_running and not now_running)):
+            self.notify("任务等待授权，点击查看请求。" if new_request else "当前没有运行中的任务，点击查看工作台。")
+
+    def _update_panel(self, rows, now_running):
         names = [(r["turn"], (self.text("待授权") + " · " if r.get("waiting") else
                               self.text("只读续权") + " · " if r.get("status") == "idle_read_lease" else "") +
                   Path(r["project"]).name + " · " + (r.get("task_title") or r.get("host", ""))) for r in rows]
         if names != [(self.task_list.itemData(i),self.task_list.itemText(i)) for i in range(self.task_list.count())]:
-            old = self.task_list.currentData()
+            old = self.task_list.currentData() if self.task_list.count() else self._selected_turn
             self.task_list.blockSignals(True)
             self.task_list.clear()
             for turn, name in names:
@@ -339,7 +382,6 @@ class UsageTray(QFrame):
         self.progress_text.setVisible(bool(rows))
         self.activity_label.setVisible(bool(rows))
         self.activity_button.setVisible(now_running)
-        self.activity_action.setVisible(now_running)
         if rows:
             self.paint_activity()
         else:
@@ -349,27 +391,29 @@ class UsageTray(QFrame):
             self.step_view.clear()
             self.grant_status.hide()
             self.revoke.hide()
-            self.last_badge = None
-            if self.has_sample:
-                self.paint_sample(self.last_sample)
-            else:
-                self.icon.setIcon(self.window_host.windowIcon())
-                self.icon.setToolTip(self.text("个人中台 · 今日用量"))
-        if self.isVisible():
-            self.place()
-        if notify and not self.window_host.isVisible() and (new_request or (prev_running and not now_running)):
-            self.notify("任务等待授权，点击查看请求。" if new_request else "当前没有运行中的任务，点击查看工作台。")
 
-    def paint_activity(self):
-        running_rows = [r for r in self.active_rows if r.get("status") != "idle_read_lease"]
-        count = len(running_rows)
+    def _update_activity_badge(self):
+        count = sum(r.get("status") != "idle_read_lease" for r in self.active_rows)
         if count:
             heading = self.text("运行任务") + f" · {count}"
             if self.waiting:
                 heading += " · " + self.text("待授权") + f" {sum(int(r.get('waiting') or 0) for r in self.active_rows)}"
         else:
             heading = self.text("只读续权生效中")
-        self.activity_label.setText(heading)
+        if count or self.waiting:
+            self.draw_badge("!" if self.waiting else "▶" + str(count) if count < 100 else "99+",
+                            "#ffbe62" if self.waiting else "#7bccff")
+            self.icon.setToolTip(heading[:120])
+        elif self.has_sample:
+            self._update_sample_badge(self.last_sample)
+        elif self.last_badge is not None:
+            self.last_badge = None
+            self.icon.setIcon(self.window_host.windowIcon())
+            self.icon.setToolTip(self.text("个人中台 · 今日用量"))
+        return heading
+
+    def paint_activity(self):
+        self.activity_label.setText(self._update_activity_badge())
         current = next((r for r in self.active_rows if r["turn"] == self.task_list.currentData()), self.active_rows[0])
         if (self.current_activity or {}).get("turn") != current["turn"]:
             self.step_view.clear()
@@ -428,14 +472,6 @@ class UsageTray(QFrame):
                 status += " · " + self.text("等待宿主回传步骤")
             self.progress_text.setText(status)
             self.progress_text.setToolTip("\n".join(str(s.get("label", "")) for s in steps[-6:]))
-        if count or self.waiting:
-            self.draw_badge("!" if self.waiting else "▶" + str(count) if count < 100 else "99+",
-                            "#ffbe62" if self.waiting else "#7bccff")
-            self.icon.setToolTip(self.activity_label.text()[:120])
-        elif self.has_sample and self.last_sample and (not self.last_sample["errors"] or self.last_sample["calls"]):
-            sample = self.last_sample
-            tokens = sample["input"] + sample["output"] if sample["input_known"] or sample["output_known"] else None
-            self.update_badge(sample["calls"], tokens, sample["complete"] < sample["calls"] or sample["errors"])
 
     def change_task(self):
         if self.active_rows:
@@ -600,7 +636,7 @@ class UsageTray(QFrame):
         QTimer.singleShot(500, self.enable_decisions)
         self.feedback.setText(self.text(message))
         self.feedback.setProperty("muted", ok)
-        self.refresh_activity(notify=False)
+        self._refresh_activity(notify=False, detailed=self.isVisible())
         if self.isVisible():
             self.place()
         else:
@@ -617,8 +653,8 @@ class UsageTray(QFrame):
             self.icon.showMessage(self.text("个人中台"), self.text(message), QSystemTrayIcon.MessageIcon.Information, 3500)
 
     def backgrounded(self):
-        self.refresh_activity(notify=False)
-        self.set_requests([])
+        self.hide()
+        self._refresh_activity(notify=False, detailed=False)
         self.notify("任务等待授权，点击查看请求。" if self.waiting else "任务继续在后台运行。点击通知或重新打开工作台查看。")
 
     def open_activity(self):
@@ -633,6 +669,7 @@ class UsageTray(QFrame):
     def open_panel(self):
         if self._stopped:
             return
+        self._ensure_panel()
         self.feedback.hide()
         self.refresh_activity(notify=False)
         if self.waiting and self.task_list.currentData() not in self.waiting:
@@ -712,19 +749,24 @@ class UsageTray(QFrame):
             self.rank.layout().addWidget(count, i, 2, Qt.AlignmentFlag.AlignRight)
             self.rank_rows.append((model, count, bar))
 
+    @staticmethod
+    def _sample_summary(result):
+        if result is None:
+            return None
+        return {key: result[key] for key in ("calls", "errors", "complete", "input", "output",
+                                            "input_known", "output_known") if key in result}
+
     def render(self, result):
         self.busy = False
         if self._stopped:
             return
         self.has_sample = True
-        self.last_sample = result
+        self.last_sample = result if self.isVisible() else self._sample_summary(result)
         self.loading_panel = False
         self.paint_sample(result)
 
-    def paint_sample(self, result):
-        self.review_usage.hide()
+    def _update_sample_badge(self, result):
         if result is None or (result["errors"] and not result["calls"]):
-            result = None
             self.last_badge = None
             self.icon.setIcon(self.window_host.windowIcon())
             self.icon.setToolTip(self.text("暂时无法读取本机用量"))
@@ -733,17 +775,25 @@ class UsageTray(QFrame):
             complete = result["complete"]
             tokens = result["input"] + result["output"] if result["input_known"] or result["output_known"] else None
             self.update_badge(calls, tokens, complete < calls or result["errors"])
+
+    def paint_sample(self, result):
         if self.active_rows:
-            self.paint_activity()
-        if not self.isVisible():
+            self._update_activity_badge()
+        else:
+            self._update_sample_badge(result)
+        if not self.isVisible() or self.loading_panel:
             return
-        if result is None:
+        self.review_usage.hide()
+        if result is None or (result["errors"] and not result["calls"]):
             self.calls.setText("—")
             self.tokens.setText("—")
             self.detail.setText(self.text("暂时无法读取本机用量"))
             self.rank.hide()
             self.detail.show()
-        else:
+        elif "companies" in result:
+            calls = result["calls"]
+            complete = result["complete"]
+            tokens = result["input"] + result["output"] if result["input_known"] or result["output_known"] else None
             day = date.fromisoformat(result["day"])
             counts = {}
             reviews = review_tokens = review_complete = 0
@@ -789,13 +839,25 @@ class UsageTray(QFrame):
                 self.detail.setText(self.text("部分来源读取失败：") + (" " if self.language == "en" else "") + separator.join(result["errors"]))
         self.place()
 
+    def showEvent(self, event):
+        self._ensure_panel()
+        super().showEvent(event)
+
     def hideEvent(self, event):
+        if not self._panel_ready:
+            return super().hideEvent(event)
         if not self._stopped:
             self.timer.start(60000 if self.window_host.isVisible() and not self.window_host.isMinimized() else 300000)
+        self.active_rows = self._activity_summary(self.active_rows)
+        self.last_sample = self._sample_summary(self.last_sample)
+        self.loading_panel = False
         self.all_requests = []
-        self.set_requests([])
-        self.step_button.setChecked(False)
-        self.step_view.clear()
+        self._selected_turn = self.task_list.currentData()
+        # A busy service may skip the first refresh on reopen. Never show stale data.
+        self._update_panel([], False)
+        self.progress_text.setToolTip("")
+        self.progress_text.clear()
+        self.task_summary.clear()
         super().hideEvent(event)
 
     def restore(self):

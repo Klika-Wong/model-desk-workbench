@@ -21,7 +21,7 @@ import tempfile
 import time
 import uuid
 
-import httpx
+import v6_httpx as httpx
 from pool_router import route_with_failover
 import stage_executors
 from task_process import TaskProcess
@@ -526,6 +526,10 @@ class StreamingExecutor:
         started = time.monotonic()
         failure = ""
         reconnect_error = ""
+        retry_guard = None
+        if host == "codex" and prepared_context and project_chat and read_only and not budget and not specs:
+            from codex_retry import RetryGuard, STALL
+            retry_guard = RetryGuard()
         unavailable = ""
         try:
             while len(ended) < 2:
@@ -580,12 +584,17 @@ class StreamingExecutor:
                             unavailable = "OpenCode 服务拒绝此工作区访问所选模型。"
                     if host == "codex" and kind == "error" and message.startswith("Reconnecting..."):
                         reconnect_error = message
+                        if retry_guard and retry_guard.retry():
+                            failure = STALL
+                            break
                     else:
                         failure = message
                     emit("stderr", message + "\n")
                 text, channel = "", "stdout"
                 if host == "codex":
                     item = event.get("item") or {}
+                    if retry_guard and item and kind in ("item.started","item.updated","item.completed"):
+                        retry_guard.reset()
                     codex_item_seen |= bool(item)
                     itype = item.get("type")
                     if itype in ("agent_message", "reasoning"):
@@ -671,7 +680,9 @@ class StreamingExecutor:
         failure = failure or reconnect_error
         return dict(ok=code == 0 and not failure and not cancel_event.is_set(), output="".join(output),
                     stderr="".join(errors), error=failure or ("" if code == 0 else "".join(errors) or f"{host} exit={code}"),
-                    unavailable=unavailable, usage=usage, cancelled=cancel_event.is_set(), result_unknown=bool(reconnect_error) or "结果未知" in failure)
+                    unavailable=unavailable, usage=usage, cancelled=cancel_event.is_set(),
+                    retry_stalled=bool(retry_guard and failure == STALL),
+                    result_unknown=bool(reconnect_error) or "结果未知" in failure)
 
     @staticmethod
     def _usage_add(target, source):
@@ -1188,6 +1199,62 @@ class RunManager:
                 launch(self._run, run_id, stage_id)
             return self.store.get_run(run_id)
 
+    def _pair(self, run, first, other, lane, cancel):
+        """Both requests use existing gates. No shared writer or automatic acceptance."""
+        from concurrent.futures import ThreadPoolExecutor
+        import stage_flow
+        rid=run["run_id"]
+        def mark(r):
+            self._stage(r,other["stage_id"])["lane"]=lane["run_id"]
+        self._update(rid,mark)
+        def execute(s, area):
+            try:
+                self._execute_stage(run, s, cancel, lane=area)
+            except Exception as exc:
+                def stop(r):
+                    target=self._stage(r,s["stage_id"])
+                    if target["state"] in ("running","ready"):
+                        target.update(state="cancelled" if cancel.is_set() else "pending_recovery",
+                                      error=f"{type(exc).__name__}: {exc}")
+                    self._derive(r)
+                self._update(rid,stop)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs=[pool.submit(execute,first,None),pool.submit(execute,other,lane)]
+            for job in jobs:job.result()
+        updated=self.store.get_run(rid)
+        if cancel.is_set() or updated["state"]=="cancelled":return
+        secondary=self._stage(updated,other["stage_id"])
+        if secondary["state"]!="running" or not secondary.get("lane_complete"):return
+        try:
+            with self._discard_guard(run["run_id"]):
+                if cancel.is_set() or self.store.cancelled_run_ids([rid]):return
+                stage_flow.publish(self.store.project,updated,secondary,lane,cancel)
+            evidence=self.diff(rid)
+            def collect(r):
+                if r["state"]=="cancelled":return
+                self._stage(r,other["stage_id"]).update(state="submitted")
+                for item in (first,other):
+                    s=self._stage(r,item["stage_id"])
+                    if s["state"]=="submitted":
+                        s.update(changed_files=evidence["files"],
+                                 handoff_sha256=digest({"files":evidence["files"],"diff":evidence["diff"]}))
+                r["evidence"]=evidence
+                self._derive(r)
+            self._update(rid,collect)
+        except Exception as exc:
+            def hold(r):
+                if r["state"]!="cancelled":
+                    self._stage(r,other["stage_id"]).update(state="pending_recovery",
+                        error=f"独立产物未完成核对，保留工作区 {lane['run_id']}：{exc}")
+                    self._derive(r)
+            self._update(rid,hold)
+            return
+        try:
+            removed=stage_flow.release_copy(self.store.project,updated,secondary,lane)
+        except (OSError,ValueError,subprocess.SubprocessError,worktree_runner.WorktreeError):
+            removed=False
+        self._update(rid,lambda r:self._stage(r,other["stage_id"]).update(lane_closed=removed))
+
     def _run(self, run_id, stage_id, cancel):
         current_sid = stage_id
         try:
@@ -1205,6 +1272,17 @@ class RunManager:
                 if not candidate or candidate["state"] != "ready":
                     break
                 current_sid = candidate["stage_id"]
+                if not stage_id:
+                    import stage_flow
+                    other=stage_flow.peer(run,candidate)
+                    if other:
+                        lane=stage_flow.make_lane(self.store.project,run)
+                        if lane:
+                            self._pair(run,candidate,other,lane,cancel)
+                            after=self.store.get_run(run_id)
+                            if any(self._stage(after,s["stage_id"])["state"]!="submitted" for s in (candidate,other)):
+                                break
+                            continue
                 self._execute_stage(run, candidate, cancel)
                 updated = self.store.get_run(run_id)
                 if self._stage(updated, current_sid)["state"] not in ("submitted", "accepted"):
@@ -1250,7 +1328,7 @@ class RunManager:
             turn = None
             forwarded = prompt
             options = {}
-            cwd = task_root(self.store.project, run, executing=True)
+            cwd = task_root(self.store.project, stage.get("_lane") or run, executing=True)
             if explicit and (selection["host"], selection["model"]) != (stage["host"], stage["model"]):
                 raise ValueError("本次执行端不在任务指定范围内")
             from offline_model import is_offline
@@ -1287,11 +1365,20 @@ class RunManager:
                         blocks["ledger-route"] = route
                     if not explicit and enabled(cwd):
                         blocks["memory-route"] = GUIDE
+                    from stage_flow import predecessor
+                    parent = predecessor(run,stage) if not route and not restricted and not explicit else None
+                    if parent:
+                        import mcp_center
+                        if mcp_center.servers(self.store.project,"codex"):
+                            parent=None
                     try:
                         turn = Turn(self.store, f"{rid}:{sid}", "codex", selection["model"], followup, blocks,
-                                    role="implement", scope=dumps([str(cwd.resolve()),selection["account_ref"],"read-only" if restricted else "workspace-write"]))
+                                    role="implement", scope=dumps([str(cwd.resolve()),selection["account_ref"],"read-only" if restricted else "workspace-write"]),
+                                    prior_stage=(rid+":"+parent["stage_id"]) if parent else "")
                     except ValueError as exc:
                         return dict(ok=False, error=str(exc), result_unknown=True)
+                    self._update(rid,lambda r:self._stage(r,sid)["input_audit"].update(
+                        session_reused=bool(turn.native),sent_chars=len(turn.prompt)))
                     forwarded = turn.prompt
                     options = dict(resume_id=turn.native, prepared_context=True)
                 self.store.ledger.begin(cid, dict(task_id=f"{rid}:{sid}", phase="review" if read_only else "implement",
@@ -1398,7 +1485,9 @@ class RunManager:
         return dict(at=now(), operation="read_evidence", process_id=os.getpid(), path=str(exc.filename or ""),
                     errno=exc.errno, winerror=getattr(exc, "winerror", None))
 
-    def _execute_stage(self, run, stage, cancel):
+    def _execute_stage(self, run, stage, cancel, *, lane=None):
+        if lane:
+            stage=dict(stage,_lane=lane)
         rid, sid = run["run_id"], stage["stage_id"]
         def claim(r):
             if r["state"] == "cancelled" or self._stage(r, sid)["state"] != "ready":
@@ -1453,9 +1542,14 @@ class RunManager:
             prompt += "\n[项目已确认的常驻记忆]\n" + dumps(shared)
         for bid in stage["context_block_ids"]:
             block = self.store.archive.expand(bid)
+            from stage_flow import route_text
+            original=block["content"]
+            if not explicit and not isolated:
+                block=dict(block,content=route_text(stage,original))
             blocks["context/"+bid] = block["content"]
             audit["blocks"].append(dict(id=bid, tier=block["tier"], source_ids=block["source_ids"],
                                         label=self.store.get_value("context_source:" + bid, ""),
+                                        original_chars=len(original),original_sha256=digest(original),
                                         chars=len(block["content"]), sha256=digest(block["content"])))
             prompt += f"\n[context {bid} tier={block['tier']}]\n{block['content']}"
         for upstream in run["stages"]:
@@ -1477,7 +1571,7 @@ class RunManager:
         evidence_error = ""
         failure = None
         try:
-            evidence = self.diff(rid)
+            evidence = None if lane else self.diff(rid)
         except PermissionError as exc:
             evidence = None
             filename = Path(exc.filename).name if exc.filename else "变更文件"
@@ -1494,6 +1588,9 @@ class RunManager:
                 "submitted" if result["ok"] else "pending_recovery" if route["needs_manual_recovery"] else "failed")
             if evidence_error and state == "submitted":
                 state = "pending_recovery"
+            if lane and state=="submitted":
+                s["lane_complete"]=True
+                state="running"
             s.update(state=state, evidence_failure=failure, call_id=result["call_id"], duration_ms=result["duration_ms"],
                      execution_stats=result.get("execution_stats", []), tool_steps=result.get("tool_steps", []),
                      output=result["output"], stderr=result["stderr"],

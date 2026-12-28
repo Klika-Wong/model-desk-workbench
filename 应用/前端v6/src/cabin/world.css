@@ -1,0 +1,101 @@
+/* House lights respond to the room, not to the brand of the model. */
+.workspace-shell:has(.habitat){--trim:#d8bd86;--fg:#ece7dd;--frame:#151f23;--rail-ink:#f0ddbb;--rail-selection:#3c3832;--accent:#dfc598;--on-accent:#221d14;--line:#374146;--muted:#afbbb9;--surface:#1a2327;--bg:#10171a;--text:#eeeae1;--hover:#2c393d}
+.workspace-shell:has(.habitat) :is(.workspace-rail,.project-dock,.workflow-dock){background:var(--frame);color:var(--fg)}
+.workspace-shell:has(.habitat) .workspace-rail{border-right:1px solid #384144}
+.workspace-shell:has(.habitat) .workspace-rail .workspace-tabs button.active{background:#3a3630;color:#f0d5a8;box-shadow:inset 2px 0 #d6b57b}
+.workspace-shell:has(.habitat) .project-dock{border-left:1px solid #434848}
+.habitat .c-top,.habitat .c-bottom{background:var(--frame,#152023);color:var(--fg,#ece8de);border-color:#3c4549;gap:8px}
+.habitat .c-top .c-title{font-size:16px;letter-spacing:.045em;font-weight:650}
+.habitat .c-top .c-title small{font-size:12px;letter-spacing:0;color:#cbb892;border-left:1px solid #63604f;padding-left:12px}
+.habitat .c-viewport{background:#10181b}
+.habitat .c-top .w-arrange,.habitat .c-top .c-add{color:#e0c796;border:1px solid #686050;min-height:28px;background:#282b29}
+.habitat .c-top .w-count{color:#b0c8bf;font-size:12px;margin-right:4px;white-space:nowrap}
+.habitat .c-bottom button[title="全景"]{font-variant-numeric:tabular-nums;color:#ebd4a6}
+.habitat .c-menu,.habitat .c-box{border:1px solid #655d50;border-top:2px solid #caaa71;background:#1a2428}
+.habitat .c-menu button{min-height:33px;text-align:left}
+.habitat .c-menu button:hover{background:#384342;color:#ffebc8}
+.habitat .c-viewport .c-world::before{border-radius:0;background:linear-gradient(90deg,#282927,#142025 4%,#191e21 95%,#363531);box-shadow:inset 0 0 0 1px #706453,inset 0 0 0 6px #191f22}
+.habitat .c-bay{--bay:#dfc291}
+.habitat .c-bay[data-view="4"]{--bay:#bbd6b6}
+.habitat .c-bay[data-view="5"]{--bay:#f1c999}
+.habitat .c-bay[data-view="6"]{--bay:#a3c8e3}
+.habitat .c-bay[data-view="7"]{--bay:#e5b67b}
+.habitat .c-viewport .c-world .c-bay button.c-sign{background:linear-gradient(90deg,#1f2a2c,#1b2426);color:#e9e5db;letter-spacing:.024em;font-weight:600;border:0;padding:0 18px 0 0;box-shadow:inset 0 -1px #766548}
+.habitat .c-viewport .c-world .c-bay:is(.selected,:hover) button.c-sign{background:linear-gradient(90deg,color-mix(in srgb,var(--bay) 18%,#142023),#202b2e);color:#fff4d9}
+.habitat .c-viewport .c-world .c-bay button.c-sign::before{color:var(--bay);font-family:Georgia,serif;font-size:25px;border-right:1px solid #707467;letter-spacing:.05em;line-height:1.1}
+.habitat .c-viewport .c-world .c-bay.selected button.c-sign::before{box-shadow:inset 5px 0 var(--bay);color:var(--bay)}
+.habitat .c-bay .c-sign[data-busy=true] small{color:#c2e8ce}
+.habitat .c-viewport .c-world .c-plates button{background:#121c20ee;color:#f1ede5;line-height:1.32;border-radius:3px;border:1px solid #766951;padding-inline:14px}
+.habitat .c-viewport .c-world .c-plates button:hover{color:#fff2ca;border-color:var(--bay)}
+.habitat .c-viewport .c-world .c-bay .c-scenery:after{background:linear-gradient(90deg,#15161c59,transparent 17% 83%,#15161c50)}
+.habitat .c-bay[data-state=sleep] .c-scenery:after{background:linear-gradient(#11172988,#131b317a)!important}
+.habitat .c-viewport .c-world .c-bay[data-state=sleep]::after{background:#09132a33;pointer-events:none}
+.w-hit{position:absolute;z-index:140;border:1.5px solid #ffe1a6;box-shadow:inset 0 0 0 4px #ece1ba28;border-radius:50%;width:46px;height:46px;margin:-23px;opacity:0;pointer-events:none}
+.habitat .c-viewport .c-world .c-person[data-chosen] .c-art:not([hidden]),.habitat .c-viewport .c-world .c-person[data-chosen] .c-duty-art{filter:saturate(.77) brightness(1.02) contrast(.98) drop-shadow(0 1px 2px #fff2cd64)}
+.habitat .c-viewport .c-world .c-person[data-chosen]:before{background:radial-gradient(ellipse,#100d18a1 32%,#ffd78588 53%,transparent 60%)}
+.habitat .c-bay .c-person[data-chosen] .c-object:empty{pointer-events:none}
+.habitat .c-viewport .c-bay button.c-prop{pointer-events:auto;opacity:0;cursor:pointer;outline-offset:3px}
+.habitat .c-viewport .c-bay button.c-prop:is(:hover,:active,:focus-visible){opacity:1;background:#ffedb911;outline:1px solid #ffedaeab}
+.habitat .c-viewport .c-bay button.c-prop:is(:hover,:focus-visible)::after{content:attr(aria-label);position:absolute;bottom:100%;left:50%;transform:translateX(-50%);white-space:nowrap;color:#faedd2;font-size:20px;padding:4px 14px;background:#111b20ed;border:1px solid #c1a371;pointer-events:none}
+.habitat .c-viewport .c-bay button.w-site{position:absolute;top:46px;right:9px;width:91px;height:168px;background:none;border:0;padding:0;z-index:2;cursor:pointer;justify-content:center}
+.habitat .w-site span{opacity:0;color:#fee5ba;background:#121a20ed;padding:5px 8px;border-bottom:2px solid var(--bay);font-size:21px}
+.habitat .w-site:is(:focus-visible,:hover,:active) span{opacity:1}
+.habitat button:active,.workspace-shell .project-dock button:active,.workspace-shell .workspace-rail button:active{box-shadow:inset 0 0 0 1px var(--trim,#bda274);color:var(--trim,#e2c495)}
+.habitat .c-viewport .c-bay button.c-person:active{box-shadow:none}
+.c-bay .w-steam{position:absolute;top:171px;width:6px;height:20px;z-index:8;border-radius:60%;border-left:2px solid #ffedd0ac;pointer-events:none}
+/* The motion paths fit inside the window. Paint just the moving specks,
+   without a room-sized clipping surface above the scaled desk. */
+.w-air{display:contents;pointer-events:none}
+.w-air i{position:absolute;pointer-events:none;z-index:8;left:35%;top:8%;height:6px;width:13px;background:#ffecd2;border-radius:78% 3%;transform:rotate(22deg)}
+.w-air i:nth-child(2){left:71%;top:37%;animation-delay:-3.7s!important}
+.w-air i:nth-child(3){left:23%;top:19%;animation-delay:-6.3s!important}
+[data-view="5"] .w-air i{width:21px;height:3px;background:#fcffec;box-shadow:12px -4px #ffffe780}
+[data-view="6"] .w-air i{height:42px;width:2px;border-radius:0;background:linear-gradient(#c1e0ff55,#c7e5ffa8);transform:rotate(9deg);box-shadow:24px 14px #d2ebff33,80px 0 #d2ebff4a,41px -18px #d2ebff42}
+[data-view="7"] .w-air i{width:4px;height:4px;border-radius:50%;box-shadow:21px 20px #ffeab0,76px 9px #ffeab075,30px -22px #fff2cb80}
+@keyframes w-drift{0%{transform:translateX(-12px) rotate(22deg);opacity:0}25%{opacity:.72}75%{opacity:.65}100%{transform:translate(42px,87px) rotate(89deg);opacity:0}}
+@keyframes w-drip{0%{opacity:0;transform:translateY(-16px) rotate(9deg)}35%{opacity:.72}100%{opacity:0;transform:translate(-19px,118px) rotate(9deg)}}
+@keyframes w-vapor{0%{opacity:0;transform:translateY(9px)}40%{opacity:.7}100%{transform:translate(4px,-8px);opacity:0}}
+
+@media(prefers-reduced-motion:no-preference){
+ .habitat:not(.c-offscreen,.c-quiet,.c-paused,.c-static) .c-bay:not(.c-distant,.night) .w-air i{animation:w-drift 9.4s linear infinite}
+ .habitat:not(.c-offscreen,.c-quiet,.c-paused,.c-static) .c-bay[data-view="6"]:not(.c-distant,.night) .w-air i{animation:w-drip 2.6s linear infinite}
+ .habitat:not(.c-offscreen,.c-quiet,.c-paused,.c-static) .c-bay:not(.c-distant) .w-steam{animation:w-vapor 3.6s ease-in-out infinite}
+ .habitat:not(.c-offscreen,.c-quiet,.c-paused,.c-static) .c-world .c-bay:not(.c-distant) .c-duty-detail{display:block}
+
+}
+.c-drawer .w-actor{margin:0 12px;padding:12px 0 10px;border-top:1px solid #6b5d48;display:grid;gap:8px;flex-shrink:0}
+.c-drawer .w-actor header,.c-drawer .w-actor>div{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.c-drawer .w-actor strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:74%;font-size:14px;color:#f4dcb1}
+.c-drawer .w-actor small,.c-drawer .w-actor p{margin:0;color:#b6c7c2;font-size:12px}
+.c-drawer .w-actor p{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.c-drawer .w-actor button{font-size:12px;color:#d6e2de;padding:4px 7px;min-height:28px;border:1px solid #444e50;background:#222f33;border-radius:3px}
+.c-drawer .w-actor button:hover{border-color:#b69763}
+.c-drawer .w-actor button.w-assign{display:flex;justify-content:space-between;align-items:center;padding:7px 10px;border-color:#dabb83;background:#dbc498;color:#1f241f;font-weight:650}
+.c-drawer .w-assign span{font-size:11px;font-weight:500}
+.workspace-shell .project-dock .c-drawer .c-log{background:#131c20}
+.workspace-shell .project-dock .c-drawer .c-msg>div{background:#213034;color:#e4e8e1;border:1px solid #364546;line-height:1.65;border-radius:2px 6px 6px 6px}
+.workspace-shell .project-dock .c-drawer .c-msg.rejected>div{background:#382924;border-color:#815843}
+.workspace-shell .project-dock .c-drawer .c-tabs button[aria-pressed=true]{color:#ebd0a0;border-color:#dfb982}
+@media(max-width:1080px){.habitat .c-top .w-count{display:none}.habitat .c-top{gap:3px}}
+@media(max-width:780px){.habitat .c-top .c-signal{display:none}.habitat .c-top{padding:0 6px}.habitat .c-bottom small.c-hint{display:none}}
+/* 368×234 folded pose and three 368×328 cells, all pinned to the same
+   desktop edge. Cover clips the strip without cropping the character. */
+.habitat .c-viewport .c-bay button.c-person[data-expression] :is(.c-art,.c-duty-art,.c-duty-detail,.c-object){visibility:hidden!important}
+.habitat .c-viewport .c-bay button.c-person[data-expression]::before{visibility:hidden}
+.habitat .c-viewport .c-bay button.c-person img.c-attention{
+ position:absolute;pointer-events:none;display:block;max-width:none;max-height:none;
+ left:17.4px;width:147.2px;bottom:55px;height:131.2px;object-fit:cover;
+ transform-origin:50% 100%;filter:saturate(.77) brightness(.98)
+}
+.habitat .c-viewport .c-bay button.c-person[data-expression=doze] img.c-attention{height:93.6px}
+
+/* Keep the camera and its zoom layer stable. During the first snapshot the
+   empty scene would otherwise be rasterized, then replaced a second time. */
+.habitat .c-world[data-unlit]{content-visibility:hidden;pointer-events:none}
+.habitat .c-viewport:has(.c-world[data-unlit])::after{
+ content:'正在同步房间…';position:absolute;inset:0;display:grid;place-items:center;
+ color:#adbbb8;letter-spacing:.08em;background:radial-gradient(ellipse,#263439,#121b1e);pointer-events:none
+}
+/* Keep trim with the wall instead of allocating a transparent front plane
+   over every moving actor. Night tint remains in front of the whole table. */
+.habitat .c-world .c-bay:not(.night):after,.habitat .c-world .c-bay:before{z-index:1}

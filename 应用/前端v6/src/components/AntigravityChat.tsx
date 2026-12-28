@@ -1,3 +1,4 @@
+import { useTranscriptOutput } from './useTranscriptOutput';
 import PermissionChoices, { type Permission } from './PermissionChoices';
 import TaskProgress, {useContextMode} from './TaskProgress';
 import SaveToKnowledge from './SaveToKnowledge';
@@ -5,13 +6,15 @@ import ExecutionSteps from './ExecutionSteps';
 import { pollWhileVisible } from '../pollWhileVisible';
 import { useWorkbench } from '../store';
 import { uiError, uiText } from '../i18n';
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useState, type SetStateAction } from 'react';
 import { request } from '../api/client';
 
 type Option = { id: string; name: string };
 type Message = { role: 'user' | 'agent' | 'tool'; text: string; detail?: string; status?: string };
 
+type HistoryPage = { id:string; start:number; end:number; total:number; version:string; unchanged:boolean };
 type Chat = {
+  history?: HistoryPage;
   phase: string; connection_step?: string; network_route?: string; scoped?: boolean; workdir?: string; session: string; topic?: string; models: Option[]; model: string; messages: Message[];
   omitted_route_chars?: number;
   last_turn?: { first_ms: number | null; usage: { input_tokens?: number; output_tokens?: number } };
@@ -41,9 +44,12 @@ export function Transcript({messages, live}: {messages: Message[]; live: boolean
   return <>{rows}</>;
 }
 
-export default function AntigravityChat({ active, project, openQuota, selectedTask, selectTask, showTask, input, setInput }: {
+const PageTranscript = memo(Transcript);
+
+export default function AntigravityChat({ active, project, openQuota, selectedTask, selectTask, onBoundTask, showTask, input, setInput }: {
+  onBoundTask: (task:string) => void;
   active: boolean; project: string; openQuota: () => void; selectedTask?: string; selectTask: (id?: string) => void;
-  showTask: (id: string) => void; input: string; setInput: (value: string) => void;
+  showTask: (id: string) => void; input: string; setInput: (value: SetStateAction<string>) => void;
 }) {
   const [state, setState] = useState<Chat>();
   const [error, setError] = useState('');
@@ -52,6 +58,9 @@ export default function AntigravityChat({ active, project, openQuota, selectedTa
   const [taskError, setTaskError] = useState('');
   const boundTask = tasks.find(t => t.id === state?.topic)?.id || '';
   const task = selectedTask ?? boundTask;
+  useLayoutEffect(() => {
+    if (state) onBoundTask(state.topic && state.topic !== 'project' ? state.topic : '');
+  }, [state?.topic,onBoundTask]);
   const context = useContextMode(project,task,'antigravity');
   const [workdirs, setWorkdirs] = useState<string[]>([]);
   const [scopedDirs, setScopedDirs] = useState<string[]>([]);
@@ -79,7 +88,7 @@ export default function AntigravityChat({ active, project, openQuota, selectedTa
   const [busy, setBusy] = useState(false);
   const sequence = useRef(0);
   const acting = useRef(false);
-  const output = useRef<HTMLDivElement>(null);
+  const output = useTranscriptOutput();
   const follow = useRef(true);
   const phase = state?.phase || 'offline';
   const mounted = useRef(true);
@@ -90,21 +99,61 @@ export default function AntigravityChat({ active, project, openQuota, selectedTa
     return () => { mounted.current = false; };
   }, []);
   const { connected } = useWorkbench();
+  const page = state?.history;
+  const currentPage = useRef<HistoryPage | undefined>(undefined);
+  const pending = useRef<'older'|'newer'|'latest'|null>(null);
+  const [navigation, setNavigation] = useState(0);
+  const [paging, setPaging] = useState(false);
+  const position = useRef<'top'|'bottom'|null>(null);
+  function navigate(direction:'older'|'newer'|'latest') {
+    if (acting.current || pending.current || !page) return;
+    ++sequence.current;
+    pending.current = direction;
+    setPaging(true);
+    setNavigation(n=>n+1);
+  }
   useEffect(() => {
     if (!active || !connected) return;
     return pollWhileVisible(async signal => {
       if (acting.current) return 800;
       const ticket = sequence.current;
-      const next = await request<Chat>('/agy/state?project=' + encodeURIComponent(project), undefined, signal);
+      const previous = currentPage.current;
+      const direction = pending.current;
+      const query = new URLSearchParams({project,view:'window'});
+      if (previous) {
+        query.set('history_id',previous.id);
+        if (!direction) query.set('version',previous.version);
+        if (direction==='older') query.set('before',String(previous.start));
+        else if (direction==='newer') query.set('after',String(previous.end));
+        else if (!direction && (previous.end<previous.total || !follow.current) && previous.end>0)
+          query.set('before',String(previous.end));
+      }
+      const next = await request<Chat>('/agy/state?' + query, undefined, signal);
       if (signal.aborted || ticket !== sequence.current) return 800;
-      setState(next);
+      const history = next.history;
+      if (direction || previous?.id!==history?.id) {
+        follow.current = !history || history.end===history.total;
+        position.current = follow.current || direction==='older' ? 'bottom' : 'top';
+      }
+      pending.current = null;
+      setPaging(false);
+      currentPage.current = history;
+      setState(old => history?.unchanged && old?.history?.id===history.id &&
+        old.history.version===history.version ? {...next,messages:old.messages} : next);
       setConnectionError('');
       return ['offline','error'].includes(next.phase) ? 4000 : 800;
-    }, e => setConnectionError(e.message), 800);
-  }, [project, active, connected]);
-  useEffect(() => {
-    if (follow.current && output.current) output.current.scrollTop = output.current.scrollHeight;
-  }, [state?.messages.length, state?.messages[state.messages.length - 1]?.text.length]);
+    }, e => {
+      pending.current = null;
+      setPaging(false);
+      setConnectionError(e.message);
+    }, 800);
+  }, [project, active, connected, navigation]);
+  useLayoutEffect(() => {
+    const el=output.current;
+    if (!el) return;
+    if (position.current || follow.current) el.scrollTop = position.current==='top' ? 0 : el.scrollHeight;
+    position.current=null;
+  }, [state?.messages, page?.end]);
   async function act(op: string, body: Record<string, unknown> = {}) {
     if (acting.current) return;
     const reqProject = project;
@@ -112,12 +161,16 @@ export default function AntigravityChat({ active, project, openQuota, selectedTa
     ++sequence.current;
     setBusy(true); setError('');
     try {
-      const next = await request<Chat>('/agy/' + op, { project: reqProject, session: state?.session, ...body });
+      const next = await request<Chat>('/agy/' + op, { project: reqProject, session: state?.session, ...body, view: 'window' });
+      if (op === 'prompt') setInput(current => current === input ? '' : current);
       if (!mounted.current || projectRef.current !== reqProject) return;
+      currentPage.current = next.history;
+      pending.current = null;
+      setPaging(false);
+      follow.current = true;
       setState(next);
       setConnectionError('');
       if (op === 'connect' || op === 'close') selectTask(undefined);
-      if (op === 'prompt') { setInput(''); follow.current = true; }
     } catch (e) {
       if (mounted.current && projectRef.current === reqProject) setError((e as Error).message);
     } finally {
@@ -166,10 +219,22 @@ export default function AntigravityChat({ active, project, openQuota, selectedTa
     {state?.last_turn && <small className="muted">{uiText('首字')} {state.last_turn.first_ms == null ? '—' : (state.last_turn.first_ms / 1000).toFixed(2) + ' s'} · {uiText('输入')} {state.last_turn.usage.input_tokens ?? '—'} · {uiText('输出')} {state.last_turn.usage.output_tokens ?? '—'}</small>}
     {connectionError && <p role="alert" className="error-inline">{uiError(connectionError)}</p>}
     {(error || state?.error) && <p role="alert" className="error-inline">{uiError(error || state?.error)}</p>}
+    {page && (page.start>0 || page.end<page.total) && <nav className="row wrap" aria-label={uiText('对话记录翻页')}>
+      <button type="button" data-history="older" disabled={paging||busy||!connected||!page.start}
+        onClick={()=>navigate('older')}>{uiText('更早消息')}</button>
+      <small className="muted" aria-live="polite">{page.start+1}–{page.end} / {page.total}</small>
+      {page.end<page.total && <>
+        <button type="button" data-history="newer" disabled={paging||busy||!connected}
+          onClick={()=>navigate('newer')}>{uiText('较新消息')}</button>
+        <button type="button" data-history="latest" disabled={paging||busy||!connected}
+          onClick={()=>navigate('latest')}>{uiText('回到最新')}</button>
+      </>}
+    </nav>}
     <div className="agy-transcript scroll" ref={output} onScroll={e => {
-      const el = e.currentTarget; follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+      const el = e.currentTarget; follow.current = (!page || page.end===page.total) && el.scrollHeight - el.scrollTop - el.clientHeight < 40;
     }}>
-      {state && <Transcript messages={state.messages} live={phase === 'running' && connected && !connectionError}/>}
+      {state && <PageTranscript key={page ? page.id+':'+page.start : project} messages={state.messages}
+        live={(!page || page.end===page.total) && phase === 'running' && connected && !connectionError}/>}
     </div>
     {state?.permissions.map(p => <section className="agy-permission" key={p.receipt || p.id} aria-label={uiText("工具授权")}>
       <strong>{uiText("请求授权 ·")}{p.title}</strong>{p.detail && <pre>{p.detail}</pre>}

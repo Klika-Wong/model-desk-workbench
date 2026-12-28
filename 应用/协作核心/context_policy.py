@@ -12,6 +12,30 @@ FOCUS_REVIEW = os.environ.get("WORKBENCH_CODEX_FOCUS_REVIEW", "1") == "1"
 REUSE_REVIEW = os.environ.get("WORKBENCH_CODEX_REUSE_REVIEW", "0") == "1"
 
 
+FIRST_CONTEXT = os.environ.get("WORKBENCH_CODEX_FIRST_CONTEXT", "0") == "1"
+
+
+def first_context(blocks, wire, encode):
+    """Keep one complete copy of an identical handoff and submission in the same prompt."""
+    if (not FIRST_CONTEXT or blocks.mode != "auto" or blocks.usage
+            or not {"task","progress","handoff"} <= wire.keys()):
+        return wire
+    handoff = json.loads(wire["handoff"])
+    progress = json.loads(wire["progress"])
+    if (not isinstance(handoff, dict) or not isinstance(progress, dict)
+            or progress.get("state") not in ("review","accepted","blocked")
+            or handoff.get("truncated") or progress.get("summary_truncated")
+            or not isinstance(handoff.get("summary"), str) or len(handoff["summary"]) < 240
+            or handoff["summary"] != progress.get("summary")
+            or set(handoff) != {"revision","author","summary"}):
+        return wire
+    # State and independent evidence always remain in progress, verbatim.
+    header = dict(handoff)
+    del header["summary"]
+    header["summary同本轮原文"] = "progress.summary"
+    return dict(wire, handoff=encode(header))
+
+
 def memory_budget(body, question="", usage=None, remaining_chars=None):
     if remaining_chars is not None and (type(remaining_chars) is not int or remaining_chars < 0):
         raise ValueError("剩余可用字符须为非负整数")

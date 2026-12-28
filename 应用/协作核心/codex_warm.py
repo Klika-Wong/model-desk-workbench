@@ -176,6 +176,9 @@ class Worker:
                     input=[dict(type="text",text=prompt,text_elements=[])]))["turn"]["id"]
         if handoff:
             handoff()
+        from codex_retry import RetryGuard, STALL
+        guard=RetryGuard()
+        stalled=False
         answer=[]
         total=None
         while True:
@@ -184,6 +187,9 @@ class Worker:
             p=event.get("params") or {}
             if p.get("threadId",self.ident)!=self.ident:
                 raise RuntimeError("Codex 线程不匹配")
+            if guard.app_event(name, p, tid):
+                stalled=True
+                break
             if name in ("turn/started","turn/completed"):
                 if p["turn"]["id"]!=tid:
                     raise RuntimeError("Codex 轮次不匹配")
@@ -215,6 +221,13 @@ class Worker:
                     emit("tool",json.dumps(normalized,ensure_ascii=False)+"\n")
         if self.cancel.is_set():
             raise InterruptedError("用户取消运行")
+        if stalled:
+            from v6_runner import codex_turn_usage
+            counters=total or dict.fromkeys(_FIELDS.values())
+            usage=codex_turn_usage(counters,self.total) if self.total else counters
+            self.total=None  # Never return a disconnected worker to the idle slot.
+            return dict(ok=False,output="".join(answer),usage=usage,cancelled=False,
+                        stderr="",error=STALL,result_unknown=True,retry_stalled=True)
         if self.proc.poll() not in (None, 0):
             raise RuntimeError("Codex 会话异常退出")
         if not answer or not "".join(answer).strip():

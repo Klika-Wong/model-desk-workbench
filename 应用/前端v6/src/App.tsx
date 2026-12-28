@@ -1,8 +1,8 @@
 import { uiError, uiText } from './i18n';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, RefreshCw, TerminalSquare, MessageSquare } from 'lucide-react';
+import { AlertCircle, ChevronDown, RefreshCw, TerminalSquare, MessageSquare } from 'lucide-react';
 import ScreenRecovery from './components/ScreenRecovery';
-import PendingPermissions from './components/PendingPermissions';
+import PendingPermissions, { type Activity } from './components/PendingPermissions';
 import Header, { workspaces } from './components/Header';
 import WorkspaceHub from './components/WorkspaceHub';
 import BottomTerminal from './components/BottomTerminal';
@@ -11,6 +11,7 @@ import HandoffDrawer from './components/HandoffDrawer';
 import { readLocal, saveLocal, request } from './api/client';
 import { useWorkbench } from './store';
 import type { PoolEntry } from './types/v6';
+const RoomDesk = lazy(() => import('./cabin/RoomDesk'));
 const PoolMetering = lazy(() => import('./components/PoolMetering'));
 const McpCenter = lazy(() => import('./components/McpCenter'));
 const ContextStudio = lazy(() => import('./components/ContextStudio'));
@@ -21,7 +22,7 @@ const MachineSettings = lazy(() => import('./components/MachineSettings').then(m
 const GatewaySettings = lazy(() => import('./components/GatewaySettings'));
 const AntigravityQuota = lazy(() => import('./components/AntigravityQuota'));
 export default function App() {
-  const { data, error, loading, refresh, epoch, switching, snapshotUnavailable, selectProject, flushCanvas, act } = useWorkbench();
+  const { connected, events, data, error, loading, refresh, epoch, switching, snapshotUnavailable, selectProject, flushCanvas, act } = useWorkbench();
   const [workspace, applyWorkspace] = useState(0), [theme, setTheme] = useState(() => readLocal('workspace-theme', 'dark'));
   useEffect(() => {
     const save = () => {
@@ -37,6 +38,10 @@ export default function App() {
       delete document.documentElement.dataset.desktopSave;
     };
   }, [flushCanvas]);
+  const roomOpen = workspace === 5;
+  const [roomActivity, setRoomActivity] = useState<Activity[]>([]);
+  const [roomChat, bindRoomChat] = useState<HTMLDivElement | null>(null);
+  useEffect(() => { if (!roomOpen) setRoomActivity(previous => previous.length ? [] : previous); }, [roomOpen]);
   const navigationId = useRef(0);
   const setWorkspace = useCallback((index: number) => {
     const id = ++navigationId.current;
@@ -49,7 +54,8 @@ export default function App() {
       if (saved && navigationId.current === id && flushCanvas.current === flush) applyWorkspace(index);
     });
   }, [flushCanvas]);
-  const [command, setCommand] = useState(false), [handoff, setHandoff] = useState(false), [full, setFull] = useState(false);
+  const [command, setCommand] = useState<'all' | 'projects' | null>(null);
+  const [handoff, setHandoff] = useState(false), [full, setFull] = useState(false);
   const [shortWindow, setShortWindow] = useState(() => typeof window !== 'undefined' && window.innerHeight <= 800);
   const [terminalPreferences, setTerminalPreferences] = useState<Record<number, boolean>>({});
   const collapsed = terminalPreferences[workspace] ?? (workspace !== 1 || shortWindow);
@@ -108,32 +114,51 @@ export default function App() {
       if (Array.from(document.querySelectorAll('dialog[open], [aria-modal="true"]')).some(d => d.getClientRects().length)) return;
       const target = e.target as HTMLElement | null;
       const typing = !!target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
-      if (e.key === 'Escape') { setCommand(false); setHandoff(false); setFull(false); return; }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setCommand(v => !v); return; }
+      if (e.key === 'Escape') { setCommand(null); setHandoff(false); setFull(false); return; }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setCommand(v => v ? null : 'all'); return; }
       if (typing) return;
-      if (e.altKey && ['1', '2', '3', '4', '5'].includes(e.key)) { e.preventDefault(); navigate(Number(e.key) - 1); }
-      if (workspace !== 2 && e.ctrlKey && e.code === 'Backquote') { e.preventDefault(); if (full) setFull(false); else setCollapsed(!collapsed); }
+      if (e.altKey && ['1', '2', '3', '4', '5', '6'].includes(e.key)) { e.preventDefault(); navigate(Number(e.key) - 1); }
+      if (!roomOpen && workspace !== 2 && e.ctrlKey && e.code === 'Backquote') { e.preventDefault(); if (full) setFull(false); else setCollapsed(!collapsed); }
       if (e.key === '/' && workspace === 1) { e.preventDefault(); document.querySelector<HTMLButtonElement>('.mission-switcher button[data-pane="queue"]')?.click(); requestAnimationFrame(() => document.querySelector<HTMLInputElement>('input[data-task-filter]')?.focus()); }
     };
     window.addEventListener('keydown', handler); return () => window.removeEventListener('keydown', handler);
   }, [full, workspace, navigate, collapsed]);
-  const closeCommand = useCallback(() => setCommand(false), []);
+  const closeCommand = useCallback(() => setCommand(null), []);
+  const projectActions = command ? (data?.projects || []).filter(p => p.available !== false).map(p => ({
+    label: uiText('打开项目 · ') + p.name, hint: p.path, action: () => { void switchProject(p.path); },
+  })) : [];
+  const machineActive = workspace === 2 && globalTab === 'machine';
   const toggleTheme = () => setTheme(t => t === 'dark' ? 'light' : 'dark');
-  return <div className="app-shell workspace-shell">
-    <Header workspace={workspace} setWorkspace={navigate} openMachine={()=>{navigate(2);setGlobalTab('machine');}} machineActive={workspace===2 && globalTab==='machine'} theme={theme} toggleTheme={toggleTheme} openCommand={() => setCommand(true)} openHandoff={() => setHandoff(true)}/>
+  const idleHome = workspace === 0 && project && visitedProject === project && !openedTasks && !chatProject &&
+    !command && !handoff && !full && !preferred && !switching && !snapshotUnavailable && !loading &&
+    !error && connected && !events.length;
+  return <div className="app-shell workspace-shell" data-idle-home={idleHome ? 'true' : undefined}>
+    <Header workspace={workspace} setWorkspace={navigate} openMachine={()=>{navigate(2);setGlobalTab('machine');}} machineActive={machineActive} theme={theme} toggleTheme={toggleTheme} openCommand={() => setCommand('all')} openHandoff={() => setHandoff(true)}/>
     <div className="workspace-content">
-      <div className="workspace-topbar"><span>{uiText(workspaces[workspace])}</span>
+      {!roomOpen && <div className="workspace-topbar"><span>{uiText(machineActive ? '本机运行' : workspaces[workspace])}</span>
+        {workspace !== 2 && project && <button className="project-switch" disabled={switching}
+          aria-label={uiText("切换项目") + ' · ' + data?.active_project.name} title={project}
+          aria-haspopup="dialog" onClick={() => setCommand('projects')}>
+          <span className="truncate">{data?.active_project.name}</span><ChevronDown size={14} aria-hidden="true"/>
+        </button>}
+        {switching && <span className="switch-progress" role="status">{uiText("正在切换项目…")}</span>}
+        {workspace !== 2 && project && <div className="project-context">
         {workspace === 0 && project && <button id="project-chat-toggle" aria-label={uiText("项目对话")} aria-expanded={chatProject === project} aria-controls="project-chat"
           disabled={switching} title={uiText("项目对话")} onClick={chatProject === project ? () => setChatProject('') : openChat}><MessageSquare size={15}/><span>{uiText("项目对话")}</span></button>}
-        {workspace !== 2 && project && <div className="project-context"><span className="muted truncate">{data?.active_project.name}</span>
           <button className="project-cli" aria-label={uiText("打开 Gemini CLI")} title={uiText('在此目录打开 Gemini CLI · ') + project} disabled={switching} onClick={openCli}><TerminalSquare size={15}/><span>{uiText("打开 Gemini CLI")}</span></button></div>}
-        {switching && <span className="switch-progress" role="status">{uiText("正在切换项目…")}</span>}</div>
-      <PendingPermissions/>
+      </div>}
+      <PendingPermissions onFeed={roomOpen ? setRoomActivity : undefined}/>
       {error && <div className="connection-banner"><AlertCircle size={14}/>{uiError(error)}<button disabled={loading} onClick={() => void refresh()}><RefreshCw size={14}/>{uiText("重新连接")}</button></div>}
-      <div className="main-stack" inert={switching}>{!snapshotUnavailable && <><main className="workspace" style={{ display: full ? 'none' : undefined }}>
+      {roomOpen && data && !snapshotUnavailable && <ScreenRecovery>
+        <Suspense fallback={<div className="loading-state">{uiText("正在打开项目房间…")}</div>}>
+          <RoomDesk navigate={navigate} feed={roomActivity} bindChat={bindRoomChat} obscured={!!command || handoff}/>
+        </Suspense>
+      </ScreenRecovery>}
+      <div className="main-stack" hidden={roomOpen} style={roomOpen ? {display:'none'} : undefined} inert={switching || roomOpen}>{!snapshotUnavailable && <><main className="workspace" style={{ display: full ? 'none' : undefined }}>
         <ScreenRecovery key={epoch}><Suspense fallback={<div className="loading-state">{uiText("正在读取工作区…")}</div>}>
-          {(workspace === 0 || (project && visitedProject === project)) && <div className="workspace-view" hidden={workspace !== 0}><WorkspaceHub key={project} active={workspace === 0}
-            chatOpen={!!project && chatProject === project} openChat={openChat} closeChat={() => setChatProject('')}
+          {(workspace === 0 || (roomOpen && roomChat) || (project && visitedProject === project)) && <div className="workspace-view" hidden={workspace !== 0}><WorkspaceHub key={project} active={workspace === 0}
+            chatOpen={roomOpen ? !!roomChat : !!project && chatProject === project} roomSlot={roomOpen ? roomChat : null}
+            openChat={openChat} closeChat={() => setChatProject('')} showProject={() => navigate(0)}
             openQuota={() => {navigate(2);setGlobalTab('quota');}} openMemory={() => navigate(3)} openUsage={() => openUsage(1)}/></div>}
         </Suspense></ScreenRecovery>
         <ScreenRecovery key={'tasks-' + epoch}><Suspense fallback={<div className="loading-state">{uiText("正在读取工作区…")}</div>}>
@@ -153,16 +178,16 @@ export default function App() {
             <PoolMetering key={epoch} policy={usageTab===1} useModel={entry => { setPreferred({epoch, entry}); setWorkspace(1); }}/>}</div>}
           {workspace === 3 && <ContextStudio key={`${epoch}:${project}`}/>}
         </Suspense></ScreenRecovery>
-      </main>{workspace !== 2 && <BottomTerminal height={terminalHeight} setHeight={setTerminalHeight} collapsed={collapsed} setCollapsed={setCollapsed} full={full} setFull={setFull}/>}</>}</div>
+      </main>{!roomOpen && workspace !== 2 && <BottomTerminal height={terminalHeight} setHeight={setTerminalHeight} collapsed={collapsed} setCollapsed={setCollapsed} full={full} setFull={setFull}/>}</>}</div>
     </div>
-    {command && <CommandPalette close={closeCommand} actions={[...workspaces.map((label, i) => ({ label, shortcut: `Alt+${i + 1}`, action: () => navigate(i) })),
+    {command && <CommandPalette close={closeCommand} projectsOnly={command === 'projects'} actions={command === 'projects' ? projectActions : [...workspaces.map((label, i) => ({ label, shortcut: `Alt+${i + 1}`, action: () => navigate(i) })),
       { label: '查看任务队列', action: () => navigate(1) },
       { label: 'MCP 管理', action: () => { navigate(4); setUsageTab(2); } },
       ...(project && !switching ? [{ label: '项目对话', action: openChat },
         { label: '打开 Gemini CLI', hint: uiText('当前项目 · ') + project, action: openCli }] : []),
       ...['用量地图','查看此项目用量','模型设置'].map((label,i) => ({ label, action: () => openUsage(i) })),
-      ...(data?.projects || []).filter(p => p.available !== false).map(p => ({label:uiText('打开项目 · ')+p.name, hint:p.path, action:() => { void switchProject(p.path); }})),
-      { label: '切换主题', action: toggleTheme }, ...(workspace === 2 ? [] : [{ label: '展开 / 收起终端', action: () => setCollapsed(!collapsed) }]), { label: '项目交接与反馈', action: () => setHandoff(true) }]}/>}
+      ...projectActions,
+      { label: '切换主题', action: toggleTheme }, ...(workspace === 2 || roomOpen ? [] : [{ label: '展开 / 收起终端', action: () => setCollapsed(!collapsed) }]), { label: '项目交接与反馈', action: () => setHandoff(true) }]}/>}
     {handoff && !switching && !snapshotUnavailable && <HandoffDrawer key={epoch} close={() => setHandoff(false)}/>}
   </div>;
 }

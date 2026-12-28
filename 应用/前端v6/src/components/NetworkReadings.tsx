@@ -17,7 +17,7 @@ export default function NetworkReadings({history}:{history:Reading[]}){
   async function check(){setBusy(true);try{const r=await request<{reason:string;status:number|null}>('/machine/proxy-check',{});
     setResult(uiText(names[r.reason]||r.reason)+(r.status?' · HTTP '+r.status:''));}catch(e){setResult(String(e));}finally{setBusy(false);}}
   return <><div className="machine-grid">{(['download','upload'] as const).map((key,i)=><section key={key}><h3>{uiText(i?'网络发送':'网络接收')}</h3>
-    <strong>{rate(sample?.[key])}</strong><Trace values={history.map(s=>s[key])} label={uiText('最近两分钟趋势')}/></section>)}</div>
+    <strong>{rate(sample?.[key])}</strong><Trace values={history.map(s=>s[key])} label={uiText('最近采样趋势')}/></section>)}</div>
     <section className="machine-detail"><h3>{uiText('网络诊断')}</h3><p role="status">{sample && uiText(names[sample.proxy]||sample.proxy)} {sample && ['listening','port_unreachable'].includes(sample.proxy) && <code>127.0.0.1:{sample.port}</code>}</p>
       <button disabled={busy||!sample||!['listening','port_unreachable'].includes(sample.proxy)} onClick={()=>void check()}>{uiText('检测 HTTPS 隧道')}</button>
       <small>www.gstatic.com:443</small><p role="status">{busy?uiText('正在检测…'):result||uiText('尚未检测 HTTPS 隧道')}</p></section>
