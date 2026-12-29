@@ -38,7 +38,7 @@ class CodexAvailability(TestCase):
         other = dict(source="codex-cli", model="other", invocation="succeeded")
         self.assertEqual(retry.diagnostic(MODEL, self.catalog, other)["invocation"], "untested")
 
-    def drive(self, *frames):
+    def drive(self, *frames, resume_id=""):
         events = Queue()
         for frame in frames:
             events.put(frame if isinstance(frame, tuple) else ("stdout", json.dumps(frame)))
@@ -53,7 +53,7 @@ class CodexAvailability(TestCase):
              patch.object(v6_runner, "_readers", return_value=(events, [])), \
              patch.object(v6_runner, "kill_process_tree") as close:
             result = v6_runner.StreamingExecutor()(dict(host="codex", model=MODEL, effort="medium"),
-                    self.root, "synthetic request", emit, threading.Event(), prepared_context=True)
+                    self.root, "synthetic request", emit, threading.Event(), prepared_context=True, resume_id=resume_id)
         spawn.assert_called_once()
         cmd = spawn.call_args.args[0]
         self.assertEqual(cmd[cmd.index("-m")+1], MODEL)
@@ -72,6 +72,14 @@ class CodexAvailability(TestCase):
             self.assertEqual(result["output"], "")
             summary = retry.diagnostic(MODEL, self.catalog, result["cli_status"])
             self.assertEqual((summary["catalog_visible"], summary["invocation"]), (True, "rejected"))
+
+    def test_resume_stderr_rejection_subtracts_prior_usage(self):
+        with patch.object(v6_runner, "codex_usage_before_resume", return_value=dict(input_tokens=100, output_tokens=20)):
+            result = self.drive(dict(type="thread.started", thread_id=SID),
+                                dict(type="turn.completed", usage=dict(input_tokens=115, output_tokens=27)),
+                                ("stderr", "ERROR " + json.dumps(ERROR)), resume_id=SID)
+        self.assertEqual(result["cli_status"]["invocation"], "rejected")
+        self.assertEqual((result["usage"]["input_tokens"], result["usage"]["output_tokens"]), (15, 7))
 
     def test_normal_output_mentioning_error_code_remains_an_answer(self):
         result = self.drive(dict(type="thread.started", thread_id=SID),

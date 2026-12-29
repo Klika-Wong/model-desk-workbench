@@ -19,7 +19,7 @@ class Matrix(unittest.TestCase):
         for anchor, restart in [("继续", False), ("继续", True), ("beginning", False)]:
             result = check_chain(sample(anchor, restart), PAIRS, "M0", anchor=anchor, restart=restart)
             self.assertEqual(result, dict(evidence="offline", consecutive=6, remaining=0,
-                                          failure=None, native_verified=0))
+                                          failure=None, passed=True, native_verified=0))
 
     def test_repeated_id_cannot_be_disguised_by_padding(self):
         for bad in ("M0 ", " M0", "M0\t", "M0\u200b", "M0\u3000"):
@@ -42,4 +42,8 @@ class Matrix(unittest.TestCase):
             rows[-1] = replace(rows[-1], **change)
             self.assertEqual(check_chain(rows, PAIRS, "M0")["consecutive"], 5)
         self.assertEqual(check_chain(sample()[:2], PAIRS, "M0")["remaining"], 4)
-        self.assertEqual(check_chain(sample() * 2, PAIRS, "M0")["failure"], "unexpected_extra_attempt")
+        extra = check_chain(sample() * 2, PAIRS, "M0")
+        self.assertEqual(extra["failure"], "unexpected_extra_attempt")
+        self.assertFalse(extra["passed"])
+        self.assertFalse(check_chain([], [], "M0")["passed"])
+        self.assertFalse(check_chain(sample()[:2], PAIRS, "M0")["passed"])

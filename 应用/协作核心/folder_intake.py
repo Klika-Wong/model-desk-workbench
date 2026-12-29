@@ -242,6 +242,8 @@ class Intake:
 
     def preview(self):
         self.cancel()
+        if os.name != "posix":
+            return dict(available=False, reason="unsupported_platform", baseline=None, items=[], skipped=[])
         base = Path(self.scope.folder)
         sections, skipped = {}, {}
         try:

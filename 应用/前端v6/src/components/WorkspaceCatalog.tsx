@@ -31,6 +31,8 @@ function Pages({offset,total,change}:{offset:number;total:number;change:(n:numbe
     <button disabled={offset+50>=total} onClick={()=>change(offset+50)}>{t('下一页')}</button></div>;
 }
 
+declare const __CREATIVE_EXERCISE__: string;
+
 export default function WorkspaceCatalog({openMemory}:{openMemory:()=>void}) {
   const [input,setInput]=useState(''), [query,setQuery]=useState(''), [revision,refresh]=useState(0);
   const [source,setSource]=useState(''), [group,setGroup]=useState('');
@@ -64,7 +66,7 @@ export default function WorkspaceCatalog({openMemory}:{openMemory:()=>void}) {
   }
   return <section className="hub-document catalog">
     <button aria-expanded={creative} onClick={()=>setCreative(!creative)}>{t('创作交接 · 虚构练习')}</button>
-    {creative && <iframe title={t('创作交接 · 虚构练习')} src="./creative/index.html"
+    {creative && <iframe title={t('创作交接 · 虚构练习')} sandbox="allow-scripts" srcDoc={__CREATIVE_EXERCISE__}
       allow="clipboard-read 'none'; clipboard-write 'none'" referrerPolicy="no-referrer"
       style={{display:'block',width:'100%',height:'72vh',border:0}}/>}
     <button aria-expanded={asking} onClick={()=>setAsking(!asking)}>{t('依据资料提问')}</button>

@@ -3,7 +3,7 @@ from dataclasses import replace
 
 from native_sessions import Host, Target, handle
 from test_native_sessions import NativeCase
-from test_native_relay_sources import turn
+from test_native_server_turns import turn
 
 
 def receipt(target, archived=False):

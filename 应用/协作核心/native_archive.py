@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import replace
 
-from native_relay_sources import MAX_BYTES, MAX_PAGE, _pair, unavailable
+from native_server_turns import MAX_BYTES, MAX_PAGE, _pair, unavailable
 from native_sessions import Target, identifier, valid_reply
 
 SOURCES = {"workbuddy": "WorkBuddy", "antigravity-cli": "Antigravity CLI",

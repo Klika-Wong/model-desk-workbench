@@ -701,3 +701,7 @@ source=antigravity-cli 和 antigravity-desktop 各自核验项目与会话，不
 StreamingExecutor 的 Codex 结果可带 cli_status。使用 `codex_retry.diagnostic(model, cli_catalog, receipt)` 对照同一 CLI 的 model/list 页面和执行结果中的 cli_status。catalog_visible 为 true、false 或 null（缺目录或页未完）。invocation 为 untested、succeeded、rejected 或 unknown，仅匹配 source=codex-cli 且型号一致的回执。函数不主动发起模型请求或持久化提示和诊断文本。遇明确的型号拒绝，返回 retryable=false、ok=false、空 output 和固定提示，保持请求型号；不得退回其他传输重试。不把回答中提及的错误码当成失败。
 
 仅核对错误回执、完成事件自带的 error 和标为错误的标准错误输出。嵌套 details 与 JSON 格式的 data.body 可携带拒绝原因。调试文字不构成拒绝。完成事件同时报告其他错误时，invocation 保持 unknown，丢弃本轮回答。
+
+## 离线核验边界
+
+目录导入在非 POSIX 系统上返回 available=false、reason=unsupported_platform。离线接续 check_chain 仅在方向列表非空、逐项匹配且无多余回执时返回 passed=true。native_verified 仍为 0。原生服务端轮次读取模块为 native_server_turns。

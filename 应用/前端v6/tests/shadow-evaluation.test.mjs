@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {readShadowReport, reportRows} from '../src/shadowReport.ts';
 
-const example = execFileSync('python3', ['-B', '-c', 'from test_shadow_evaluation import example; print(example())'],
+const example = execFileSync(process.env.WORKBENCH_PYTHON || (process.platform === 'win32' ? 'python' : 'python3'), ['-B', '-c', 'from test_shadow_evaluation import example; print(example())'],
   {cwd: new URL('../../协作核心/', import.meta.url), encoding: 'utf8'});
 
 test('Python to V6 keeps billed amounts and separate test budget', () => {
@@ -37,7 +37,7 @@ test('raw, mixed, oversized and malformed files are rejected', () => {
 });
 
 test('unsettled trial subtotal stays separate and blocks budget approval', () => {
-  const pending = execFileSync('python3', ['-B', '-c',
+  const pending = execFileSync(process.env.WORKBENCH_PYTHON || (process.platform === 'win32' ? 'python' : 'python3'), ['-B', '-c',
     'from test_shadow_evaluation import *; print(export_report(compare_batch("split", *batch(), TARGETS, evaluation=[case("trial", status="pending", lane="evaluation")], budget=2)))'],
     {cwd: new URL('../../协作核心/', import.meta.url), encoding: 'utf8'});
   const report = readShadowReport(pending);
@@ -48,4 +48,19 @@ test('unsettled trial subtotal stays separate and blocks budget approval', () =>
   assert.equal(report.evaluation.known_billed, '1');
   report.eligible = report.checks.budget = true;
   assert.throws(() => readShadowReport(JSON.stringify(report)));
+});
+
+test('claims cannot override sample count or decimal trial spend', () => {
+  for (const spent of ['999', '2.5000000000000000001']) {
+    const r = JSON.parse(example);
+    r.evaluation.spent = spent;
+    assert.throws(() => readShadowReport(JSON.stringify(r)));
+  }
+  const r = JSON.parse(example);
+  r.evaluation.spent = '02.500';
+  assert.equal(readShadowReport(JSON.stringify(r)).checks.budget, true);
+  for (const limit of [0, 1, r.before.tasks + 1]) {
+    r.targets.min_tasks = limit;
+    assert.throws(() => readShadowReport(JSON.stringify(r)));
+  }
 });

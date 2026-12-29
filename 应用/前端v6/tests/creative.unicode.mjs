@@ -5,7 +5,7 @@ import {execFileSync} from 'node:child_process';
 import '../public/creative/description.js';
 
 const limit = 0x110000;
-const backend = execFileSync('python3', ['-B', '-c', `
+const backend = execFileSync(process.env.WORKBENCH_PYTHON || (process.platform === 'win32' ? 'python' : 'python3'), ['-B', '-c', `
 import sys
 from creative_copy import _field
 

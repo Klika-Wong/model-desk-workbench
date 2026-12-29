@@ -13,6 +13,18 @@ from shared_memory import pinned_context
 from v6_store import V6Store
 
 
+class PlatformTest(unittest.TestCase):
+    def test_unsupported_platform_does_not_infer_missing_files(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            scope = Scope(root, (root,), "1", "project:1", "private", "notes", frozenset({".md"}), True)
+            scan = Intake(lambda: scope, lambda: self.fail("no history read expected"))
+            with patch("folder_intake.os", name="unsupported") as platform:
+                platform.name = "nt"
+                self.assertEqual(scan.preview(), dict(available=False, reason="unsupported_platform",
+                                                       baseline=None, items=[], skipped=[]))
+
+
 @unittest.skipUnless(os.name == "posix", "requires POSIX descriptor traversal")
 class IntakeTest(unittest.TestCase):
     def setUp(self):

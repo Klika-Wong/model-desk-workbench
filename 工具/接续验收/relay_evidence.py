@@ -59,7 +59,7 @@ def check_chain(rows, pairs, initial, *, anchor="继续", restart=False):
     """Stop on the first break. No completion evidence can be inferred for the tail."""
     if not valid_id(initial):
         return dict(evidence="offline", consecutive=0, remaining=len(pairs),
-                    failure="invalid_initial_marker", native_verified=0)
+                    failure="invalid_initial_marker", passed=False, native_verified=0)
     markers, chats = {initial}, set()
     previous = initial
     failure = None
@@ -80,4 +80,4 @@ def check_chain(rows, pairs, initial, *, anchor="继续", restart=False):
     if not failure and len(rows) > len(pairs):
         failure = "unexpected_extra_attempt"
     return dict(evidence="offline", consecutive=len(chats), remaining=len(pairs) - len(chats),
-                failure=failure, native_verified=0)
+                failure=failure, passed=bool(pairs) and failure is None, native_verified=0)

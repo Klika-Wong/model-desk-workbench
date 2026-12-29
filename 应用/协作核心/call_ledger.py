@@ -232,6 +232,11 @@ class CallLedger:
             if old:
                 previous = json.loads(old["metadata"])
                 previous.pop("price_version", None)
+                # Physical receipts may arrive first through an export without phase.
+                # Refine only after the terminal payload is also known to match.
+                if (call_id.startswith("receipt-") and metadata.get("record_origin") == "native-receipt"
+                        and "unknown" in (previous.get("phase"), metadata["phase"])):
+                    previous["phase"] = metadata["phase"]
                 if previous != metadata or (recorded_at is not None and old["recorded_at"] != stamp):
                     raise ValueError("conflicting call identity")
             else:
@@ -269,9 +274,9 @@ class CallLedger:
         if charges is not None:
             checked_charges(charges)
         self.begin(call_id, dict(metadata, record_origin="native-receipt"), recorded_at=recorded_at)
-        return self.finish(call_id, outcome, None, observations, charges=charges)
+        return self.finish(call_id, outcome, None, observations, charges=charges, _phase=metadata["phase"])
 
-    def finish(self, call_id, outcome, duration_ms, observations, *, route=None, charges=None):
+    def finish(self, call_id, outcome, duration_ms, observations, *, route=None, charges=None, _phase=None):
         if outcome not in {"completed", "failed", "interrupted"}:
             raise ValueError("invalid execution outcome")
         if duration_ms is not None and (type(duration_ms) not in (int, float) or not math.isfinite(duration_ms) or duration_ms < 0):
@@ -315,11 +320,20 @@ class CallLedger:
         payload = encoded(result_dict)
         with self.exchange.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT result FROM call_records WHERE id=?", (call_id,)).fetchone()
+            row = db.execute("SELECT result,metadata FROM call_records WHERE id=?", (call_id,)).fetchone()
             if row is None:
                 raise ValueError("unknown call")
             if row[0] is not None and row[0] != payload:
                 raise ValueError("conflicting terminal result")
+            if _phase not in (None, "unknown"):
+                meta = json.loads(row["metadata"])
+                if (meta.get("record_origin") != "native-receipt" or not call_id.startswith("receipt-")
+                        or _phase not in {"plan", "implement", "review", "repair", "calibration"}
+                        or meta["phase"] not in ("unknown", _phase)):
+                    raise ValueError("conflicting call identity")
+                if meta["phase"] == "unknown":
+                    meta["phase"] = _phase
+                    db.execute("UPDATE call_records SET metadata=? WHERE id=?", (encoded(meta), call_id))
             db.execute("UPDATE call_records SET result=? WHERE id=?", (payload, call_id))
         return self.get(call_id)
 

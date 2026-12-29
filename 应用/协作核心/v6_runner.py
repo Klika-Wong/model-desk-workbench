@@ -548,7 +548,7 @@ class StreamingExecutor:
                     continue
                 if stream == "stderr":
                     if host == "codex" and catalog_stderr(line):
-                        return rejected(model, usage)
+                        return rejected(model, codex_turn_usage(usage, before) if before is not None else usage)
                     if bound_output:
                         line = bound_output.clean(line)
                     errors.append(line)

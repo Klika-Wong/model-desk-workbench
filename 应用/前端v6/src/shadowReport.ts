@@ -43,6 +43,15 @@ function validScore(s: Score) {
     && tally(s.failures, causes) && tally(s.outcomes, outcomes);
 }
 
+// An exported amount has up to 64 digits on each side of the decimal point.
+function withinBudget(spent: Money, budget: Money) {
+  const fixed = (amount: string) => {
+    const [whole, fraction = ''] = amount.split('.');
+    return whole.padStart(64, '0') + fraction.padEnd(64, '0');
+  };
+  return spent !== null && budget !== null && fixed(spent) <= fixed(budget);
+}
+
 export function readShadowReport(text: string): ShadowReport {
   if (text.length > maxReportSize) throw Error('size');
   const r = JSON.parse(text) as ShadowReport;
@@ -57,14 +66,15 @@ export function readShadowReport(text: string): ShadowReport {
       || (r.extra_uncached !== null && !natural(r.extra_uncached))
       || !only(r.evaluation, ['tasks', 'budget', 'spent', 'unsettled', 'known_billed']) || !natural(r.evaluation.tasks)
       || !amount(r.evaluation.budget) || !amount(r.evaluation.spent)
-      || (r.evaluation.spent === null && r.checks.budget)
+      || r.checks.budget !== withinBudget(r.evaluation.spent, r.evaluation.budget)
       || (r.evaluation.unsettled !== undefined && (!natural(r.evaluation.unsettled)
         || r.evaluation.unsettled < 1 || r.evaluation.unsettled > r.evaluation.tasks
         || r.evaluation.spent !== null || r.evaluation.known_billed === undefined))
       || (r.evaluation.known_billed !== undefined && (!amount(r.evaluation.known_billed)
         || r.evaluation.unsettled === undefined))
       || !only(r.targets, ['max_mean_ms', 'min_tasks', 'min_quality', 'min_first_pass', 'min_hit_rate'])
-      || !natural(r.targets.max_mean_ms) || !natural(r.targets.min_tasks)
+      || !natural(r.targets.max_mean_ms) || !natural(r.targets.min_tasks) || r.targets.min_tasks < 3
+      || r.checks.sample !== (r.before.tasks >= r.targets.min_tasks)
       || ![r.targets.min_quality, r.targets.min_first_pass, r.targets.min_hit_rate].every(ratio)) {
     throw Error('schema');
   }

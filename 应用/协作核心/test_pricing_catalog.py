@@ -92,6 +92,18 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(saved["result"]["accounting"]["price_estimate"]["amount"], "2.9")
         self.assertEqual(self.ledger.page()["total"], 1)
 
+    def test_phase_refinement_requires_matching_result(self):
+        for first, second in [("unknown", "implement"), ("implement", "unknown")]:
+            key = "phase-" + first
+            self.ledger.import_native(key, dict(META, phase=first), T, RAW)
+            with self.assertRaises(ValueError):
+                self.ledger.import_native(key, dict(META, phase="review"), T, dict(RAW, input_tokens=4))
+            result = self.ledger.import_native(key, dict(META, phase=second), T, RAW)
+            self.assertEqual(result["metadata"]["phase"], "implement")
+            with self.assertRaises(ValueError):
+                self.ledger.import_native(key, dict(META, phase="review"), T, RAW)
+        self.assertEqual(self.ledger.page()["total"], 2)
+
     def test_same_request_across_ledger_and_company_apis(self):
         meta = dict(META, phase="unknown", usage_profile="inclusive-native-v1", account_alias="demo")
         direct = self.ledger.import_native("msg", meta, T, RAW)

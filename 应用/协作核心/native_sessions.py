@@ -235,7 +235,7 @@ def handle(store, host, data):
             raise NotImplementedError
         host.require(target, action)
         if action == "read":
-            from native_relay_sources import read_turns
+            from native_server_turns import read_turns
             checked = read_turns(host, target, start=data.get("start", 0), limit=data.get("limit", 20))
         else:
             checked = _section(host, store, target, action, target.archived)

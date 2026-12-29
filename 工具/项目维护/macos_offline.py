@@ -222,6 +222,7 @@ def run(cmd, tmp, cwd=ROOT):
     info = dict(seconds=round(time.monotonic() - start, 3), code=proc.returncode, peak_mib=peak)
     if limit:
         info["limit"] = limit
+        info["code"] = proc.returncode or (124 if limit == "timeout" else 137)
     return info, data.decode("utf8", "replace")
 
 

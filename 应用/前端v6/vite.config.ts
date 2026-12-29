@@ -1,3 +1,4 @@
+import { exerciseDocument } from "./creative-document.mjs";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
@@ -5,6 +6,7 @@ import { designPreview } from "./design-preview";
 
 export default defineConfig(({ mode }) => ({
   base: "./",
+  define: { __CREATIVE_EXERCISE__: JSON.stringify(exerciseDocument()) },
   envDir: mode === "design" ? false : undefined,
   envPrefix: mode === "design" ? [] : undefined,
   plugins: [react(), tailwindcss(), ...(mode === "design" ? [designPreview()] : [])],
