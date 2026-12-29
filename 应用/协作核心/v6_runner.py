@@ -425,6 +425,7 @@ class StreamingExecutor:
         bound_output = None
         if host == "codex":
             from workbench_health import guard_codex
+            from codex_retry import catalog_error, catalog_stderr, diagnostic, rejected
             guard_codex()
             import codex_cli
             executable = codex_cli.executable()
@@ -521,7 +522,6 @@ class StreamingExecutor:
         seen_usage = set()
         open_code_missing_write = False
         item_lengths = {}
-        codex_item_seen = False
         ended = set()
         started = time.monotonic()
         failure = ""
@@ -547,6 +547,8 @@ class StreamingExecutor:
                     ended.add(stream)
                     continue
                 if stream == "stderr":
+                    if host == "codex" and catalog_stderr(line):
+                        return rejected(model, usage)
                     if bound_output:
                         line = bound_output.clean(line)
                     errors.append(line)
@@ -558,6 +560,16 @@ class StreamingExecutor:
                     emit("tool", bound_output.clean(line) if bound_output else line)
                     continue
                 kind = event.get("type", "")
+                if host == "codex":
+                    detail = event if kind in ("error", "turn.failed") else event.get("error")
+                    if detail is not None and catalog_error(detail):
+                        if kind == "turn.completed" and isinstance(event.get("usage"), dict):
+                            self._usage_add(usage, event["usage"])
+                        return rejected(model, codex_turn_usage(usage, before) if before is not None else usage)
+                    if kind == "turn.completed" and detail is not None:
+                        failure = "Codex 完成事件同时带有错误，结果未知"
+                        output.clear()
+                        break
                 attempt = active_attempt()
                 if attempt is not None:
                     attempt.observe(host, event)
@@ -575,8 +587,6 @@ class StreamingExecutor:
                     message = dumps(detail) if isinstance(detail, dict) else str(detail)
                     if bound_output:
                         message = bound_output.clean(message)
-                    if host=="codex" and not codex_item_seen and "not supported when using Codex with a ChatGPT account" in message:
-                        unavailable = "当前 ChatGPT 账号不支持在 Codex CLI 中使用所选型号，请切换型号。"
                     if host=="opencode" and not output:
                         if "provider.no-route" in message or "Model unavailable" in message or "Variant unavailable" in message:
                             unavailable = "OpenCode 无法使用所选模型或强度。"
@@ -595,7 +605,6 @@ class StreamingExecutor:
                     item = event.get("item") or {}
                     if retry_guard and item and kind in ("item.started","item.updated","item.completed"):
                         retry_guard.reset()
-                    codex_item_seen |= bool(item)
                     itype = item.get("type")
                     if itype in ("agent_message", "reasoning"):
                         text = str(item.get("text") or "")
@@ -678,11 +687,15 @@ class StreamingExecutor:
         if before is not None:
             usage = codex_turn_usage(usage, before)
         failure = failure or reconnect_error
-        return dict(ok=code == 0 and not failure and not cancel_event.is_set(), output="".join(output),
+        result = dict(ok=code == 0 and not failure and not cancel_event.is_set(), output="".join(output),
                     stderr="".join(errors), error=failure or ("" if code == 0 else "".join(errors) or f"{host} exit={code}"),
                     unavailable=unavailable, usage=usage, cancelled=cancel_event.is_set(),
                     retry_stalled=bool(retry_guard and failure == STALL),
                     result_unknown=bool(reconnect_error) or "结果未知" in failure)
+        if host == "codex":
+            verified = result["ok"] and native_confirmed and turn_completed and result["output"].strip()
+            result["cli_status"] = dict(diagnostic(model), invocation="succeeded" if verified else "unknown")
+        return result
 
     @staticmethod
     def _usage_add(target, source):
@@ -1438,7 +1451,10 @@ class RunManager:
             if cancel.is_set() or self.store.cancelled_run_ids([rid]):
                 cancel.set()
                 result = dict(result, ok=False, cancelled=True, error="用户取消运行")
-            if turn:
+            if turn and (result.get("cli_status") or {}).get("invocation") == "rejected":
+                turn.answer = ""
+                turn.finish("unavailable", result.get("usage"))
+            elif turn:
                 if entered_executor and not result.get("ok"):
                     result["result_unknown"] = True
                 turn.finish(("completed" if result.get("ok") else "unknown")
@@ -1462,6 +1478,9 @@ class RunManager:
             self.store.ledger.finish(cid, "interrupted" if cancel.is_set() else "completed" if result.get("ok") else "failed",
                                      duration, obs, route=audit_route)
         result = route.get("runner_result") or {}
+        if (result.get("cli_status") or {}).get("invocation") == "rejected":
+            chunks.clear()
+            errors.clear()
         result = dict(result, route=route, ok=route["ok"], call_id=attempts[-1][0] if attempts else "",
                       duration_ms=sum(a[2] for a in attempts), stderr="".join(errors) or result.get("stderr", ""),
                       output=result.get("output") or "".join(chunks), error="" if route["ok"] else result.get("isolation_error") or route["reason"])
