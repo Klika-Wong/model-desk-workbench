@@ -20,6 +20,27 @@ from v6_server import ServerHandle
 
 @unittest.skipUnless(sys.platform == "darwin", "macOS temporary-directory aliases")
 class MacPathTests(unittest.TestCase):
+    def test_one_native_memory_registry_spelling_per_project(self):
+        from shared_memory import claude_directory
+
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp, patch.dict(os.environ, CLAUDE_CONFIG_DIR=tmp):
+            root = Path(tmp)
+            project = root / "A-B"
+            project.mkdir()
+            physical = project.resolve()
+            self.assertNotEqual(physical, project)
+            registry = root / ".claude.json"
+            def register(*paths):
+                registry.write_text(json.dumps({"projects": {str(path): {} for path in paths}}))
+            directory = root / "projects" / re.sub("[^a-zA-Z0-9]", "-", str(project)) / "memory"
+            directory.mkdir(parents=True)
+            register(project)
+            self.assertEqual(claude_directory(physical), directory)
+            register(project, physical)
+            self.assertIsNone(claude_directory(physical))
+            register(project, root / "A B")
+            self.assertIsNone(claude_directory(physical))
+
     def test_default_temp_and_tmp_share_project_identity_with_the_physical_path(self):
         from memory_flow import _validated_project
         from pool_import import _validated_pool_root
@@ -224,6 +245,54 @@ class PortableDesktopTests(unittest.TestCase):
                 self.assertEqual(capabilities["model_switch"], "manual")
 
         asyncio.run(asyncio.wait_for(inspect(), timeout=20))
+
+    def test_windows_pipe_and_interactive_gemini_do_not_start_native_clients(self):
+        import gemini_launcher
+        import workbuddy_host_bridge as bridge
+
+        with self.assertRaisesRegex(bridge.HostUnavailable, "Windows"):
+            bridge.WindowsPipe("fixture", "fixture")
+        with patch.object(gemini_launcher, "shutil") as lookup, patch.object(gemini_launcher, "subprocess") as process:
+            with self.assertRaisesRegex(ValueError, "Windows"):
+                gemini_launcher.launch(self.project)
+            lookup.which.assert_not_called()
+            process.Popen.assert_not_called()
+
+    def test_system_proxy_keeps_environment_without_windows_registry(self):
+        first_use.save_network("system", 7897, False)
+        with patch("urllib.request.getproxies", return_value={"http": "http://proxy.example", "no": "env.example"}), \
+                patch.object(first_use, "windows_proxy_bypass") as registry:
+            env = first_use.proxy_env()
+            registry.assert_not_called()
+            self.assertEqual(env["HTTP_PROXY"], "http://proxy.example")
+            self.assertEqual(env["NO_PROXY"], "env.example,127.0.0.1,localhost,::1")
+
+    def test_gateway_and_dpapi_are_unavailable_before_process_or_credential_access(self):
+        from starlette.testclient import TestClient
+        import compatible_endpoint
+        import workbuddy_gateway as gateway
+
+        self.assertFalse(gateway.gateway_binding_exists())
+        self.assertIn("Windows", gateway.desktop_gateway_notice())
+        with patch.object(gateway.subprocess, "Popen") as spawn, patch.object(gateway, "_bind_gateway_socket") as bind:
+            for operation in (gateway.start_desktop_gateway, gateway.stop_desktop_gateway, gateway.serve,
+                              gateway.relay_key, gateway.magpie_key, gateway.desktop_models,
+                              lambda: gateway.request_local("/v1/models"), lambda: gateway.serve(standalone=True)):
+                with self.subTest(operation=operation), self.assertRaisesRegex(gateway.GatewayUnavailable, "Windows"):
+                    operation()
+            spawn.assert_not_called()
+            bind.assert_not_called()
+        with TestClient(gateway.app, base_url=gateway.BASE) as client:
+            reply = client.get("/v1/models")
+            self.assertEqual(reply.status_code, 503)
+            self.assertIn("Windows", reply.json()["error"]["message"])
+        for key in (None, "synthetic"):
+            with self.assertRaisesRegex(ValueError, "Windows"):
+                compatible_endpoint.save("local", 12345, key)
+        with patch.object(compatible_endpoint, "stored", return_value=dict(kind="local", port=12345, auth="synthetic")):
+            with self.assertRaisesRegex(ValueError, "Windows"):
+                compatible_endpoint.local_key(12345)
+        self.assertFalse(first_use.settings_dir().exists())
 
     def test_imported_gateway_setting_is_inactive_without_rewriting_file(self):
         prefs = first_use.settings_dir() / "network.json"

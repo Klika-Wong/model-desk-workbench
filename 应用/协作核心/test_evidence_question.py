@@ -13,8 +13,10 @@ class EvidenceQuestionTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
-        self.store = V6Store(self.root)
+        self.root = Path(self.temp.name).resolve(strict=True)
+        # Exercise the real upgrade gate against a synthetic installed host.
+        # model_turn remains mocked, independent of the user's CLI or login.
+        self.store = V6Store(self.root, hosts_override={"codex": True})
         self.store.upsert_model(dict(id="test-cloud", host="codex", model="gpt-5.6-luna", tier="fast", default_effort="low"))
         self.args = dict(modelId="test-cloud", question="松桥项目的件如何处置？\n目录：松桥记录.md，处理办法.md")
         self.fact = self.source("fact", "松桥记录.md", "松桥：归档类型为复评材料。")
@@ -128,6 +130,14 @@ class EvidenceQuestionTests(unittest.TestCase):
                 if expected==2:
                     self.assertEqual(answer["mode"],"review")
                     self.assertTrue(any(row["line"]==32 for row in answer["evidence"]))
+                    self.assertEqual([call.args[1]["tier"] for call in turn.call_args_list], ["fast", "flagship"])
+                    # The same complete packet must not get a second turn on an unavailable host.
+                    with patch.object(self.store, "hosts_override", {}), \
+                            patch("evidence_question.model_turn", return_value=gap(fields)) as offline:
+                        blocked = self.run_question()
+                    offline.assert_called_once()
+                    self.assertEqual(blocked["status"], "insufficient")
+                    self.assertIn("高档暂不可用", blocked["answer"])
 
     def test_disabling_low_never_promotes_high_to_default(self):
         self.store.upsert_model(dict(id="test-cloud",host="codex",model="gpt-5.6-luna",enabled=False))

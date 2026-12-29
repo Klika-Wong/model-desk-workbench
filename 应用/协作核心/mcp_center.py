@@ -37,6 +37,12 @@ def load(key):
     return json.loads(path.read_text(encoding="utf8"))
 
 
+def _venv_python(path):
+    return (os.name == "posix" and path.parent.name == "bin"
+            and re.fullmatch(r"python(?:\d+(?:\.\d+)?)?", path.name)
+            and (path.parent.parent / "pyvenv.cfg").is_file())
+
+
 def validate(data):
     name = data.get("name")
     if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,39}", name):
@@ -61,7 +67,15 @@ def validate(data):
                     r"[\r\n\x00]|(?i:bearer\s|(?:api[_-]?key|password|token|secret|authorization)(?:=|\s|$)|://[^/ ]+@)", a)
                 for a in args):
             raise ValueError("启动参数无效，请通过环境变量传递凭据。")
-        entry.update(command=str(Path(exe).resolve()), args=args)
+        program = Path(exe)
+        target = program.resolve(strict=True)
+        # Python finds pyvenv.cfg relative to the invoked executable. Resolving a
+        # venv's final symlink here would silently switch to the system interpreter.
+        if _venv_python(program) and program.is_symlink():
+            entry.update(command=str(program.parent.resolve() / program.name), command_target=str(target))
+        else:
+            entry["command"] = str(target)
+        entry["args"] = args
     elif kind == "http":
         url = data.get("url", "")
         parsed = urlsplit(url)
@@ -102,7 +116,7 @@ def credential(key, entry, name, value=None):
 
 
 def view(entry):
-    public = {k:v for k,v in entry.items() if k != "sealed"}
+    public = {k:v for k,v in entry.items() if k not in ("sealed", "command_target")}
     public["tools"] = [dict(name=t["name"], readOnly=t["readOnly"]) for t in entry["tools"]]
     saved = list(entry.get("sealed", {}))
     return dict(public, saved=saved, missing=[n for n in entry["env"] if n not in saved and not environment(n)])
@@ -112,6 +126,11 @@ def view(entry):
 async def connect(entry, key, *, command_override=None):
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
+    if "command_target" in entry:
+        program = Path(entry["command"])
+        if (not _venv_python(program) or not program.is_file()
+                or program.resolve(strict=True) != Path(entry["command_target"])):
+            raise ValueError("虚拟环境解释器已变更，请重新登记服务。")
     env = {}
     for n in entry["env"]:
         value = credential(key, entry, n) if n in entry.get("sealed", {}) else environment(n)

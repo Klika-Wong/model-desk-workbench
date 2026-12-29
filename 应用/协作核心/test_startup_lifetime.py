@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -183,6 +184,8 @@ class LifetimeTests(unittest.TestCase):
     def test_pipe_close_during_read(self):
         api = Mock()
         api.CreateFileW.return_value = 41
+        if os.name != "nt":
+            self.enterContext(patch.object(bridge, "os", SimpleNamespace(name="nt")))
         with patch.object(bridge.ctypes, "WinDLL", return_value=api, create=True), \
                 patch.object(bridge.WindowsPipe, "verified_process", return_value=42):
             pipe = bridge.WindowsPipe("fixture", "fixture")

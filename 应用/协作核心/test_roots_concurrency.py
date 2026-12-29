@@ -49,7 +49,9 @@ class ConcurrentRootsTests(unittest.TestCase):
 
     def overlap(self, first, second):
         entered, done, prepared, release = [self.ctx.Event() for _ in range(4)]
-        p1 = self.ctx.Process(target=mutate, args=(self.root, first, self.ctx.Event(), self.ctx.Event(), prepared, release))
+        # spawn drops Process._args at start. Keep the first writer's semaphores alive through join.
+        first_signals = self.ctx.Event(), self.ctx.Event()
+        p1 = self.ctx.Process(target=mutate, args=(self.root, first, *first_signals, prepared, release))
         p2 = self.ctx.Process(target=mutate, args=(self.root, second, entered, done))
         p1.start()
         try:
@@ -77,8 +79,8 @@ class ConcurrentRootsTests(unittest.TestCase):
 
     def test_exit_before_replace_releases_writer(self):
         prepared = self.ctx.Event()
-        proc = self.ctx.Process(target=mutate, args=(self.root, "A", self.ctx.Event(), self.ctx.Event(),
-                                                     prepared, None, True))
+        signals = self.ctx.Event(), self.ctx.Event()
+        proc = self.ctx.Process(target=mutate, args=(self.root, "A", *signals, prepared, None, True))
         proc.start()
         proc.join(12)
         self.assertEqual(proc.exitcode, 31)

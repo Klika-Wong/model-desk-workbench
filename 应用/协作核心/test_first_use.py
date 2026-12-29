@@ -3,10 +3,11 @@ import socket
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import first_use
 from shared_memory import import_selected
@@ -72,16 +73,18 @@ class FirstUseTests(unittest.TestCase):
         self.assertEqual(next(path.parent.glob("network.invalid-*.bak")).read_bytes(), damaged)
         self.assertEqual(first_use.network_state(), (dict(mode="direct", port=1234, gateway=False), ""))
 
-    @unittest.skipUnless(os.name == "nt", "Windows registry")
     def test_windows_exceptions_merge_with_environment(self):
         first_use.save_network("system", 7897, False)
+        if os.name != "nt":
+            self.enterContext(patch.object(first_use, "os", SimpleNamespace(name="nt", environ=os.environ)))
+            self.enterContext(patch.dict(sys.modules, winreg=MagicMock()))
         rules = dict(ProxyEnable=1, ProxyOverride="intranet.example;*.corp.example;<local>;10.*")
         with patch("winreg.OpenKey"), patch("winreg.QueryValueEx", side_effect=lambda key, name: (rules[name], 1)), \
                 patch("urllib.request.getproxies", return_value={"http":"http://proxy.example", "no":"env.example"}):
             env = first_use.proxy_env()
             self.assertEqual(env["NO_PROXY"], "env.example,intranet.example,.corp.example,127.0.0.1,localhost,::1")
             with patch("urllib.request.getproxies", return_value={"no": "env.example"}), \
-                    patch("urllib.request.getproxies_registry", return_value={"https": "http://proxy.example"}):
+                    patch("urllib.request.getproxies_registry", return_value={"https": "http://proxy.example"}, create=True):
                 self.assertEqual(first_use.proxy_env()["HTTPS_PROXY"], "http://proxy.example")
             first_use.save_network("local", 7890, False)
             self.assertNotIn("intranet.example", first_use.proxy_env()["NO_PROXY"])

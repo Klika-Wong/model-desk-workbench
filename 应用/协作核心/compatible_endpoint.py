@@ -1,8 +1,14 @@
 """User-selected loopback Messages service. Credentials stay bound to the saved port."""
 import base64
 import json
-import win32crypt
+import os
 from first_use import settings_dir, write_json, network
+
+def _dpapi():
+    if os.name != "nt":
+        raise ValueError("本机兼容端点的加密凭据仅支持 Windows。")
+    import win32crypt
+    return win32crypt
 
 def stored():
     path=settings_dir()/"compatible-endpoint.json"
@@ -16,6 +22,8 @@ def state():
     return dict(kind=config["kind"],port=config["port"],authenticated=bool(config.get("auth")))
 
 def save(kind,port,key=None):
+    if os.name != "nt":
+        raise ValueError("本机兼容端点设置仅支持 Windows。")
     if kind not in ("magpie","local") or type(port) is not int or not 0<port<65536:
         raise ValueError("请选择本机兼容端点及有效端口")
     if key is not None and (not isinstance(key,str) or len(key)>4096 or (key and not key.isascii()) or "\r" in key or "\n" in key):
@@ -30,7 +38,7 @@ def save(kind,port,key=None):
         if key is None and old.get("kind")==kind and old.get("port")==port and old.get("auth"):
             config["auth"]=old["auth"]
         elif key:
-            blob=win32crypt.CryptProtectData(key.encode(),None,None,None,None,1)
+            blob=_dpapi().CryptProtectData(key.encode(),None,None,None,None,1)
             config["auth"]=base64.b64encode(blob).decode("ascii")
     write_json(settings_dir()/"compatible-endpoint.json",config)
     return state()
@@ -40,5 +48,5 @@ def local_key(port):
     if config.get("kind")!="local" or config.get("port")!=port:
         raise ValueError("端点已变更，请重试")
     if config.get("auth"):
-        return win32crypt.CryptUnprotectData(base64.b64decode(config["auth"]),None,None,None,1)[1].decode()
+        return _dpapi().CryptUnprotectData(base64.b64decode(config["auth"]),None,None,None,1)[1].decode()
     return None

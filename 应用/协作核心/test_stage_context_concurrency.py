@@ -85,8 +85,9 @@ class StageContextConcurrencyTests(unittest.TestCase):
 
     def overlap(self, first, second, pause_at="serialize"):
         paused, release, entered, done = (self.ctx.Event() for _ in range(4))
-        left = self.ctx.Process(target=write_stage, args=(self.root, *first, self.ctx.Event(),
-                                self.ctx.Event(), pause_at, paused, release))
+        # The spawn child may still be rebuilding these semaphores after start() returns.
+        first_signals = self.ctx.Event(), self.ctx.Event()
+        left = self.ctx.Process(target=write_stage, args=(self.root, *first, *first_signals, pause_at, paused, release))
         right = self.ctx.Process(target=write_stage, args=(self.root, *second, entered, done))
         left.start()
         try:
@@ -130,8 +131,8 @@ class StageContextConcurrencyTests(unittest.TestCase):
 
     def test_process_exit_before_replace_releases_lock(self):
         original = self.path.read_bytes()
-        proc = self.ctx.Process(target=write_stage, args=(self.root, "a", selection("a"),
-                                self.ctx.Event(), self.ctx.Event(), "exit"))
+        signals = self.ctx.Event(), self.ctx.Event()
+        proc = self.ctx.Process(target=write_stage, args=(self.root, "a", selection("a"), *signals, "exit"))
         proc.start()
         self.join(proc, expected=27)
         self.assertEqual(self.path.read_bytes(), original)

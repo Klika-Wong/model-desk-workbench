@@ -11,6 +11,8 @@ from worktree_runner import load_workspace_roots
 
 def launch(project):
     directory = _validated_project(project)
+    if os.name != "nt":
+        raise ValueError("工作台打开 Gemini CLI 交互窗口仅支持 Windows。请在项目目录的终端中直接运行 gemini。")
     exe = shutil.which("gemini.exe")
     if exe:
         args = [exe]
