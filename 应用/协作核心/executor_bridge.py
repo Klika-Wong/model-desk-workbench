@@ -4,7 +4,9 @@ Backed by the project's `.workbench-connector/exchange.sqlite3` database via Exc
 """
 from __future__ import annotations
 
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
+import hashlib
 import json
 import uuid
 
@@ -12,6 +14,8 @@ from project_connector import ConnectorError, Exchange, text
 
 __all__ = [
     "BridgeError",
+    "Step",
+    "run_local_step",
     "assign_brains",
     "record_brain_verdict",
     "resolve_user_verdict",
@@ -213,3 +217,80 @@ def list_leases(project) -> list[dict]:
     with ex.connect() as db:
         rows = db.execute("SELECT * FROM brain_leases ORDER BY updated_at DESC LIMIT 100").fetchall()
     return [_decode_row(r) for r in rows]
+
+
+@dataclass(frozen=True)
+class Step:
+    step_id: str
+    kind: str
+    goal: str
+    inputs: tuple[str, ...]
+    output: str
+    acceptance: str
+    permission: str
+    depends_on: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        for value in (self.step_id, self.kind, self.goal, self.output, self.acceptance, self.permission):
+            text(value, 200)
+        for refs in (self.inputs, self.depends_on):
+            if type(refs) is not tuple or len(refs) > 30:
+                raise BridgeError("bounded immutable references required")
+            for value in refs:
+                text(value, 200)
+        if not self.inputs or self.step_id in self.depends_on:
+            raise BridgeError("invalid step dependency or input")
+
+
+def run_local_step(project, task_id, claim, step, *, approved):
+    """Call one explicitly registered, argument-free local program at most once.
+
+    The trusted host binds each (project, task, exact step) to a closure with
+    its own scoped inputs. No user-provided command text is interpreted here.
+    """
+    from dispatch_policy import step_route
+    from evidence import build_manifest
+
+    if not isinstance(step, Step) or step_route(step.kind) != "local":
+        raise BridgeError("not a deterministic local operation")
+    ex = Exchange(project)
+    program = approved.get((ex.project, task_id, step))
+    if not callable(program):
+        raise BridgeError("local program not approved for this step")
+    key = (task_id, step.step_id)
+    with ex.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("""CREATE TABLE IF NOT EXISTS local_steps (
+            task_id TEXT NOT NULL, step_id TEXT NOT NULL, specification TEXT NOT NULL,
+            status TEXT NOT NULL, output_digest TEXT, PRIMARY KEY(task_id,step_id))""")
+        task = db.execute("SELECT body FROM tasks WHERE id=? AND state='running' AND claim=?",
+                          (task_id, claim)).fetchone()
+        if not task or not set(step.inputs) <= set(json.loads(task["body"])["files"]):
+            raise BridgeError("active claim and authorized inputs required")
+        for name in step.depends_on:
+            if not db.execute("SELECT 1 FROM local_steps WHERE task_id=? AND step_id=? AND status='succeeded'",
+                              (task_id, name)).fetchone():
+                raise BridgeError("local dependency did not succeed")
+        if db.execute("SELECT 1 FROM local_steps WHERE task_id=? AND step_id=?", key).fetchone():
+            raise BridgeError("already reserved, review existing evidence before further work")
+        build_manifest(ex.project, list(step.inputs))
+        db.execute("INSERT INTO local_steps VALUES(?,?,?,'running',NULL)",
+                   (*key, json.dumps(asdict(step), ensure_ascii=False)))
+    # Commit the reservation before calling any program. A crash leaves an
+    # outstanding reservation. A following process may never auto-replay it.
+    status, digest = "unknown", None
+    try:
+        result = program()
+        if isinstance(result, dict) and type(result.get("ok")) is bool:
+            payload = json.dumps(result.get("evidence"), allow_nan=False, sort_keys=True).encode()
+            digest = hashlib.sha256(payload).hexdigest()
+            if not result["ok"]:
+                status = "failed"
+            elif result.get("evidence") is not None:
+                status = "succeeded"
+        return dict(task_id=task_id, step_id=step.step_id, status=status,
+                    output_digest=digest, evidence=result.get("evidence") if status == "succeeded" else None)
+    finally:
+        with ex.connect() as db:
+            db.execute("UPDATE local_steps SET status=?,output_digest=? WHERE task_id=? AND step_id=?",
+                       (status, digest, *key))

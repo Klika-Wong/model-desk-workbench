@@ -63,6 +63,26 @@ class Reading(NamedTuple):
     amount: float | None = None
     unit: str = ""
     outcome: str = "已记录"
+    cache_write: int | None = None
+
+
+def import_reading(ledger, identity, reading, *, task_id, plan, account_alias, attempt=1, outcome="completed"):
+    """Import a selected, already normalized host reading. Never scan the user's home here."""
+    host, session, request = identity
+    # Native request IDs must match direct imports. Codex meter events and
+    # AntiGravity step indexes are synthetic identities local to a session.
+    scope = session if session and host in {"Codex", "AntiGravity"} else None
+    metadata = dict(task_id=task_id, phase="unknown", attempt=attempt, agent=host,
+                    model=reading.model, billing_plan=plan, account_alias=account_alias,
+                    usage_profile="inclusive-native-v1")
+    counts = dict(input_tokens=reading.inp, output_tokens=reading.out, reasoning_tokens=reading.reasoning,
+                  cache_read_tokens=reading.cache, cache_write_tokens=reading.cache_write)
+    # OpenCode cost is a host observation, not a statement of payment.
+    charges = None
+    if reading.amount is not None and reading.unit == "WorkBuddy 积分":
+        charges = {"subscription": {"amount": str(reading.amount), "unit": reading.unit}}
+    return ledger.import_native(request, metadata, reading.stamp.isoformat(), counts, outcome=outcome,
+                                charges=charges, session_id=scope)
 
 
 def amount(value):
@@ -90,7 +110,7 @@ def read_file(path, host, start=None, end=None):
             project = marker.read_text(encoding="utf-8-sig").strip()
 
 
-    def add(identity, stamp, label, inp, out, cache=None, reasoning=None, fee=None, unit=""):
+    def add(identity, stamp, label, inp, out, cache=None, reasoning=None, fee=None, unit="", cache_write=None):
         dt = timestamp(stamp)
         if identity is not None and dt:
             key = (host, sid, str(identity))
@@ -98,7 +118,8 @@ def read_file(path, host, start=None, end=None):
                 rows.pop(key, None)
                 return
             rows[key] = Reading(dt, project, str(label or "未知型号"), counter(inp), counter(out),
-                                                       counter(cache), counter(reasoning), amount=amount(fee), unit=unit)
+                                                       counter(cache), counter(reasoning), amount=amount(fee), unit=unit,
+                                                       cache_write=counter(cache_write))
 
     with path.open("rb") as stream:
         if path.suffix == ".json":
@@ -200,7 +221,8 @@ def read_file(path, host, start=None, end=None):
                     claude_with_responses.add(sid)
                     u = msg.get("usage") or {}
                     inp = inclusive_input(u.get("input_tokens"), u.get("cache_read_input_tokens"), u.get("cache_creation_input_tokens"))
-                    add(msg["id"], stamp, msg.get("model"), inp, u.get("output_tokens"), u.get("cache_read_input_tokens"))
+                    add(msg["id"], stamp, msg.get("model"), inp, u.get("output_tokens"), u.get("cache_read_input_tokens"),
+                        cache_write=u.get("cache_creation_input_tokens"))
             elif host == "WorkBuddy":
                 data = row.get("providerData") or {}
                 u = data.get("usage") or {}
@@ -263,7 +285,7 @@ def opencode_rows(path, start, end):
                 key = ("OpenCode", "", rid)
                 if key not in records:
                     records[key] = Reading(timestamp(ts), cwd or "", model or "未知型号", inp, out, read, reasoning,
-                                           amount=amount(cost), unit="USD（OpenCode 记录）")
+                                           amount=amount(cost), unit="USD（OpenCode 记录）", cache_write=write)
     return records
 
 
