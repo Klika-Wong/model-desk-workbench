@@ -21,6 +21,7 @@ import sqlite3
 import uuid
 
 from evidence import EvidenceError, build_manifest, verify_manifest
+from system_paths import normalize_system_prefix
 
 
 class ConnectorError(ValueError):
@@ -35,7 +36,7 @@ def text(value, limit=4000):
 
 class Exchange:
     def __init__(self, project):
-        original = Path(project).absolute()
+        original = normalize_system_prefix(Path(project).absolute())
         for part in [original, *original.parents]:
             if part.is_symlink() or (hasattr(part, "is_junction") and part.is_junction()):
                 raise ConnectorError("linked project refused")
@@ -397,6 +398,8 @@ def serve(exchange, client=None, execution_dir=None, agent_id=None):
     from model_guide import topics
     from project_memory_priority import GUIDE, priority_status
     startup_priority = priority_status(exchange.project)["enabled"]
+    desktop_tools = os.name == "nt"
+    chat_enabled = bool(desktop_tools and client and client != "antigravity")
     server = FastMCP("personal-workbench", instructions=((GUIDE + "\n" if startup_priority else "") +
         "Call workbench_connection first. Check the current project memory priority status; reconnect if the tool reports that the startup guide is stale. "
         "Follow its handoff guide. Never edit exchange storage. "
@@ -410,18 +413,21 @@ def serve(exchange, client=None, execution_dir=None, agent_id=None):
         """Get project and discovery tools. Use workbench_opencode(list) for OpenCode.
         workbuddy_gateway only describes WorkBuddy. No inference is requested.
         """
-        from claude_connection import desktop_gateway
         priority = priority_status(exchange.project)
+        if desktop_tools:
+            from claude_connection import desktop_gateway
+            desktop = dict(workbuddy_gateway=desktop_gateway(),
+                           workbuddy_discovery="workbench_workbuddy_models",
+                           magpie_skills="workbench_magpie_skills", magpie_image="workbench_magpie_image_status")
+        else:
+            desktop = dict(workbuddy_gateway={"state": "unsupported_platform", "inference_verified": False})
         return dict(project=str(exchange.project), memory_client=client, agent_id=agent_id, collaboration_guide=topics()["协作交接"], handbook="workbench_handbook",
                     next_tool="workbench_context_plan",
                     when_no_task="workbench_project_brief", project_memory_priority=priority["enabled"],
                     project_memory_priority_status=priority,
                     project_memory_priority_reconnect_required=(priority["enabled"] != startup_priority),
-                    workbuddy_gateway=desktop_gateway(),
-                    workbuddy_discovery="workbench_workbuddy_models",
                     skill_catalog="workbench_skill_catalog", invocations="workbench_invocations",
-                    magpie_skills="workbench_magpie_skills", magpie_image="workbench_magpie_image_status",
-                    opencode_discovery="workbench_opencode", opencode_identity="native_session")
+                    opencode_discovery="workbench_opencode", opencode_identity="native_session", **desktop)
 
     @server.tool()
     def workbench_skill_catalog(query: str = "", offset: int = 0, view: str = "full",
@@ -468,7 +474,7 @@ def serve(exchange, client=None, execution_dir=None, agent_id=None):
             return compact_handoff(result, task_id)
         return result
 
-    if client and client != "antigravity":
+    if chat_enabled:
         @server.tool()
         def workbench_antigravity(action: str, topic: str = "project", session: str = "",
                                   model: str = "", prompt: str = "", fresh: bool = False,
@@ -525,21 +531,22 @@ def serve(exchange, client=None, execution_dir=None, agent_id=None):
                        request_id=request_id, message_id=message_id, task_id=task_id,
                        cursor=cursor, limit=limit, execution_dir=execution_dir)
 
-    @server.tool()
-    def workbench_workbuddy_models(desktop: bool = False) -> dict:
-        """List provider models on demand. desktop=true reads the live WorkBuddy picker and its rates."""
-        from workbuddy_gateway import request_local
-        return request_local("/workbuddy/desktop-models" if desktop else "/v1/models")
+    if desktop_tools:
+        @server.tool()
+        def workbench_workbuddy_models(desktop: bool = False) -> dict:
+            """List provider models on demand. desktop=true reads the live WorkBuddy picker and its rates."""
+            from workbuddy_gateway import request_local
+            return request_local("/workbuddy/desktop-models" if desktop else "/v1/models")
 
-    @server.tool()
-    def workbench_workbuddy_ask(model: str, prompt: str, max_tokens: int = 512, task_id: str = "") -> dict:
-        """Ask the exact provider model. Pass the current project task ID to attribute the measured call."""
-        from workbuddy_gateway import ask_project
-        if not 1 <= max_tokens <= 8192:
-            raise ValueError("max_tokens 应在 1 至 8192 之间")
-        payload = {"model": text(model, 200), "max_tokens": max_tokens,
-                   "messages": [{"role": "user", "content": text(prompt, 16000)}]}
-        return ask_project(exchange.project, payload, task_id)
+        @server.tool()
+        def workbench_workbuddy_ask(model: str, prompt: str, max_tokens: int = 512, task_id: str = "") -> dict:
+            """Ask the exact provider model. Pass the current project task ID to attribute the measured call."""
+            from workbuddy_gateway import ask_project
+            if not 1 <= max_tokens <= 8192:
+                raise ValueError("max_tokens 应在 1 至 8192 之间")
+            payload = {"model": text(model, 200), "max_tokens": max_tokens,
+                       "messages": [{"role": "user", "content": text(prompt, 16000)}]}
+            return ask_project(exchange.project, payload, task_id)
 
     @server.tool()
     def workbench_context_plan(task_id: str) -> dict:
@@ -620,8 +627,8 @@ def serve(exchange, client=None, execution_dir=None, agent_id=None):
     def workbench_status() -> dict:
         """Get the bound project and actual connector capabilities."""
         return dict(project=str(exchange.project), tasks=exchange.list_tasks(),
-                    conversation_wakeup=bool(client and client != "antigravity"),
-                    model_switch="explicit" if client and client != "antigravity" else "manual", acceptance="controller_only",
+                    conversation_wakeup=chat_enabled,
+                    model_switch="explicit" if chat_enabled else "manual", acceptance="controller_only",
                     opencode=dict(tool="workbench_opencode", discovery=True,
                                   prompt=bool(client), identity="native_session"))
 
@@ -737,8 +744,9 @@ def serve(exchange, client=None, execution_dir=None, agent_id=None):
 
     from agent_memory import bind_memory_tools
     bind_memory_tools(server, exchange.project, client, agent_id)
-    from magpie_tools import bind as bind_magpie
-    bind_magpie(server, exchange)
+    if desktop_tools:
+        from magpie_tools import bind as bind_magpie
+        bind_magpie(server, exchange)
     server.run(transport="stdio")
 
 
@@ -772,7 +780,7 @@ def main():
         if args.command == "serve":
             from worktree_runner import connector_scope, load_workspace_roots
             install = Path(__file__).resolve().parents[2]
-            owner = Path(args.project).absolute()
+            owner = normalize_system_prefix(Path(args.project).absolute())
             execution = owner
             if Path.cwd() != owner and (install / ".workbench/roots.json").is_file():
                 registered = [Path(item["path"]) for item in load_workspace_roots(install)]

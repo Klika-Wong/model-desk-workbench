@@ -1,6 +1,14 @@
 # 个人中台 V6 统一架构与前后端冻结契约
 
 
+### macOS 上的 V6 桌面服务
+
+非 Windows 系统仍使用 `127.0.0.1`、随机端口和独立会话 nonce。即使窗口请求 `desktop_chat=True`，也不发布 Windows 桌面对话票据或启动托管网关。导入的网关开关在读取时按关闭返回，并附提示。保存代理且 `gateway=false` 可用，启用网关、保存手动密钥、请求 Magpie 兼容服务或切换相应线路会返回 HTTP 400 并说明平台限制。缺少 PowerShell 时终端请求失败，隔离 CMD 不回退到普通终端。
+
+非 Windows 上的 `personal-workbench` 连接器将 `workbuddy_gateway.state` 标为 `unsupported_platform`，省略 WorkBuddy 和 Magpie 工具指针。工具目录不含这两组及 `workbench_antigravity`。`workbench_status` 返回 `conversation_wakeup=false`，`model_switch=manual`。
+
+macOS 首次接入向导使用 POSIX Shell 和当前 Python 解释器。命令行 `connect` 与 `POST memory/setup` 将 Claude Code 自动登记结果标为 `unsupported_platform`，不查找 Windows 客户端或修改其个人配置。新增的项目指南省略依赖桌面授权的工具。`GET network/antigravity/models` 和 `GET network/client-models` 均在查询 Magpie 前返回 HTTP 400。
+
 ### Codex连接与首轮上下文
 
 WORKBENCH_CODEX_RETRY_GUARD 默认 0。设为 1 时，Codex 只读、无执行预算的项目对话在同一轮连续收到至少 3 次连接重试通知，且从首次起已满 90 秒时，在该次重试通知处停止等待。收到有效输出或工具进展即重新计数。无重试通知的长推理仍按原上限等待。支持复用进程及无工作台 MCP 的 exec 路径。中断标记为结果未知，先核对原生会话，不补发。
@@ -458,6 +466,8 @@ GET usage/companies/today 按 UTC+8 返回可读取的本机调用。companies �
 V6 桌面设置按当前 Windows 用户保存开关。开启时后台读取本机诊断，工作台 Codex 阶段在新进程启动前核对冷却期。桌面按需启动用户选择的 Antigravity 程序并核对窗口。检测启用时，底栏提供最近报错入口，合并 Codex 最近 24 小时的 429 和本次桌面会话检测到的异常，按时间倒序展示最多 20 条。
 
 ### 项目模型与本机运行
+
+macOS 使用 psutil 的系统可用内存估值和工作台既有分档，压力反映工作台的剩余容量阈值。进程树内存按 RSS 求和，无法提供 Windows 专用提交量时返回 private_mb=null、partial=true。缺少采样支持时保留 unknown 压力和原刷新策略。
 
 GET machine/policy 只读取系统压力，返回 pressure、profile、sample_interval_ms、poll_multiplier。界面可见时每 30 秒刷新。balanced、economy、constrained 对应 3000/5000/10000 毫秒和 1/2/4 倍非关键刷新间隔。恢复需越过阈值 15% 且连续两次满足条件。
 

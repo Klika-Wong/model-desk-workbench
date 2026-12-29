@@ -20,6 +20,8 @@ import subprocess
 import tempfile
 from uuid import uuid4
 
+from system_paths import normalize_system_prefix
+
 __all__ = [
     "WorktreeError",
     "load_workspace_roots",
@@ -56,7 +58,7 @@ def _is_link(path: Path | str) -> bool:
 def _validate_dir(path) -> Path:
     if not isinstance(path, (str, os.PathLike)) or not str(path).strip():
         raise WorktreeError("directory path required")
-    cand = Path(path).absolute()
+    cand = normalize_system_prefix(Path(path).absolute())
     for part in [cand, *cand.parents]:
         if _is_link(part):
             raise WorktreeError("linked directory refused")
@@ -99,7 +101,7 @@ def load_workspace_roots(workbench_root, *, include_unavailable=False, for_updat
             if isinstance(raw, list):
                 for item in raw:
                     if isinstance(item, dict) and isinstance(item.get("path"), str):
-                        p = Path(item["path"])
+                        p = normalize_system_prefix(Path(item["path"]))
                         if p.is_absolute() and (include_unavailable or (p.is_dir() and not any(_is_link(x) for x in (p, *p.parents)))):
                             resolved = Path(os.path.normpath(p))
                             if resolved in seen:
@@ -120,7 +122,7 @@ def load_workspace_roots(workbench_root, *, include_unavailable=False, for_updat
 
 def workspace_directory_index(workbench_root):
     """Derive the sidebar hierarchy without writing parent links into the registry."""
-    home = Path(workbench_root)
+    home = normalize_system_prefix(Path(workbench_root))
     rows = load_workspace_roots(home, include_unavailable=True)
     paths = {Path(row["path"]) for row in rows}
     index = {}
@@ -191,7 +193,7 @@ def add_workspace_root(workbench_root, folder_path, label: str | None = None) ->
 def remove_workspace_root(workbench_root, folder_path) -> list[dict]:
     """Unmount a top-level directory (cannot remove the primary workbench_root)."""
     wb = _validate_dir(workbench_root)
-    target = Path(folder_path)
+    target = normalize_system_prefix(Path(folder_path))
     if target == wb:
         raise WorktreeError("主工作台目录必须保留")
     with workspace_roots_lock(wb):

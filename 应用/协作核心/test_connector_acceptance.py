@@ -1,6 +1,7 @@
 """Controller-owned checks beyond executor tests: actual MCP round trip and identity."""
 import asyncio
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -13,7 +14,7 @@ from project_connector import ConnectorError, Exchange
 class IndependentAcceptance(unittest.TestCase):
     def test_copied_database_cannot_be_used_by_another_project(self):
         with tempfile.TemporaryDirectory() as folder:
-            a, b = Path(folder) / "a", Path(folder) / "b"
+            a, b = Path(folder).resolve() / "a", Path(folder).resolve() / "b"
             a.mkdir()
             b.mkdir()
             first = Exchange(a)
@@ -24,7 +25,7 @@ class IndependentAcceptance(unittest.TestCase):
 
     def test_storage_hardlink_is_refused(self):
         with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
+            root = Path(folder).resolve()
             storage = root / ".workbench-connector"
             storage.mkdir()
             ordinary = root / "ordinary.txt"
@@ -58,21 +59,25 @@ class IndependentAcceptance(unittest.TestCase):
                     async with ClientSession(read, write) as session:
                         await session.initialize()
                         names = {tool.name for tool in (await session.list_tools()).tools}
-                        self.assertEqual(names, {
+                        expected = {
                             "workbench_status", "workbench_get",
                             "workbench_connection", "workbench_handbook", "workbench_task_handoff",
                             "workbench_invocations", "workbench_skill_catalog", "workbench_shared_catalog",
-                            "workbench_workbuddy_models", "workbench_workbuddy_ask",
                             "workbench_opencode",
-                            "workbench_magpie_skills", "workbench_magpie_set_skill",
-                            "workbench_magpie_image_status", "workbench_magpie_draw", "workbench_magpie_image_result",
                             "workbench_claim", "workbench_submit", "workbench_project_brief",
                             "workbench_context_plan", "workbench_context_read",
                             "workbench_context_window", "workbench_reference_read",
                             "workbench_knowledge_search", "workbench_memory_search", "workbench_memory_propose", "workbench_memory_feed",
                             "workbench_context_capture", "workbench_context_compress",
                             "workbench_context_search", "workbench_context_expand", "workbench_context_status",
-                        })
+                        }
+                        if os.name == "nt":
+                            expected.update({
+                                "workbench_workbuddy_models", "workbench_workbuddy_ask",
+                                "workbench_magpie_skills", "workbench_magpie_set_skill",
+                                "workbench_magpie_image_status", "workbench_magpie_draw", "workbench_magpie_image_result",
+                            })
+                        self.assertEqual(names, expected)
                         from knowledge_library import KnowledgeLibrary
                         library = KnowledgeLibrary(root)
                         library.dispatch("POST", "save", dict(title="Fixture", text="紫杉回执"))

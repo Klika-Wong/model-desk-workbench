@@ -60,6 +60,8 @@ if __name__ == "__main__":
         start_services(detached=True)
         sys.exit(0)
     if sys.argv[1:] == ["--gateway"]:
+        if os.name != "nt":
+            raise SystemExit("WorkBuddy 模型网关仅支持 Windows。")
         core = home / "应用" / "协作核心"
         sys.path.insert(0, str(core))
         import workbuddy_gateway

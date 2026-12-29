@@ -442,6 +442,10 @@ class WorkbenchV6Window(QMainWindow):
                         self._connection_paths.pop(path, None)
 
     def _check_connections(self, paths):
+        if os.name != "nt":
+            if not self._closing:
+                self.dialog_bridge.connection_checked.emit("自动登记 Claude Code、WorkBuddy 桌面检测和网关检测仅支持 Windows。")
+            return
         registrations = register_projects(self.project, paths, stopped=lambda: self._closing)
         if self._closing:
             return

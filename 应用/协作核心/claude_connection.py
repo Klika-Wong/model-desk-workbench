@@ -6,10 +6,13 @@ import shutil
 import subprocess
 from uuid import UUID
 
+_WINDOWS = os.name == "nt"
 
 
 def register_projects(root, projects, *, stopped=None):
     projects = list(dict.fromkeys(map(Path, projects)))
+    if not _WINDOWS:
+        return {str(project): "unsupported_platform" for project in projects}
     cli = shutil.which("claude.exe")
     if not cli and shutil.which("claude.cmd"):
         cli = Path(shutil.which("claude.cmd")).parent / "node_modules/@anthropic-ai/claude-code/bin/claude.exe"
@@ -60,6 +63,8 @@ def register_projects(root, projects, *, stopped=None):
 
 def desktop_gateway():
     """Read only the WorkBuddy profile. Never forward Desktop credentials or invoke inference."""
+    if not _WINDOWS:
+        return {"state": "unsupported_platform"}
     import httpx
     import pywintypes
     from win32com.shell import shell, shellcon

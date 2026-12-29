@@ -26,6 +26,7 @@ class StartupTests(unittest.TestCase):
             rows.return_value = [(1, 6, "other.exe", None)]
             self.assertFalse(machine_status.harness_running())
 
+    @patch.object(claude_connection, "_WINDOWS", True)
     def test_no_registration_when_config_cannot_be_read(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, CLAUDE_CONFIG_DIR=temp), \
                 patch("shutil.which", return_value=sys.executable), patch("subprocess.run") as launch:
@@ -36,6 +37,7 @@ class StartupTests(unittest.TestCase):
                 self.assertEqual(result[str(project)], "configuration_unreadable")
                 launch.assert_not_called()
 
+    @patch.object(claude_connection, "_WINDOWS", True)
     def test_deduplicate_and_stop_registration(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, CLAUDE_CONFIG_DIR=temp), \
                 patch("shutil.which", return_value=sys.executable), patch("subprocess.run") as launch:
@@ -82,6 +84,7 @@ class StartupTests(unittest.TestCase):
                 usage.today()
             self.assertEqual(usage.today()["calls"], 0)
 
+    @patch.object(claude_connection, "_WINDOWS", True)
     def test_duplicate_projects_and_existing_registration(self):
         import json
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, CLAUDE_CONFIG_DIR=temp), \
