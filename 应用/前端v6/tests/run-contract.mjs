@@ -41,7 +41,12 @@ function run(phase, args) {
 
 try {
   if (run('compile', ['--jitless', script, '--prepare', id])) {
-    run('test', ['--jitless', '--test', '--test-isolation=none', '--test-reporter=tap', bundle]);
+    // Node 22's built-in Response requires WebAssembly, which --jitless hides.
+    // Keep the compile phase unchanged and use the same in-process test isolation.
+    const flags = process.versions.node.split('.')[0] === '22'
+      ? ['--no-opt', '--experimental-test-isolation=none']
+      : ['--jitless', '--test-isolation=none'];
+    run('test', [...flags, '--test', '--test-reporter=tap', bundle]);
   }
 } finally {
   try { unlinkSync(bundle); } catch (error) { if (error.code !== 'ENOENT') throw error; }
