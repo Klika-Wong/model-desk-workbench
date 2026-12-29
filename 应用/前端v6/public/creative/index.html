@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; form-action 'none'; base-uri 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>创作交接 · 虚构练习</title>
+  <link rel="stylesheet" href="./preview.css">
+  <script src="./samples.js" defer></script>
+  <script src="./preview.js" defer></script>
+  <script src="./description.js" defer></script>
+  <script src="./exercise.js" defer></script>
+</head>
+<body>
+  <main>
+    <header><strong>创作交接</strong><span>虚构练习 · 仅留在此页</span></header>
+    <p>只使用内置样本。没有真实项目或接收方授权，真实清单为空。请勿输入真实资料。</p>
+    <section class="options" aria-label="练习条件">
+      <label>案例<select id="project"><option value="0">潮汐来信</option><option value="1">归航日记</option></select></label>
+      <label>接收方<select id="recipient"><option>B</option><option value="C">C · 未获准</option></select></label>
+      <label>选材方式<select id="mode"><option value="auto">普通预览</option><option value="explicit">显式输入</option><option value="manual">手工对照</option></select></label>
+      <label><input type="checkbox" id="linked" checked> 关联虚构任务</label>
+      <button id="start">开始练习</button>
+    </section>
+    <p role="status" id="status"></p>
+    <article id="exercise" hidden>
+      <h1 id="title"></h1>
+      <p id="brief"></p>
+      <div class="columns">
+        <section>
+          <h2>样本目录 <small>按修改时间倒序</small></h2>
+          <input type="search" id="search" placeholder="按名称或标记查找" aria-label="查找虚构图片" autocomplete="off">
+          <div class="actions">
+            <button id="previous">上一页</button><span id="page" aria-live="polite"></span><button id="following">下一页</button>
+          </div>
+          <ul id="files" tabindex="0" aria-label="样本图片"></ul>
+          <div id="rules"></div>
+        </section>
+        <section>
+          <div class="actions"><h2>分镜交接清单</h2><button id="clear">清空选择</button></div>
+          <p id="reason" role="status"></p>
+          <ol id="selection"></ol>
+          <label>下一步<input id="next" type="text" placeholder="虚构中文分镜要求，限 120 字" autocomplete="off" spellcheck="false"></label>
+          <div class="actions">
+            <button id="confirm">核对清单</button><button id="close">退出练习</button>
+          </div>
+          <p role="status" id="result"></p>
+          <pre id="description" aria-label="待确认的虚构说明" hidden></pre>
+          <button disabled>复制到系统</button> <button disabled>导出原件</button>
+          <p><small>没有外带授权。预览不附图，应用无法收回外部副本。</small></p>
+        </section>
+      </div>
+    </article>
+  </main>
+</body>
+</html>
