@@ -120,6 +120,11 @@ def accounting(metadata, result):
     """Recompute against the pinned version, after applying any audited corrections."""
     amounts = dict.fromkeys(CATEGORIES)
     amounts.update(result.get("charges", {}))
+    if metadata.get("record_origin") == "single_run":
+        attempts = [a for a in result.get("failover_attempts", ()) if a.get("call_id")]
+        if len(attempts) > 1:
+            # Each attempt may use a different host, rate or currency.
+            return dict.fromkeys(CATEGORIES)
     version = metadata.get("price_version")
     if not version:
         return amounts
