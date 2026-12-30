@@ -29,24 +29,37 @@ jobs:
         run: |
           .runtime/venv/bin/python -m unittest discover -s 工具/接续验收 -v
           .runtime/venv/bin/python -m unittest discover -s 应用/协作核心 -p test_folder_intake.py -v
-      - name: Verify sandbox exit and timeout with an inherited output pipe
+      - name: Verify sandbox exit, memory limit and process cleanup
         if: success() || failure()
+        timeout-minutes: 5
         run: |
           .runtime/venv/bin/python - <<'PY'
           from pathlib import Path
-          import os, runpy, tempfile
+          import os, psutil, runpy, signal, tempfile, time
           run = runpy.run_path("工具/项目维护/macos_offline.py")["run"]
           with tempfile.TemporaryDirectory() as folder:
               root = Path(folder).resolve()
               os.mkfifo(root / "wait")
-              for script, expected in [
-                  ("exit 0", 0),
-                  ("exit 7", 7),
-                  ("(read line < wait) & exit 0", 124),
+              # One bounded allocation in the test shell, just above the
+              # supervisor's 251 MiB limit. No external process or data.
+              memory = """echo $$ > rss.pid
+              printf -v block '%1048576s' x
+              for ((i=0; i<260; i++)); do blocks[$i]="$block"; done
+              read line < wait"""
+              for script, expected, limit in [
+                  ("exit 0", 0, None),
+                  ("exit 7", 7, None),
+                  (memory, -signal.SIGKILL, "rss"),
+                  ("(read line < wait) & echo $! > timeout.pid; exit 0", 124, "timeout"),
               ]:
-                  result, _ = run(["/bin/sh", "-c", script], root, root)
+                  result, _ = run(["/bin/bash", "-c", script], root, root)
                   print(result, flush=True)
-                  assert result["code"] == expected
-                  if expected == 124:
-                      assert result["limit"] == "timeout"
+                  assert (result["code"], result.get("limit")) == (expected, limit)
+                  if limit:
+                      pid = int((root / (limit + ".pid")).read_text())
+                      deadline = time.monotonic() + 5
+                      while psutil.pid_exists(pid) and time.monotonic() < deadline:
+                          time.sleep(0.05)
+                      assert not psutil.pid_exists(pid), f"{limit} fixture still present"
+                      print(limit, "process exited", flush=True)
           PY
