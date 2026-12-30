@@ -137,6 +137,8 @@ def classify_failure(result: dict | None = None, *, error: str | None = None,
     status = _as_status(http_status if http_status is not None else
                         result.get("http_status", result.get("status_code")))
 
+    if any(result.get(k) for k in ("side_effects", "side_effect_possible", "cancelled", "interrupted")):
+        return TIMEOUT_OR_UNKNOWN, "可能有副作用或执行中断，禁止自动重放"
     if result.get("result_unknown") is True or result.get("outcome_unknown") is True:
         return TIMEOUT_OR_UNKNOWN, "运行结果未知，禁止自动重放"
     if result.get("prompt_sent") is True and result.get("ok") is not True:
@@ -403,6 +405,11 @@ def _run_route(project_root, *, host, model, effort, account_ref, allow_failover
                 "output": "",
                 "error": "runner returned a non-dictionary result",
             }
+        if runner_result.get("dispatch_blocked"):
+            return _result(logical_call_id, requested, applied, attempts, ok=False,
+                           outcome="dispatch_stopped", failure_kind=DISPATCH_BLOCKED,
+                           reason=runner_result["error"], runner_result=last_result or runner_result,
+                           needs_manual_recovery=True)
         last_result = runner_result
         applied = _normalize_applied(
             runner_result.get("applied_config") or effective, selection)

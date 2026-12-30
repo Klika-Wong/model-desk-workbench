@@ -348,7 +348,14 @@ class ShellAlignmentTests(unittest.TestCase):
         self.assertFalse(win.dock_body.isVisible())
         self.assertEqual(win.height(), win_h)
         self.assertIn("展开终端", win.dock_collapse_bar_btn.text())
+        # closeEvent defers closure while the workspace scan owns its SQLite writer.
+        import time
         win.close()
+        deadline = time.monotonic() + 15
+        while win.isVisible() and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(0.025)
+        self.assertFalse(win.isVisible(), "background work did not finish before cleanup")
 
     def test_web_shell_prototype_dock_default_open_fullscreen_and_down_bar(self):
         from PySide6.QtCore import QEventLoop, QTimer

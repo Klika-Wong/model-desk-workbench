@@ -1462,8 +1462,12 @@ class RunManager:
             duration = round((time.monotonic() - started) * 1000)
             attempts.append((cid, result, duration, dict(selection), entered_executor))
             return result
+        from dispatch_control import Control
+        switch = run["allow_failover"] and not read_only and not explicit
+        control = Control(self.store.project, rid, sid + ("/review" if read_only else "/run"),
+                          self.store, pinned=not switch, review=read_only)
         route = route_with_failover(self.store.project, host=stage["host"], model=stage["model"], effort=stage["effort"],
-                                    allow_failover=run["allow_failover"] and not read_only and not explicit, execute=execute,
+                                    allow_failover=switch, execute=control.wrap(execute),
                                     logical_call_id=logical_id, gate=self.store.gate, pool=self.store)
         for cid, result, duration, selection, entered_executor in attempts:
             usage = result.get("usage") or {}
@@ -1918,6 +1922,9 @@ class RunManager:
                     updated = self._update(run_id, change)
             else:
                 updated = self._update(run_id, change)
+            if action == "reject":
+                from dispatch_control import rejected
+                rejected(self.store.project, run_id, stage_id + "/run")
             if action == "accept" and updated["auto_start"] and updated["state"] not in (
                     "pending_recovery", "rejected") and any(s["state"] == "ready" for s in updated["stages"]):
                 self.start(run_id)

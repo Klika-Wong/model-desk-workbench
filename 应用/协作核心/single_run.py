@@ -464,11 +464,16 @@ class SingleRunSession:
         failure: BaseException | None = None
         routing: dict | None = None
         try:
+            from dispatch_control import Control
+            from model_pool import ModelPoolStore
+            control = Control(self.project_root, task["id"], "single",
+                              ModelPoolStore(self.project_root), pinned=not self.allow_failover)
             if self.allow_failover:
-                routing = self._route(stage, ledger, call_id, task)
+                routing = self._route(stage, ledger, call_id, task, control)
                 runner_result = routing.get("runner_result") or {}
             else:
-                runner_result = self._call_runner(stage, ledger, call_id, task)
+                invoke = control.wrap(lambda _: self._call_runner(stage, ledger, call_id, task))
+                runner_result = invoke(dict(host=self.host, model=self.model, effort=self.effort))
             if not isinstance(runner_result, dict):
                 raise ValueError("runner must return a dictionary")
         except BaseException as exc:  # keep the ledger terminal even on cancellation
@@ -492,7 +497,10 @@ class SingleRunSession:
             outcome = "completed"
 
         output = str(runner_result.get("output") or "")
-        needs_manual_recovery = bool(routing and routing.get("needs_manual_recovery"))
+        needs_manual_recovery = bool((routing and routing.get("needs_manual_recovery"))
+                                     or runner_result.get("dispatch_blocked")
+                                     or (runner_result and not runner_result.get("ok")
+                                         and pool_router.classify_failure(runner_result)[0] == pool_router.TIMEOUT_OR_UNKNOWN))
         if failure is not None:
             error = f"{type(failure).__name__}: {failure}"
             reason = self._cancel_reason if cancelled else error
@@ -500,7 +508,7 @@ class SingleRunSession:
             error = str(runner_result.get("error") or "")
             reason = self._cancel_reason if cancelled else error
         if needs_manual_recovery and not cancelled:
-            reason = str(routing.get("reason") or
+            reason = str((routing or {}).get("reason") or error or
                          "结果未知，等待人工确认后再决定是否重试")
         if routing is not None:
             requested = routing.get("requested_config") or requested
@@ -583,7 +591,7 @@ class SingleRunSession:
         )
 
     def _route(self, stage: dict, ledger: CallLedger, call_id: str,
-               task: dict) -> dict:
+               task: dict, control) -> dict:
         """Run the same logical call through authorized pool candidates."""
 
         measured = {}
@@ -615,7 +623,7 @@ class SingleRunSession:
             allow_failover=True,
             max_attempts=self.max_attempts,
             logical_call_id=self.logical_call_id,
-            execute=execute,
+            execute=control.wrap(execute),
         )
         for attempt in route["failover_attempts"]:
             measurement = measured.get(candidate_key(attempt))
