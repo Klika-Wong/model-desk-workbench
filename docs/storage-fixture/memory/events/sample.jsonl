@@ -1,0 +1,2 @@
+{"seq":1,"entry_id":"example-one","type":"propose","payload":{"title":"片头","body":"虚构片段"}}
+{"seq":2,"entry_id":"example-two","type":"propose","payload":{"title":"片尾","body":"虚构片段"}}

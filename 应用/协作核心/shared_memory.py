@@ -111,6 +111,11 @@ def sections(path, project):
         if not header or not Path(header).is_absolute() or Path(header).resolve() != project:
             raise ValueError("来源项目已改变")
         content = re.sub(r"\A(?:[a-z_]+:[^\n]*\n)+", "", content)
+    yield from parse_sections(content)
+
+
+def parse_sections(content):
+    """Parse an already authorized, bounded UTF-8 source without discovering files."""
     if set(_sensitive_labels(content)) - {"windows_absolute_path", "unix_absolute_path", "email"} or re.search(r"(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:authorization|password|api[_-]?key|access[_-]?token)\s*[:=]\s*[\"']?[^\s<>*]{6,}", content):
         raise ValueError("来源含疑似凭据")
     from project_memory_priority import block
@@ -135,6 +140,11 @@ def sections(path, project):
                 fence = ""
     if any(s.strip() for s in lines):
         yield heading, first, "\n".join(lines).strip()
+
+
+def merge_origin(origins, source):
+    key = source["path"], source["anchor"]
+    return [s for s in origins if (s["path"], s["anchor"]) != key] + [source]
 
 
 def import_selected(store, selected, *, owner_sources=False):
@@ -189,7 +199,7 @@ def import_selected(store, selected, *, owner_sources=False):
                     continue
                 source = dict(**allowed[relative], heading=heading, anchor=anchor, line=line)
                 prior_sources = origins.get(eid, [])
-                sources = [s for s in prior_sources if (s["path"], s["anchor"]) != key] + [source]
+                sources = merge_origin(prior_sources, source)
                 payload = dict(agent_sources=sources)
                 related = headings.get(heading, set()) - {eid} if heading else set()
                 if previous:

@@ -859,7 +859,12 @@ class MemoryFlow:
     def _evidence_review_reason(self, entry, checked=None):
         if entry["stage"] != "active":
             return None
-        for item in _evidence_files(entry.get("evidence")):
+        # Manual intake verifies an OR-set of explicitly selected sources at submission.
+        # Never reopen those paths during ordinary queries (folder access may have ended).
+        evidence = entry.get("evidence")
+        if isinstance(evidence, dict) and evidence.get("intake_sources_v1") == 0:
+            return "intake_sources_unavailable"
+        for item in _evidence_files(evidence):
             rel = item.get("path")
             expected = item.get("sha256")
             if not isinstance(rel, str) or not rel.strip():
