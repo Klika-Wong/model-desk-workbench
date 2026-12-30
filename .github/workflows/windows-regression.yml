@@ -1,0 +1,55 @@
+name: Windows offline regression
+on:
+  push:
+    branches: [codex/windows-regression-preview6]
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: windows-latest
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        revision: [0d0cf2155aa7b99f7be5e3b4b1a4b61e66a7245c]
+        group: [core-0, core-1, core-2, core-3, core-4, integration]
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      QT_QPA_PLATFORM: offscreen
+      QTWEBENGINE_CHROMIUM_FLAGS: --disable-gpu
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.revision }}
+          path: suite
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install pinned dependencies
+        working-directory: suite
+        run: |
+          python -m venv .runtime/venv
+          .runtime/venv/Scripts/python.exe -m pip install -q -r .runtime/requirements.lock
+      - name: Test isolated modules
+        working-directory: suite
+        run: .runtime/venv/Scripts/python.exe ../windows_suite.py ${{ matrix.group }}
+      - name: Frontend contracts and rebuild
+        if: always() && matrix.group == 'integration'
+        working-directory: suite/应用/前端v6
+        run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git add --force -A -- dist
+          git diff --cached --exit-code --stat HEAD -- dist
