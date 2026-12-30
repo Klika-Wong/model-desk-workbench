@@ -1,0 +1,59 @@
+name: Windows isolated public release checks
+on:
+  push:
+    branches: [codex/windows-qa-preview2]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 28
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dbfcab7b098eefa921bfa55985ef7d1aacd16358
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Windows runtime from the lock
+        run: |
+          python -m venv .runtime/venv
+          .runtime/venv/Scripts/python.exe -m pip install -r .runtime/requirements.lock
+      - name: Run public V6 backend
+        run: .runtime/venv/Scripts/python.exe -m unittest discover -s 应用/协作核心 -p test_v6_backend.py -v
+      - name: Check continuation through independent stdio processes
+        if: success() || failure()
+        run: |
+          .runtime/venv/Scripts/python.exe -B -X utf8 工具/接续验收/verify_stdio.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .runtime/venv/Scripts/python.exe -m unittest discover -s 应用/协作核心 -p test_native*.py -v
+      - name: Check desktop fixtures
+        if: success() || failure()
+        run: |
+          $env:PYTHONPATH=(Resolve-Path 应用/协作核心).Path
+          .runtime/venv/Scripts/python.exe -m unittest discover -s 应用/桌面程序 -v
+      - name: Check tray fixtures
+        if: success() || failure()
+        run: .runtime/venv/Scripts/python.exe -m unittest discover -s 应用/前端v6/tests -p test_usage_tray_hidden.py -v
+      - name: Verify frontend tests and build from public tree
+        if: success() || failure()
+        working-directory: 应用/前端v6
+        run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git add --force -A -- dist
+          git diff --cached --exit-code --stat HEAD -- dist
+
+
