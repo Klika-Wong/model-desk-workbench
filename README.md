@@ -65,6 +65,25 @@ cd model-desk-workbench
 
 **管理本机凭据与历史。** 在 **模型用量与网关 → 网关与代理 → 客户端 API Key** 选择 Gemini CLI 或 Claude Code，再选择已有来源或手动绑定。手动密钥由 Windows 随当前用户加密。打开 **工作台设置 → 历史与缓存** 可以查看各任务的缓存读写，预览过期记录，并为当前项目设置仅手动清理、每三个月清理、自定义天数或永不清理。
 
+## macOS 实验性启动
+
+在 macOS 14 或更新版本上使用带 SQLite FTS5 的 Python 3.12 或 3.13。将项目放进可写目录，保留自带的前端。先用轻量安装在临时项目中检查回环服务、前端资源、认证和退出。此检查不启动 Qt 或模型。也会用真实 stdio 客户端检查工作台自带的 `personal-workbench` 连接器和项目绑定。
+
+```sh
+python3 -m venv .runtime/venv
+.runtime/venv/bin/python -m pip install -c .runtime/requirements.lock mcp httpx starlette sse-starlette uvicorn psutil
+./start-workbench.command --check
+```
+
+需要桌面窗口时再安装 Qt 和其他完整依赖。安装后可继续运行启动脚本。
+
+```sh
+.runtime/venv/bin/python -m pip install -r .runtime/requirements.lock
+./start-workbench.command
+```
+
+**验证范围** 已在 Apple Silicon 上验证 V6 后端和内置前端文件加载。Qt 窗口、托盘与 Intel Mac 仍待实测。工作台会在项目目录创建本地数据。首次派发前请在网络设置中核对代理，默认本机端口为 7897。普通终端需单独安装 `pwsh`。Windows 桌面对话票据、自动登记 Claude Code、WorkBuddy 网关、Magpie、DPAPI 手动密钥、隔离 CMD 和 Windows Job 资源限额在 Mac 上不可用。请勿依赖这些功能执行需要隔离或强制限额的任务。
+
 ## 使用与开发文档
 
 - [工作台功能与目录](应用/文档/工作台功能与目录.md)涵盖界面入口、项目 SQLite 数据位置和性能基准。

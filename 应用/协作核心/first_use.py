@@ -5,6 +5,7 @@ import json
 import os
 import re
 from pathlib import Path
+import shlex
 import shutil
 import sys
 from uuid import uuid4
@@ -39,7 +40,11 @@ def network_state():
     defaults = dict(mode="local", port=7897, gateway=False)
     try:
         record = json.loads((root / "network.json").read_text(encoding="utf-8-sig"))
-        return validated_network(**record), ""
+        settings = validated_network(**record)
+        # A profile copied from Windows must not start the gateway on another OS.
+        if os.name != "nt" and settings["gateway"]:
+            return dict(settings, gateway=False), "WorkBuddy 模型网关仅支持 Windows，已在本机停用。"
+        return settings, ""
     except FileNotFoundError:
         return defaults, ""
     except (OSError, ValueError, TypeError):
@@ -205,14 +210,23 @@ def inventory(project):
 
 
 def guidance(project, names):
+    windows = os.name == "nt"
+    python = Path(sys.executable)
+    if windows and python.name.lower() == "pythonw.exe":
+        python = python.with_name("python.exe")
+
     def quote(path):
-        return "'" + str(path).replace("'", "''") + "'"
-    cmd = "& " + quote(Path(sys.executable).with_name("python.exe")) + " -X utf8 " + quote(Path(__file__).resolve()) + " --project " + quote(project)
-    return ("请帮我接入这个工作台项目。先执行以下 PowerShell 命令查看本机路径和来源清单：\n"
-            + cmd + " inspect\n已发现或已登记的工具：" + ("、".join(names) or "无") +
-            "。\n核对目标项目后，执行：\n" + cmd + " connect\n"
+        if windows:
+            return "'" + str(path).replace("'", "''") + "'"
+        return shlex.quote(str(path))
+
+    shell = "PowerShell" if windows else "POSIX Shell"
+    tools = "已发现或已登记的工具有 " + "、".join(names) if names else "尚未发现或登记工具"
+    cmd = ("& " if windows else "") + quote(python) + " -X utf8 " + quote(Path(__file__).resolve()) + " --project " + quote(project)
+    return (f"请帮我接入这个工作台项目。先用 {shell} 命令查看本机路径和来源清单。\n"
+            + cmd + " inspect\n" + tools + "。\n核对目标项目后执行以下命令。\n" + cmd + " connect\n"
             "对未识别的工具，用 register --help 查看登记方法。保留已有同名配置并报告冲突。"
-            "对于支持本地 stdio MCP 的其他客户端，按该客户端文档接入本项目。程序为 " + quote(Path(sys.executable).with_name("python.exe")) +
+            "对于支持本地 stdio MCP 的其他客户端，按该客户端文档接入本项目。程序为 " + quote(python) +
             "，参数依次为 " + quote(Path(__file__).with_name("project_connector.py")) + "、--project、" + quote(project) +
             "、serve、--agent、客户端标识。随后重载 MCP，调用 workbench_project_brief 并回报项目目录。记忆由我在设置中勾选导入。")
 

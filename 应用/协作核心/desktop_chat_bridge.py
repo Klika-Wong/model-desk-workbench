@@ -100,6 +100,8 @@ def instance_proof(key, challenge, client_port):
 
 
 def request(project, action, data):
+    if os.name != "nt":
+        raise ValueError("桌面对话发现仅支持 Windows。")
     import pywintypes
     import win32crypt
     try:

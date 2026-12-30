@@ -21,6 +21,8 @@ import sqlite3
 import subprocess
 import uuid
 
+from system_paths import normalize_system_prefix
+
 MEMORY_DIR_NAME = ".workbench-memory"
 DEFAULT_SETTINGS = {
     "retention_days": 30,
@@ -89,6 +91,7 @@ def _parse_dt(value):
 def _unlinked(path):
     """拒绝路径自身或任意父级上的 symlink / junction。"""
     try:
+        path = normalize_system_prefix(path)
         parts = (path, *path.parents)
     except (OSError, RuntimeError) as exc:
         raise MemoryFlowError(f"cannot inspect path: {path}") from exc
@@ -856,7 +859,12 @@ class MemoryFlow:
     def _evidence_review_reason(self, entry, checked=None):
         if entry["stage"] != "active":
             return None
-        for item in _evidence_files(entry.get("evidence")):
+        # Manual intake verifies an OR-set of explicitly selected sources at submission.
+        # Never reopen those paths during ordinary queries (folder access may have ended).
+        evidence = entry.get("evidence")
+        if isinstance(evidence, dict) and evidence.get("intake_sources_v1") == 0:
+            return "intake_sources_unavailable"
+        for item in _evidence_files(evidence):
             rel = item.get("path")
             expected = item.get("sha256")
             if not isinstance(rel, str) or not rel.strip():

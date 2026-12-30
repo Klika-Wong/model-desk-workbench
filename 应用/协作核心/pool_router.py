@@ -36,6 +36,7 @@ No credential is read, stored or returned by this module.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import logging
 import uuid
 
 from dispatch_policy import evaluate_dispatch
@@ -278,7 +279,23 @@ def route_with_failover(project_root, *, host: str, model: str,
                         allow_failover: bool = False, execute,
                         max_attempts: int = 3,
                         logical_call_id: str | None = None,
-                        gate=None, pool=None) -> dict:
+                        gate=None, pool=None, shadow=None) -> dict:
+    """Run the existing gate and failover unchanged. Optionally audit the terminal choice."""
+    result = _run_route(project_root, host=host, model=model, effort=effort, account_ref=account_ref,
+                        allow_failover=allow_failover, execute=execute, max_attempts=max_attempts,
+                        logical_call_id=logical_call_id, gate=gate, pool=pool)
+    if shadow is not None:
+        try:
+            from shadow_router import audit
+            audit(result, **shadow)
+        except Exception:
+            # An audit failure after dispatch must never prompt the caller to retry.
+            logging.getLogger(__name__).warning("Shadow recommendation unavailable")
+    return result
+
+
+def _run_route(project_root, *, host, model, effort, account_ref, allow_failover, execute,
+               max_attempts, logical_call_id, gate, pool):
     """Execute one logical call across authorized pool candidates.
 
     ``execute`` receives a selection dict ``{"host", "model", "effort",

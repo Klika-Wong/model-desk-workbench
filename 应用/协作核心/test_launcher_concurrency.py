@@ -53,16 +53,18 @@ class LauncherTest(unittest.TestCase):
                 self.assertLess(time.monotonic() - started, .5)
 
     def test_failed_attempt_cannot_use_other_instances_binding(self):
-        import win32event
         identity = "Local\\WorkbenchTest-" + uuid.uuid4().hex
-        event = win32event.CreateEvent(None, True, True, identity + "-bound")
-        try:
-            with subprocess.Popen([sys.executable, "-c", "raise SystemExit(2)"]) as process:
-                process.wait(5)
-                with patch.object(gateway, "_event_prefix", return_value=identity):
-                    self.assertIn("占用", gateway.wait_for_gateway_binding(process))
-        finally:
-            event.Close()
+        if os.name == "nt":
+            import win32event
+            event = win32event.CreateEvent(None, True, True, identity + "-bound")
+            self.addCleanup(event.Close)
+        else:
+            # Simulate an existing owner's event. The failed process is real.
+            self.enterContext(patch.object(gateway, "gateway_binding_exists", return_value=True))
+        with subprocess.Popen([sys.executable, "-c", "raise SystemExit(2)"]) as process:
+            process.wait(5)
+            with patch.object(gateway, "_event_prefix", return_value=identity):
+                self.assertIn("占用", gateway.wait_for_gateway_binding(process))
 
     def test_two_desktop_entries_restore_one_window(self):
         with tempfile.TemporaryDirectory() as directory:

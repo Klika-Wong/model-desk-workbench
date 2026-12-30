@@ -13,6 +13,8 @@ import threading
 import time
 import uuid
 
+from codex_retry import CatalogRejection, catalog_error, diagnostic, rejected
+
 _lock = threading.Lock()
 _idle = None
 _busy = False
@@ -143,6 +145,8 @@ class Worker:
             e=self.receive()
             if e.get("id")==self.serial:
                 if "error" in e:
+                    if method in ("thread/start", "turn/start") and catalog_error(e["error"]):
+                        raise CatalogRejection
                     raise RuntimeError("Codex 未确认 "+method)
                 return e["result"]
             if e.get("method") in ("turn/started","turn/completed","error"):
@@ -187,6 +191,8 @@ class Worker:
             p=event.get("params") or {}
             if p.get("threadId",self.ident)!=self.ident:
                 raise RuntimeError("Codex 线程不匹配")
+            if name == "error" and p.get("turnId") == tid and catalog_error(p.get("error")):
+                raise CatalogRejection
             if guard.app_event(name, p, tid):
                 stalled=True
                 break
@@ -194,6 +200,8 @@ class Worker:
                 if p["turn"]["id"]!=tid:
                     raise RuntimeError("Codex 轮次不匹配")
                 if name=="turn/completed":
+                    if catalog_error(p["turn"].get("error")):
+                        raise CatalogRejection
                     if p["turn"]["status"]!="completed" or p["turn"].get("error"):
                         raise RuntimeError("Codex 未正常完成")
                     break
@@ -237,7 +245,8 @@ class Worker:
         usage=codex_turn_usage(counters,self.total) if self.total else counters
         self.total=total
         self.stamp=_stamp(self.log) if self.log else None
-        return dict(ok=True,output="".join(answer),usage=usage,cancelled=False,stderr="",error="")
+        return dict(ok=True,output="".join(answer),usage=usage,cancelled=False,stderr="",error="",
+                    cli_status=dict(diagnostic(model), invocation="succeeded"))
 
 
 def _stamp(path):
@@ -312,6 +321,8 @@ def chat(exe,cwd,env,config,model,effort,resume,prompt,emit,cancel,bind,dispatch
                     page = worker.rpc("mcpServerStatus/list", dict(threadId=worker.ident, limit=32))
                     if isinstance(page, dict):
                         prompt = _read_hint(page, servers[0], prompt) + prompt
+            except CatalogRejection:
+                return rejected(model)
             except InterruptedError:
                 raise
             except (OSError,RuntimeError,KeyError,TypeError,ValueError):
@@ -328,7 +339,10 @@ def chat(exe,cwd,env,config,model,effort,resume,prompt,emit,cancel,bind,dispatch
         bind(worker.ident)
         worker.check()
         dispatch()
-        result=worker.run(prompt,model,effort,emit,tool,handoff)
+        try:
+            result=worker.run(prompt,model,effort,emit,tool,handoff)
+        except CatalogRejection:
+            return rejected(model)
         if (worker.total and not cancel.is_set() and all(
                 type(worker.total.get(k)) is int for k in ("input_tokens","output_tokens","cache_read_tokens"))):
             worker.cancel=None

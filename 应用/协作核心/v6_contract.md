@@ -1,6 +1,14 @@
 # 个人中台 V6 统一架构与前后端冻结契约
 
 
+### macOS 上的 V6 桌面服务
+
+非 Windows 系统仍使用 `127.0.0.1`、随机端口和独立会话 nonce。即使窗口请求 `desktop_chat=True`，也不发布 Windows 桌面对话票据或启动托管网关。导入的网关开关在读取时按关闭返回，并附提示。保存代理且 `gateway=false` 可用，启用网关、保存手动密钥、请求 Magpie 兼容服务或切换相应线路会返回 HTTP 400 并说明平台限制。缺少 PowerShell 时终端请求失败，隔离 CMD 不回退到普通终端。
+
+非 Windows 上的 `personal-workbench` 连接器将 `workbuddy_gateway.state` 标为 `unsupported_platform`，省略 WorkBuddy 和 Magpie 工具指针。工具目录不含这两组及 `workbench_antigravity`。`workbench_status` 返回 `conversation_wakeup=false`，`model_switch=manual`。
+
+macOS 首次接入向导使用 POSIX Shell 和当前 Python 解释器。命令行 `connect` 与 `POST memory/setup` 将 Claude Code 自动登记结果标为 `unsupported_platform`，不查找 Windows 客户端或修改其个人配置。新增的项目指南省略依赖桌面授权的工具。`GET network/antigravity/models` 和 `GET network/client-models` 均在查询 Magpie 前返回 HTTP 400。
+
 ### Codex连接与首轮上下文
 
 WORKBENCH_CODEX_RETRY_GUARD 默认 0。设为 1 时，Codex 只读、无执行预算的项目对话在同一轮连续收到至少 3 次连接重试通知，且从首次起已满 90 秒时，在该次重试通知处停止等待。收到有效输出或工具进展即重新计数。无重试通知的长推理仍按原上限等待。支持复用进程及无工作台 MCP 的 exec 路径。中断标记为结果未知，先核对原生会话，不补发。
@@ -447,7 +455,7 @@ MCP workbench_antigravity 的 ask、prompt、state 与 agy/agent 的 prompt、st
 
 ## Gemini终端
 
-POST gemini/open 接收 project，必须等于桌面当前选中的绝对路径。成功返回 project 和 pid。Antigravity 原生 MCP 服务只为已挂载项目提供 open_gemini_cli。
+POST gemini/open 接收 project，必须等于桌面当前选中的绝对路径。成功返回 project 和 pid。Antigravity 原生 MCP 服务只为已挂载项目提供 open_gemini_cli。交互窗口仅支持 Windows，其他平台在查找程序和读取绑定凭据前返回不支持提示。
 
 ## 本机今日用量
 
@@ -458,6 +466,8 @@ GET usage/companies/today 按 UTC+8 返回可读取的本机调用。companies �
 V6 桌面设置按当前 Windows 用户保存开关。开启时后台读取本机诊断，工作台 Codex 阶段在新进程启动前核对冷却期。桌面按需启动用户选择的 Antigravity 程序并核对窗口。检测启用时，底栏提供最近报错入口，合并 Codex 最近 24 小时的 429 和本次桌面会话检测到的异常，按时间倒序展示最多 20 条。
 
 ### 项目模型与本机运行
+
+macOS 使用 psutil 的系统可用内存估值和工作台既有分档，压力反映工作台的剩余容量阈值。进程树内存按 RSS 求和，无法提供 Windows 专用提交量时返回 private_mb=null、partial=true。缺少采样支持时保留 unknown 压力和原刷新策略。
 
 GET machine/policy 只读取系统压力，返回 pressure、profile、sample_interval_ms、poll_multiplier。界面可见时每 30 秒刷新。balanced、economy、constrained 对应 3000/5000/10000 毫秒和 1/2/4 倍非关键刷新间隔。恢复需越过阈值 15% 且连续两次满足条件。
 
@@ -481,6 +491,8 @@ GET memory/merge-public?project= 返回只读来源对照 review（文件、相�
 项目记忆优先开关：POST memory/priority，字段 project、enabled，回执 enabled。配置读取见 memory/setup 的 priority。 enabled / priority 仅在 AGENTS.md、CLAUDE.md、GEMINI.md 三个托管指引均有效时为 true；新增 priority_status（enabled、state、clients），state 为 enabled / partial / disabled，clients 按文件名给出 enabled / disabled / needs_review。链接、不可读和非普通文件指引仅报告 needs_review，不阻断连接查询，修改仍拒绝。旧前端仍只展示布尔值，不新增部分开启指示；部分开启可重新启用补齐缺失指引，也可通过 API 明确关闭，已编辑或不安全指引需先核对。MCP workbench_connection 每次查询当前状态（project_memory_priority、project_memory_priority_status），project_memory_priority_reconnect_required 为 true 时表示启动指引与当前全局开关不同，应重新连接；这不会撤回模型已读取的上下文。
 
 ## 项目 MCP 管理
+在 POSIX 系统，带有 pyvenv.cfg 的 Python 虚拟环境通过 bin/python 或带版本号的同名符号链接启动时，保留该入口，登记时记录解释器实际路径，连接前重新核对。环境标记缺失或解释器指向改变时停止连接。该内部记录不进入 GET 响应。
+
 GET workspace/mcp 返回当前项目的 servers、hosts 及最近 50 条 calls。POST 必须携带当前 project、name 和 action。add 传 kind=stdio（command 绝对路径及 args 数组）或 http（url），env 只接收变量名数组，HTTP 可指定一个 Bearer 来源。发现工具后默认停用。test、grant、delete 需附最新 revision。grant 传 enabled、hosts、allowed，授权仅适用于本项目。test 重新发现时移除已消失或只读标记变化的授权。每次更新使旧中继失效。每项目保存最近 500 条调用元数据，不保存参数、输出或凭据。项目对话按授权工具调用，V6 只读阶段额外校验 readOnlyHint，限定输入和进程隔离不注入。常驻 ACP 连接修改授权后需重连。
 
 save_value 和 clear_value 使用当前 revision 和 variable，仅限登记过的环境变量名。save_value 接收 value 后使用 Windows DPAPI 加密，按当前用户、项目、服务与变量隔离。响应只返回 saved 与 missing 名称列表。清除本地值后回到系统环境变量。已连接的中继需重连。
@@ -637,3 +649,59 @@ Qt 匿名配置启动时将 HTTP 缓存上限限制在均衡 8、节省 4、受�
 - RoomPort.dock 是可选群聊挂载元素。reveal 展开群聊，preview 仅报告目录供对话切换时校验，standard 与 setStandard 只控制本地全身图集选择，默认标准版。未提供时仍支持独立场景。独立群聊仅取当前目录的 snapshot，项目对话沿用原有写入和权限流程。消息和动作不创建模型调用。
 - RoomPort.settings 可选。settingsForRooms 对已载入的 bootstrap.hosts 和 pool.entries 做字段筛选，仅保留已启用项的 host、hostLabel、model、defaultEffort、efforts。readBinding(worker, settings, override, standard) 按执行端与完整型号唯一匹配。effort 为记录的档位或 null，defaultEffort 为配置值或 null，二者互不回填。返回 face、source、sheet、frames、grid、scene。自定义形象不改执行设置。
 - 静态文件 cabin/rig.json 采用 schema 1，坐标从左上起算。roles 下按角色名索引。body 含格子大小和底边，poses 含 WebP 尺寸、pivot、pin 和 flip。registration(face, job, right) 将脚底或轮椅接地点映射到 182 × 198 角色容器的 (91,195)，按相同变换计算道具位置。伙伴图集使用独立的 partners.pivots。仅标准版按需读取补绘单帧。未增加派发入口。
+
+### Offline cost accounting
+
+Python callers can pass a PriceCatalog to CallLedger and set billing_plan on begin. Supply recorded_at for historical data. An optional rate declares a separately billed meter and requires a measured count. Supplying a positive count without its rate leaves the estimate unknown. Rates and amounts use decimal strings. The price snapshot includes source, verification date, unit in tokens and native overlap rules. import_native requires one stable provider request ID per physical attempt. Keep the same account_alias across imports. Set session_id for session-local Codex meter events and AntiGravity step indexes. All other provider IDs are account-wide. A conflicting replay is rejected. The normalized company_usage path expects inclusive totals. Recalculation uses the stored snapshot, including after a catalog edit. task_costs returns known subtotals by category and unit with unknown counts. No UI, dispatch or network changes.
+
+### Handoff usage imports
+
+CallLedger.import_handoff accepts the decoded JSON of a complete hl usage --approval or --run export, or a team-status export. Supply a monotonic snapshot revision when team.revision is absent. Conflicting usage at one revision fails atomically. The connector database already scopes receipts by project. Within it, each kind uses (run, revision, agent), reserving the empty agent for the task total. hl 0.5.0 does not publish per-turn provider counts. benefits.ledger.task_receipts pairs an explicitly selected run with task costs without adding overlapping measures. Only the newest usage snapshot contributes to the displayed counters. Team statuses can advance, with no replay of actions or retention of answers and board content.
+
+### Optional recommendation audit
+
+Both the single-run failover path and V6 runner call pool_router.route_with_failover. The latter supplies its own project gate and pool. These dispatch paths remain unchanged by default. A Python integration may supply a shadow dictionary containing task, entries, checks, observations, catalog, at, optional override and a local sink callable. Entries follow the model pool shape. Capabilities declare ready, version, tasks, tools, effort_options and billing_plan. Checks keyed by (entry ID, effort) carry current gate allowance, permissions, exact candidate identity, ResourceSample and latency_ms. The caller verifies scope, freshness and native quota units. Native window percentages from account_limits alone cannot establish sufficient capacity. No additional probes run. shadow_router.recommend is pure and audit emits only the comparison. Missing evidence leads to abstention. An audit error does not alter any completed dispatch or trigger a retry.
+
+### Deterministic local steps
+
+dispatch_policy.step_route consumes a structured operation. choose_plan compares validated plans for one scope and unit. Its cost excludes handoff, which uses an explicit per-token rate. Any separately measured handoff time is added to latency. An unverified, slower, missing or costlier comparison retains a single step. executor_bridge.run_local_step requires a current task claim and a trusted, argument-free callable registered for the exact project, task and immutable Step. The host owns program isolation, authorization, data movement and acceptance checks. Only local dependencies with successful receipts can unlock another local step. The controller retains evidence locally and never auto-forwards it. A durable reservation precedes execution. Reusing the same task and step ID is refused even after a restart, failure or uncertain outcome. No dispatch or review permissions change.
+
+## 原生会话核验
+
+`POST history/native-session` 只处理当前项目，要求 project、source、session 和 action。服务启动时通过 native_sessions 注入 native_sessions.Host，未接入时返回 api=unsupported。仅可信宿主的 authorize(target, action) 可授予精确项目、来源、会话、归档范围与动作的权限，正文、环境和请求参数都不能授权。适配器自行限制 RPC 时长，不传递原始错误或日志。
+
+source=codex 时，action=sync 对已核对的活跃根线程同步分区，check 仅查询（archived 可选布尔值）。codex_rpc(method, params) 对应已连接的 App Server，desktop_sections() 单独返回桌面可见的分区 ID 列表。响应 api 为 ok、unknown、unsupported 或 denied，member 为 verified 或 unknown，desktop 为 visible、pending_refresh、unsupported 或 unknown。archive_state 只在成员核验后指示 active 或 archived。归档及恢复由客户端自行操作。分区 ID 在工作台 v6_kv 按规范项目目录和宿主保存，创建回执丢失时保留 pending 并禁止自动重建。先在客户端确认后再由维护者核对映射。禁止从同名分区推断归属。
+
+codex_rpc 返回解包后的结果对象，thread/section/move 成功时返回空对象。非空移动回执或带错误的响应保持未知。线程查询需唯一且无下一页，移动前后核对 id、cwd、sessionId、projectId（可空）、threadSource 与 source。
+
+### 原生问答回溯
+
+`POST history/native-session` 的 action=read 要求独立授权。start 从 0 计原始轮次，limit 默认为 20，范围为 1 至 20。Codex 使用已授权的 thread/list 按 ID 和目录核验 user 或 agent_created_thread 根会话，经 thread/turns/list 依次读取 full 项，再次核验身份和授权。不支持时不给原始文件兜底。turns 只含 index、question、answer。仅保留完整、单义、无审核遮挡的 userMessage 文本和 final_answer，回复总文本上限 192 KiB。skipped 记录省略轮数，next_start 为空时结束。api=unavailable 时查看 reason，不能把缺失回答当作任务成功。
+
+核验期间来源字段或项目归属变化，或最后一次授权核对失败时，丢弃本次结果。轮次、提问、提问文本块或最终回答包含审核遮挡时，整轮计入 skipped。
+
+### 分组归档
+
+`POST history/native-session` 传 project 和 action=inventory。仅从 Host.archive_targets(project) 接收最多 32 条已登记的 Target。sessions 显示已授权状态，active 只保留核实活跃的会话。source=workbuddy 的单条 check 或 read 另传 session、group 和 task。归档、恢复均由原生客户端执行。兼容性入口不修改客户端数据库。
+
+Host.archive_lookup(target) 应返回完整、精确匹配的元数据列表。仅接受唯一的 source、cwd、sessionId、groupId、taskId 与指定目标一致，root 为 true 且 archived 为布尔值的记录。不存在、重复或归属不明时返回 unknown，不能从活跃列表缺失推断已归档。宿主需单独确认归档状态权限。Host.archive_turns(target, start, limit) 只在单条 read 获授权后调用，返回同一元数据加 start、more（布尔值）、turns。宿主将公开完成轮次投影到与原生问答回溯相同的 typed items，禁止拼接工具输出。返回前再次核验授权和归属。未接入时保留未知状态。
+
+成功的单条 read 也返回 archive_state。两次元数据核验和正文回执必须一致且无错误。否则丢弃问答并保持 unknown。
+
+### Antigravity 归档来源
+
+source=antigravity-cli 和 antigravity-desktop 各自核验项目与会话，不传 group 或 task。沿用归档核验和问答接口，元数据必须提供 source、cwd、sessionId、root 和 archived。服务端不根据一个来源推断另一来源。桌面全部视图把没有核验的来源标记为未知，仅活跃视图排除未知与已归档行。同来源身份候选不唯一时停止该会话读取。宿主适配器不可由 project 或 session 拼接任意文件路径。
+
+### Codex 归档按 ID 回溯
+
+仅 thread/list 的精确 ID、cwd、当前账号和 archived 条件全部核对后才能获取该线程的公开问答。默认活动查询空缺时，仅在具备单独 check 权限后核对该 ID 的归档元数据，不派发归档正文查询。返回 reason=archived、not_authorized 或 source_missing。显式 archived=true 的 read 必须另行获准，归档范围错误或中途变更时不返回正文。查询不更新工作台数据库和读取游标。
+
+### Codex CLI 型号可用性
+
+StreamingExecutor 的 Codex 结果可带 cli_status。使用 `codex_retry.diagnostic(model, cli_catalog, receipt)` 对照同一 CLI 的 model/list 页面和执行结果中的 cli_status。catalog_visible 为 true、false 或 null（缺目录或页未完）。invocation 为 untested、succeeded、rejected 或 unknown，仅匹配 source=codex-cli 且型号一致的回执。函数不主动发起模型请求或持久化提示和诊断文本。遇明确的型号拒绝，返回 retryable=false、ok=false、空 output 和固定提示，保持请求型号；不得退回其他传输重试。不把回答中提及的错误码当成失败。
+
+仅核对错误回执、完成事件自带的 error 和标为错误的标准错误输出。嵌套 details 与 JSON 格式的 data.body 可携带拒绝原因。调试文字不构成拒绝。完成事件同时报告其他错误时，invocation 保持 unknown，丢弃本轮回答。
+
+## 离线核验边界
+
+目录导入在非 POSIX 系统上返回 available=false、reason=unsupported_platform。离线接续 check_chain 仅在方向列表非空、逐项匹配且无多余回执时返回 passed=true。native_verified 仍为 0。原生服务端轮次读取模块为 native_server_turns。

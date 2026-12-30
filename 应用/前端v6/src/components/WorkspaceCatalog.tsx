@@ -31,11 +31,14 @@ function Pages({offset,total,change}:{offset:number;total:number;change:(n:numbe
     <button disabled={offset+50>=total} onClick={()=>change(offset+50)}>{t('下一页')}</button></div>;
 }
 
+declare const __CREATIVE_EXERCISE__: string;
+
 export default function WorkspaceCatalog({openMemory}:{openMemory:()=>void}) {
   const [input,setInput]=useState(''), [query,setQuery]=useState(''), [revision,refresh]=useState(0);
   const [source,setSource]=useState(''), [group,setGroup]=useState('');
   const [fo,setFo]=useState(0), [mo,setMo]=useState(0), [message,setMessage]=useState('');
   const [id,setId]=useState('');
+  const [creative,setCreative]=useState(false);
   const [asking,setAsking]=useState(false);
   const [sources,setSources]=useState<Partial<Record<EvidenceRole,ChosenSource>>>({});
   function sourceButtons(item:ReferenceItem) {
@@ -62,6 +65,10 @@ export default function WorkspaceCatalog({openMemory}:{openMemory:()=>void}) {
     setQuery(value.trim());setFo(0);setMo(0);setId('');setMessage('');refresh(n=>n+1);
   }
   return <section className="hub-document catalog">
+    <button aria-expanded={creative} onClick={()=>setCreative(!creative)}>{t('创作交接 · 虚构练习')}</button>
+    {creative && <iframe title={t('创作交接 · 虚构练习')} sandbox="allow-scripts" srcDoc={__CREATIVE_EXERCISE__}
+      allow="clipboard-read 'none'; clipboard-write 'none'" referrerPolicy="no-referrer"
+      style={{display:'block',width:'100%',height:'72vh',border:0}}/>}
     <button aria-expanded={asking} onClick={()=>setAsking(!asking)}>{t('依据资料提问')}</button>
     {asking && <EvidenceQuestion sources={sources} clear={role=>setSources(prev=>({...prev,[role]:undefined}))}/>}
     <form className="row wrap" onSubmit={e=>{e.preventDefault();search(input);}}>

@@ -1,0 +1,52 @@
+name: macOS acceptance
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  acceptance:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the documented headless environment
+        run: |
+          python -m venv .runtime/venv
+          .runtime/venv/bin/python -m pip install -c .runtime/requirements.lock mcp httpx starlette sse-starlette uvicorn psutil
+      - name: Check the launcher, local server, project paths and MCP
+        run: ./start-workbench.command --check
+      - name: Verify offline handoff and POSIX directory handling
+        if: success() || failure()
+        run: |
+          .runtime/venv/bin/python -m unittest discover -s 工具/接续验收 -v
+          .runtime/venv/bin/python -m unittest discover -s 应用/协作核心 -p test_folder_intake.py -v
+      - name: Verify sandbox exit and timeout with an inherited output pipe
+        if: success() || failure()
+        run: |
+          .runtime/venv/bin/python - <<'PY'
+          from pathlib import Path
+          import os, runpy, tempfile
+          run = runpy.run_path("工具/项目维护/macos_offline.py")["run"]
+          with tempfile.TemporaryDirectory() as folder:
+              root = Path(folder).resolve()
+              os.mkfifo(root / "wait")
+              for script, expected in [
+                  ("exit 0", 0),
+                  ("exit 7", 7),
+                  ("(read line < wait) & exit 0", 124),
+              ]:
+                  result, _ = run(["/bin/sh", "-c", script], root, root)
+                  print(result, flush=True)
+                  assert result["code"] == expected
+                  if expected == 124:
+                      assert result["limit"] == "timeout"
+          PY

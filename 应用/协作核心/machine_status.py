@@ -1,4 +1,4 @@
-"""Windows host resources and the installed DeepSeek Harness desktop startup preference."""
+"""Host resources and the installed DeepSeek Harness desktop startup preference."""
 import ctypes
 from ctypes import wintypes
 from functools import lru_cache
@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import threading
 import time
 
@@ -43,6 +44,23 @@ def resources():
             mem.length = ctypes.sizeof(mem)
             if kernel.GlobalMemoryStatusEx(ctypes.byref(mem)):
                 total, used = mem.physical, mem.physical - mem.free
+        elif sys.platform == "darwin":
+            try:
+                import psutil
+            except (ImportError, OSError):
+                pass
+            else:
+                try:
+                    mem = psutil.virtual_memory()
+                    total, used = mem.total, mem.total - mem.available
+                    sample = psutil.cpu_times()
+                    ticks = sum(sample)
+                    if _previous and ticks > _previous[0]:
+                        busy = 1 - (sample.idle - _previous[1]) / (ticks - _previous[0])
+                        cpu = round(max(0, min(100, busy * 100)), 1)
+                    _previous = (ticks, sample.idle)
+                except (OSError, psutil.Error):
+                    _previous = None
         from network_monitor import snapshot
         _sample_time, _sample = now, dict(cpu_percent=cpu, memory_total=total, memory_used=used, **snapshot())
         return _sample

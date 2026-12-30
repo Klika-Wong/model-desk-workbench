@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 
@@ -78,7 +79,7 @@ class TaskBenefitTest(unittest.TestCase):
         with TestClient(app, base_url="http://127.0.0.1") as client:
             client.headers["X-WB-Nonce"] = app.state.auth_nonce
             api = "/api/v6/workspace/"
-            project = dict(project=str(self.root))
+            project = dict(project=str(self.store.project))
             tasks = client.get(api + "cooperative-tasks", params=project).json()["tasks"]
             self.assertEqual(tasks[0]["id"], item["id"])
             url = api + "cooperative-tasks/" + item["id"] + "/benefit"
@@ -238,6 +239,31 @@ class TaskBenefitTest(unittest.TestCase):
             self.assertEqual(self.collector.collect_antigravity()[0], 2)
             self.assertEqual({call.args[2]: call.kwargs["owned_only"] for call in read.call_args_list},
                              {"cross": True, "shared": False})
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS system aliases")
+    def test_mac_antigravity_local_uri_alias_preserves_multiple_workspace_guard(self):
+        import sqlite3
+        from contextlib import closing
+        from unittest.mock import patch
+        self.collector.google_root = self.history
+        directory = self.history / "antigravity-cli"
+        directory.mkdir()
+        virtual = Path("/tmp") / self.root.name / "Case A 目录"
+        physical = Path("/private") / virtual.relative_to("/")
+        local = virtual.as_uri()
+        remote = local.replace("file:///", "file://host/")
+        cases = {"local": [local, physical.as_uri()], "mixed": [local, remote], "remote": [remote],
+                 "query": [local + "?other"], "fragment": [local + "#other"],
+                 "uncertain": [local, None], "invalid": [local + "%FF"],
+                 "traversal": [local + "/%2E%2E/Case%20A%20目录"], "case": [local.replace("Case", "case")],
+                 "encoded_slash": [local.replace("/tmp/", "/tmp%2F")]}
+        with closing(sqlite3.connect(directory / "conversation_summaries.db")) as db, db:
+            db.execute("CREATE TABLE conversation_summaries(conversation_id TEXT PRIMARY KEY,workspace_uris TEXT)")
+            db.executemany("INSERT INTO conversation_summaries VALUES(?,?)",
+                           [(sid, json.dumps(uris)) for sid, uris in cases.items()])
+        with patch.object(self.store, "project", physical):
+            sessions, ambiguous, count = self.collector._agy_sources()
+        self.assertEqual((set(sessions), ambiguous, count), ({"local", "mixed", "uncertain"}, {"mixed", "uncertain"}, 1))
 
     def test_missing_and_zero(self):
         self.native("single", 0, verdict="")

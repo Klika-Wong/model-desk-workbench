@@ -17,6 +17,7 @@ import subprocess
 import sys
 
 import evidence
+from system_paths import normalize_system_prefix
 
 __all__ = [
     "WorkspaceTreeError",
@@ -80,7 +81,7 @@ def _validate_root(root) -> Path:
     raw = os.fspath(root)
     if isinstance(raw, bytes) or not raw or not str(raw).strip():
         raise WorkspaceTreeError("workspace root must be a non-empty text path")
-    candidate = Path(raw).absolute()
+    candidate = normalize_system_prefix(Path(raw).absolute())
     for part in [candidate, *candidate.parents]:
         if _is_link(part):
             raise WorkspaceTreeError("linked workspace root refused")

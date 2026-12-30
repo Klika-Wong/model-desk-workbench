@@ -25,6 +25,7 @@ class StageContextRecoveryTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.ctx = multiprocessing.get_context("spawn")
+        self.writer_signals = []
         save_stage_context(self.root, "goal", "b", selection("1"))
         self.path = self.root / ".workbench" / "stage-context.json"
         self.original = self.path.read_bytes()
@@ -38,8 +39,11 @@ class StageContextRecoveryTests(unittest.TestCase):
         self.assertEqual(process.exitcode, code)
 
     def writer(self, mode, paused=None, release=None):
+        # Retain every writer's semaphores after this helper returns, including simulated crashes.
+        signals = self.ctx.Event(), self.ctx.Event()
+        self.writer_signals.append(signals)
         process = self.ctx.Process(target=write_stage, args=(self.root, "b", selection("2"),
-                                   self.ctx.Event(), self.ctx.Event(), mode, paused, release))
+                                   *signals, mode, paused, release))
         process.start()
         return process
 

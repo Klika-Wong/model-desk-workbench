@@ -135,3 +135,35 @@ server.run()
         calls=center.manage(self.project)["calls"]
         self.assertTrue(any(c["status"]=="completed" for c in calls))
         self.assertNotIn("sample-output",json.dumps(calls))
+
+    def test_interpreter_path_keeps_venv_and_rejects_a_changed_target(self):
+        original = Path(sys.executable)
+        if os.name == "nt":
+            self.assertEqual(center.validate(self.sample)["command"], str(original.resolve()))
+            return
+        env = self.root / "isolated venv"
+        program = env / "bin" / "python3"
+        program.parent.mkdir(parents=True)
+        program.symlink_to(original)
+        data = dict(self.sample, command=str(program))
+        self.assertEqual(center.validate(data)["command"], str(original.resolve()))
+        (env / "pyvenv.cfg").write_text("home = fixture\n", encoding="utf8")
+        entry = center.validate(data)
+        self.assertEqual(entry["command"], str(program))
+        self.assertEqual(entry["command_target"], str(original.resolve()))
+        self.assertNotIn("command_target", center.view(dict(entry, tools=[])))
+
+        async def connect():
+            async with center.connect(entry, "unused"):
+                self.fail("unexpected connection")
+
+        (env / "pyvenv.cfg").unlink()
+        with self.assertRaisesRegex(ValueError, "重新登记"):
+            asyncio.run(connect())
+        (env / "pyvenv.cfg").write_text("home = fixture\n", encoding="utf8")
+        program.unlink()
+        other = env / "other"
+        other.touch()
+        program.symlink_to(other)
+        with self.assertRaisesRegex(ValueError, "重新登记"):
+            asyncio.run(connect())

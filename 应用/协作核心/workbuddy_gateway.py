@@ -18,26 +18,32 @@ from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
-import win32api
-import win32con
-import win32crypt
-import win32event
-import winerror
-import pywintypes
 
 ROOT = Path(__file__).resolve().parents[2]
 PORT = 18779
 BASE = f"http://127.0.0.1:{PORT}"
 MAGPIE = "http://127.0.0.1:3425"
+_WINDOWS_ONLY = "WorkBuddy 本机模型网关仅支持 Windows。"
+
+
+class GatewayUnavailable(ValueError):
+    pass
+
+
+def _require_windows():
+    if os.name != "nt":
+        raise GatewayUnavailable(_WINDOWS_ONLY)
 
 
 def local_settings():
+    _require_windows()
     from win32com.shell import shell, shellcon
     return Path(shell.SHGetFolderPath(0, shellcon.CSIDL_LOCAL_APPDATA, 0, 0)) / "PersonalWorkbench"
 
 
 def relay_key():
     directory = local_settings()
+    import win32crypt
     directory.mkdir(exist_ok=True)
     file = directory / "relay.dpapi"
     if not file.exists():
@@ -62,14 +68,15 @@ def authorize():
 
 
 def upstream():
-    from magpie_offline import require_listener
     base = os.environ.get("WORKBENCH_WORKBUDDY_BASE_URL", "").strip().rstrip("/")
     if base and base != MAGPIE:
         raise ValueError("工作台仅允许固定的本机 Magpie 地址")
+    _require_windows()
     from compatible_endpoint import state
     endpoint = state()
     if endpoint["kind"] == "local":
         return "http://127.0.0.1:" + str(endpoint["port"])
+    from magpie_offline import require_listener
     require_listener()
     return MAGPIE
 
@@ -82,7 +89,10 @@ async def relay(request):
     if request.headers.get("host") != f"127.0.0.1:{PORT}" or request.headers.get("origin"):
         return failure(403, "permission_error", "仅接受本机客户端")
     supplied = request.headers.get("x-api-key") or request.headers.get("authorization", "").removeprefix("Bearer ")
-    expected_key = await run_in_threadpool(relay_key)
+    try:
+        expected_key = await run_in_threadpool(relay_key)
+    except GatewayUnavailable as exc:
+        return failure(503, "api_error", str(exc))
     if not hmac.compare_digest(supplied.encode(), expected_key.encode()):
         return failure(401, "authentication_error", "需要本机网关凭据")
     from first_use import gateway_disabled
@@ -90,9 +100,15 @@ async def relay(request):
         return failure(503, "api_error", "本机模型网关已在设置中关闭")
     if request.url.path == "/workbuddy/desktop-models":
         return JSONResponse(await run_in_threadpool(desktop_models))
+    policy_errors = (ValueError, OSError, subprocess.TimeoutExpired)
+    key_errors = (ValueError, OSError)
+    if os.name == "nt":
+        import pywintypes
+        policy_errors += (pywintypes.com_error,)
+        key_errors += (pywintypes.error,)
     try:
         base = await run_in_threadpool(upstream)
-    except (ValueError, OSError, pywintypes.com_error, subprocess.TimeoutExpired):
+    except policy_errors:
         unavailable = failure(503, "api_error", "仅本机策略未就绪，已停止转发")
         unavailable.headers["x-workbench-state"] = "offline_policy"
         return unavailable
@@ -113,7 +129,7 @@ async def relay(request):
         )
         if key:
             headers["x-api-key"] = key
-    except (ValueError, OSError, pywintypes.error):
+    except key_errors:
         return failure(503, "api_error", "本机上游凭据不可用")
     client = await run_in_threadpool(httpx.AsyncClient, trust_env=False, timeout=httpx.Timeout(180, connect=8))
     try:
@@ -151,11 +167,14 @@ async def relay(request):
 
 
 def magpie_key():
+    _require_windows()
+    import win32crypt
     return win32crypt.CryptUnprotectData((local_settings() / "magpie-key.dpapi").read_bytes(),
                                          None, None, None, 1)[1].decode()
 
 
 def desktop_models():
+    _require_windows()
     picker = Path(__file__).with_name("workbuddy_gui.py")
     venv_python = ROOT / ".runtime/venv/Scripts/python.exe"
     python = str(venv_python) if venv_python.is_file() else sys.executable
@@ -249,6 +268,12 @@ def gateway_exit_notice(code):
 
 
 def gateway_binding_exists():
+    if os.name != "nt":
+        return False  # No Windows named event can exist here.
+    import pywintypes
+    import win32con
+    import win32event
+    import winerror
     try:
         event = win32event.OpenEvent(win32con.SYNCHRONIZE, False, _event_prefix() + "-bound")
     except pywintypes.error as exc:
@@ -276,6 +301,8 @@ def wait_for_gateway_binding(process, timeout=8):
 
 def desktop_gateway_notice():
     with _desktop_lock:
+        if _desktop_process is None and os.name != "nt":
+            return _WINDOWS_ONLY
         code = _desktop_process.poll() if _desktop_process is not None else None
     notice = gateway_exit_notice(code)
     if notice:
@@ -286,6 +313,7 @@ def desktop_gateway_notice():
 
 
 def start_desktop_gateway():
+    _require_windows()
     from task_process import TaskProcess
     global _desktop_process
     with _desktop_lock:
@@ -298,12 +326,17 @@ def start_desktop_gateway():
 
 
 def stop_desktop_gateway(*, owned_only=False):
+    _require_windows()
     if owned_only:
         with _desktop_lock:
             if _desktop_process is not None:
                 _desktop_process.stop_windows_tree()
         return ""
 
+    import pywintypes
+    import win32con
+    import win32event
+    import winerror
     prefix = _event_prefix()
     try:
         stopped = win32event.OpenEvent(win32con.SYNCHRONIZE, False, prefix + "-stopped")
@@ -342,6 +375,7 @@ def _bind_gateway_socket():
 
 
 def serve(*, standalone=False):
+    _require_windows()
     import uvicorn
     app.state.standalone = standalone
     relay_key()
@@ -358,6 +392,9 @@ def serve(*, standalone=False):
             sock.close()
         return
 
+    import win32api
+    import win32event
+    import winerror
     from first_use import network
     prefix = _event_prefix()
     stopped = win32event.CreateEvent(None, True, False, prefix + "-stopped")
@@ -395,6 +432,8 @@ def serve(*, standalone=False):
 
 
 if __name__ == "__main__":
+    if os.name != "nt":
+        sys.exit(_WINDOWS_ONLY)
     if sys.argv[1:] == ["credential"]:
         print(relay_key())
     elif sys.argv[1:] == ["serve"]:

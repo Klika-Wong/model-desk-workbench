@@ -543,6 +543,8 @@ def _send_chat(store,data,cancel,report=None,*,submission=None):
                 on_native_session=binding,resume_id=turn.native,prepared_context=True,
                 on_dispatch=lambda: setattr(turn,"dispatched",True), on_tool=turn.observe_tool,
                 mcp_project=store.project, project_chat=True)
+        if host == "codex" and (result.get("cli_status") or {}).get("invocation") == "rejected":
+            turn.answer = ""
         ok=result.get("ok") and bool(turn.native and turn.answer.strip())
         usage=result.get("usage") or {}
         actual = result.get("actual_model") if ok and host == "gemini" and result.get("model_source") == "native_session" else None

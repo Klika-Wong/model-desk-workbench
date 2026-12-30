@@ -8,6 +8,7 @@ import re
 import unicodedata
 
 from memory_flow import _unlinked
+from system_paths import normalize_system_prefix
 from pool_import import _sensitive_labels
 
 # Only project-scoped notes and project instructions are eligible for discovery.
@@ -23,6 +24,7 @@ LIMIT = 1024 * 1024
 
 
 def discover(project):
+    project = normalize_system_prefix(project)
     sources = []
     from project_memory_priority import block
     route_only = block(True)
@@ -56,13 +58,31 @@ def discover(project):
 def claude_directory(project):
     # Claude encodes project paths into directory names. Distinct paths can collide.
     config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
-    slug = re.sub(r"[^a-zA-Z0-9]", "-", str(project))
+    project = normalize_system_prefix(project)
+    def slug_for(path):
+        return re.sub(r"[^a-zA-Z0-9]", "-", str(path))
+    slug = slug_for(project)
     directory = config / "projects" / slug / "memory"
-    if not directory.is_dir():
+    # Darwin clients may have registered /tmp or /var before the store
+    # expanded it. Consider only a verified OS alias of this exact project.
+    alias = None
+    if project.parts[:3] in (("/", "private", "tmp"), ("/", "private", "var")):
+        short = Path("/", *project.parts[2:])
+        if normalize_system_prefix(short) == project:
+            alias = short
+    if alias is None and not directory.is_dir():
         return None
     registry = config / ".claude.json" if os.environ.get("CLAUDE_CONFIG_DIR") else Path.home() / ".claude.json"
     try:
         projects = json.loads(registry.read_bytes()).get("projects", {})
+        if alias is not None:
+            names = {slug_for(Path(p)) for p in projects if Path(p) in (project, alias)}
+            if len(names) != 1:
+                return None
+            slug = names.pop()
+            directory = config / "projects" / slug / "memory"
+            if not directory.is_dir():
+                return None
         matching = {Path(p).resolve() for p in projects if Path(p).is_absolute() and
                     re.sub(r"[^a-zA-Z0-9]", "-", str(Path(p))).casefold() == slug.casefold()}
         if matching == {project}:
@@ -91,6 +111,11 @@ def sections(path, project):
         if not header or not Path(header).is_absolute() or Path(header).resolve() != project:
             raise ValueError("来源项目已改变")
         content = re.sub(r"\A(?:[a-z_]+:[^\n]*\n)+", "", content)
+    yield from parse_sections(content)
+
+
+def parse_sections(content):
+    """Parse an already authorized, bounded UTF-8 source without discovering files."""
     if set(_sensitive_labels(content)) - {"windows_absolute_path", "unix_absolute_path", "email"} or re.search(r"(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:authorization|password|api[_-]?key|access[_-]?token)\s*[:=]\s*[\"']?[^\s<>*]{6,}", content):
         raise ValueError("来源含疑似凭据")
     from project_memory_priority import block
@@ -115,6 +140,11 @@ def sections(path, project):
                 fence = ""
     if any(s.strip() for s in lines):
         yield heading, first, "\n".join(lines).strip()
+
+
+def merge_origin(origins, source):
+    key = source["path"], source["anchor"]
+    return [s for s in origins if (s["path"], s["anchor"]) != key] + [source]
 
 
 def import_selected(store, selected, *, owner_sources=False):
@@ -169,7 +199,7 @@ def import_selected(store, selected, *, owner_sources=False):
                     continue
                 source = dict(**allowed[relative], heading=heading, anchor=anchor, line=line)
                 prior_sources = origins.get(eid, [])
-                sources = [s for s in prior_sources if (s["path"], s["anchor"]) != key] + [source]
+                sources = merge_origin(prior_sources, source)
                 payload = dict(agent_sources=sources)
                 related = headings.get(heading, set()) - {eid} if heading else set()
                 if previous:

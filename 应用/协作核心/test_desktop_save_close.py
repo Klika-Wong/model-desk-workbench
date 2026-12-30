@@ -11,6 +11,7 @@ def window():
     host = Mock()
     host._closing = False
     host._saving_page = False
+    host._standby.asleep = False
     host._page_saved_for_close = False
     host.server.thread.is_alive.return_value = False
     return host

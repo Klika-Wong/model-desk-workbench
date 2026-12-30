@@ -63,6 +63,20 @@ If the files change after review, refresh the diff and check the new version bef
 
 **Manage local credentials and history.** In **Usage & gateways → Gateways & proxies → Client API keys**, select Gemini CLI or Claude Code and bind an existing source or enter a key. Windows encrypts manually entered keys for the current user. Under **Workbench settings → History and cache**, inspect per-task cache reads and writes, preview expired records, and choose manual cleanup, quarterly cleanup, a custom interval in days, or indefinite retention for the project.
 
+## Experimental macOS startup
+
+Use a writable checkout on macOS 14 or later with Python 3.12 or 3.13 and SQLite FTS5. To test the local V6 service and bundled web assets without Qt or a model account, run the first three commands. The last two install the full desktop dependencies and launch the window.
+
+```sh
+python3 -m venv .runtime/venv
+.runtime/venv/bin/python -m pip install -c .runtime/requirements.lock mcp httpx starlette sse-starlette uvicorn psutil
+./start-workbench.command --check
+.runtime/venv/bin/python -m pip install -r .runtime/requirements.lock
+./start-workbench.command
+```
+
+The backend smoke test ran on Apple Silicon. It also verifies the bundled `personal-workbench` connector over stdio in a temporary directory. Qt window behavior, the tray and Intel Macs still need verification. The app creates local project data. Review the proxy settings before dispatching a task. The default local port is 7897. Ordinary terminal sessions require `pwsh`. Windows desktop chat discovery, automatic Claude Code registration, WorkBuddy gateway, Magpie, manual DPAPI secrets, isolated CMD and Windows Job limits are unavailable. Avoid workloads requiring those isolation or resource guarantees.
+
 ## Documentation
 
 - [Feature and directory guide (Chinese)](应用/文档/工作台功能与目录.md) covers UI entry points, project SQLite storage, and performance benchmarks.

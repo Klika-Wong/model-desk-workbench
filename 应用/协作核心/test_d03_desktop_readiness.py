@@ -15,8 +15,10 @@ class DesktopReadiness(unittest.TestCase):
         self.timers = []
         self.times = [0.]
         self.host = SimpleNamespace(
+            server=Mock(), _activity_pending=False,
+            _standby=SimpleNamespace(restore_drafts=lambda generation, done: done(True)),
             _closing=False, _usage_page_ready=False, _usage_pending=False, _readiness_generation=0,
-            _recovery_button=object(), statusBar=Mock(), page=SimpleNamespace(runJavaScript=Mock(side_effect=self.js)),
+            _recovery_button=object(), statusBar=Mock(), page=SimpleNamespace(renderProcessPid=lambda: 123, runJavaScript=Mock(side_effect=self.js)),
             connection_settings=SimpleNamespace(error_count=1), _publish_errors=Mock(),
             _show_view_problem=Mock(), _last_renderer_restart=float("-inf"), _reload_view=Mock())
         for name in ("_usage_loading", "_usage_loaded", "_page_available", "_renderer_stopped",

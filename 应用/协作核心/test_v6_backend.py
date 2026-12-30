@@ -48,7 +48,7 @@ def stage(sid="s1", depends=None, **kwargs):
 
 class V6BackendTests(unittest.TestCase):
     def setUp(self):
-        temp_root = Path(os.environ.get("LOCALAPPDATA", tempfile.gettempdir())) / "Temp/opencode"
+        temp_root = Path(os.environ.get("LOCALAPPDATA", tempfile.gettempdir())).resolve() / "Temp/opencode"
         temp_root.mkdir(parents=True, exist_ok=True)
         self.temp = tempfile.TemporaryDirectory(prefix="v6-test-", dir=temp_root)
         self.root = Path(self.temp.name) / "project"
@@ -1177,6 +1177,8 @@ class V6BackendTests(unittest.TestCase):
         self.assertTrue(all(s["state"] == "cancelled" for s in result["stages"]))
         self.assertEqual(self.store.ledger.export()["calls"][0]["result"]["outcome"], "interrupted")
 
+    @unittest.skipUnless(os.name == "nt" or shutil.which("pwsh") or shutil.which("powershell.exe"),
+                         "real PowerShell session requires pwsh")
     def test_real_terminal_stdout_stderr_cwd_and_process_tree_kill(self):
         terminal = TerminalManager(self.root)
         self.managers.append(terminal)
@@ -1424,9 +1426,14 @@ class V6BackendTests(unittest.TestCase):
             cancelled = client.post(f"/api/v6/runs/{another['run_id']}/cancel", json=dict(reason="测试停止")).json()
             self.assertEqual(cancelled["run"]["state"], "cancelled")
             terminal_response = client.post("/api/v6/terminal/exec", json=dict(command="Write-Output 'api-terminal'")).json()
-            self.assertTrue(terminal_response.get("started"), terminal_response.get("error"))
-            service.context()["terminal"].wait("default")
-            self.assertTrue(client.post("/api/v6/terminal/kill", json={}).json()["ok"])
+            if os.name != "nt" and not (shutil.which("pwsh") or shutil.which("powershell.exe")):
+                self.assertFalse(terminal_response["ok"])
+                self.assertIn("PowerShell 未安装", terminal_response["error"])
+                self.assertFalse(service.context()["terminal"].status("default")["running"])
+            else:
+                self.assertTrue(terminal_response.get("started"), terminal_response.get("error"))
+                service.context()["terminal"].wait("default")
+                self.assertTrue(client.post("/api/v6/terminal/kill", json={}).json()["ok"])
             response = httpx.Response(200, json={"models": [{"name": "fixture-local"}]},
                                       request=httpx.Request("GET", "http://127.0.0.1:11434/api/tags"))
             with patch("v6_server.httpx.Client.get", return_value=response):
