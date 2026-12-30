@@ -574,6 +574,12 @@ class WorkbenchService(ProjectCache, ResourceControl):
             args = dict(query if method == "GET" else data)
             args["_project"] = str(store.project)
             return self.knowledge.dispatch(method, path.split("/", 1)[1], args)
+        if path == "history/continuation" and method == "POST":
+            from native_relay import manage
+            with self.project_lock:
+                if data.get("project") != str(store.project) or self.active_project != store.project:
+                    raise TaskProjectConflict("请切回接续所属项目")
+                return manage(store, data)
         if path == "history/native-session" and method == "POST":
             from native_sessions import handle
             with self.project_lock:

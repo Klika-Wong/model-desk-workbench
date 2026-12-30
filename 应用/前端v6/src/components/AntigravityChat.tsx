@@ -1,3 +1,4 @@
+import Continuation from './Continuation';
 import { useTranscriptOutput } from './useTranscriptOutput';
 import PermissionChoices, { type Permission } from './PermissionChoices';
 import TaskProgress, {useContextMode} from './TaskProgress';
@@ -212,6 +213,7 @@ export default function AntigravityChat({ active, project, openQuota, selectedTa
       <button onClick={openQuota}>{uiText("查看账号额度")}</button>
       {state?.usage?.size ? <small>{uiText("上下文")}{state.usage.used ?? '—'} / {state.usage.size}</small> : null}
     </header>
+    {!!task && tasks.some(t=>t.id===task) && <Continuation key={JSON.stringify([project,task])} project={project} task={task} host="antigravity"/>}
     {!!task && tasks.some(t=>t.id===task) && <TaskProgress {...context} key={JSON.stringify([project,task])} project={project} task={task}
       host="antigravity" active={active && connected} change={phase}/>}
     {state?.workdir === workdir && phase !== 'offline' && <small className="muted">{uiText(state?.scoped ? "此工作树仅使用 Windows 项目隔离身份连接。" : "权限范围：原生文件工具可读取执行目录以外的文件。")}</small>}

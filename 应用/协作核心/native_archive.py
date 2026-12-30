@@ -59,10 +59,18 @@ def _read(host, target, start, limit):
             or receipt["start"] != start or type(receipt.get("more")) is not bool
             or (not rows and receipt["more"])):
         return unavailable("incomplete_history")
+    # An adapter can return a correct page envelope containing a stale turn
+    # from another group. Explicit ownership fields must agree on every row.
+    owner = dict(cwd=target.project, source=target.source, sessionId=target.session,
+                 threadId=target.session, groupId=target.group, taskId=target.task)
     seen, pairs, used = set(), [], 0
     for i, row in enumerate(rows, start):
         if not isinstance(row, dict) or not identifier(row.get("id")) or row["id"] in seen:
             return unavailable("ambiguous_history")
+        if (any(row.get(k, v) != v for k, v in owner.items())
+                or row.get("archived", target.archived) is not target.archived
+                or row.get("root", True) is not True):
+            return unavailable("owner_changed")
         seen.add(row["id"])
         pair = _pair(row)
         if pair:
