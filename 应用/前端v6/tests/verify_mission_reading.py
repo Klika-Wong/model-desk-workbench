@@ -54,6 +54,10 @@ class Fixture(SimpleHTTPRequestHandler):
         data = {"bootstrap": bootstrap, "runs": {"runs": runs},
                 "workspace": {"project": "example", "document": {}, "sources": [], "inventory": [],
                               "runtime_paths": {}}}.get(route, {})
+        if route == "files/tree":
+            data = {"entries": []}
+        if route == "agy/workdirs":
+            data = {"workdirs": ["example"]}
         if route == "workspace":
             data["sources"] = [dict(id=i, name=i, path=i, mounted=True, exists=True) for i in ("A", "B")]
         if route in ("workspace/source-files", "workspace/source-read"):
@@ -179,7 +183,14 @@ def check():
     assert not js("!!document.querySelector('nav[aria-label=执行方式]')")
     click('button[data-workspace="0"]')
     click("nav[aria-label='项目资源'] button:nth-child(4)")
+    for _ in range(50):
+        if js("!!document.querySelector('[aria-label=查看协作任务收益] option[value=fixture-task]')"): break
+        wait(80)
+    assert js("!!document.querySelector('[aria-label=查看协作任务收益] option[value=fixture-task]')")
     js("const resource=document.querySelector('[aria-label=查看协作任务收益]');resource.value='fixture-task';resource.dispatchEvent(new Event('change',{bubbles:true}))")
+    for _ in range(50):
+        if js("[...document.querySelectorAll('button')].some(b=>b.textContent==='在此任务下对话')"): break
+        wait(80)
     js("[...document.querySelectorAll('button')].find(b=>b.textContent==='在此任务下对话').click()")
     for _ in range(50):
         if js("document.querySelector('[aria-label=归属协作任务]')?.value==='fixture-task'"): break

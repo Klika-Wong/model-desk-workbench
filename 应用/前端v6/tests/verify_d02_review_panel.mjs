@@ -24,6 +24,7 @@ registerHooks({
     return nextResolve(specifier, context);
   },
   load(url, context, nextLoad) {
+    if (url.endsWith('.css')) return {format:'module',shortCircuit:true,source:''};
     if (url.endsWith('/src/store.tsx'))
       return {format:'module',shortCircuit:true,source:'export const useWorkbench=()=>globalThis.d02Store;'};
     if (url.endsWith('/src/api/client.ts'))
@@ -40,7 +41,11 @@ registerHooks({
     return nextLoad(url,context);
   },
 });
-const {ReviewPanel} = await import('../src/components/MissionControl.tsx');
+const {ReviewPanel: Panel} = await import('../src/components/MissionControl.tsx');
+function ReviewPanel(props) {
+  const [tab, setTab] = React.useState(0);
+  return React.createElement(Panel, {...props, tab, setTab, backToStage: () => {}});
+}
 const create = React.createElement;
 const stage = {state:'rejected',stage_id:'s1',host:'fixture',attempt:1};
 const run = {run_id:'R1',state:'rejected',worktree_closed:true,stages:[stage],updated_at:'fixture'};
