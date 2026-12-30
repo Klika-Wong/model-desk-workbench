@@ -3,6 +3,7 @@
 Native counters remain observations, never a universal token total. Runtime
 records live in the existing project connector DB, outside Model Desk records.
 """
+import hashlib
 import json
 import math
 import re
@@ -10,12 +11,13 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from project_connector import Exchange
+from pricing_catalog import METERS, accounting, checked_charges, instant
 
 METRICS = {"input_tokens", "output_tokens", "reasoning_tokens", "cache_read_tokens",
            "cache_write_tokens", "duration_ms", "requests"}
 CONTROLS = ("task_digest", "prompt_digest", "rubric_digest", "environment_digest")
 REQUIRED = {"task_id", "phase", "attempt", "agent", "model", "usage_profile"}
-OPTIONAL = set(CONTROLS) | {"configuration_digest", "task_kind", "difficulty", "executor", "version", "thinking", "experiment_id", "arm", "account_alias", "record_origin"}
+OPTIONAL = set(CONTROLS) | {"billing_plan", "configuration_digest", "task_kind", "difficulty", "executor", "version", "thinking", "experiment_id", "arm", "account_alias", "record_origin"}
 
 
 def undispatched(result):
@@ -66,7 +68,8 @@ def _assert_no_credentials(obj) -> None:
 
 
 class CallLedger:
-    def __init__(self, project):
+    def __init__(self, project, *, catalog=None):
+        self.catalog = catalog
         self.exchange = Exchange(project)
         with self.exchange.connect() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS call_records (
@@ -101,6 +104,30 @@ class CallLedger:
             db.execute("""CREATE VIEW IF NOT EXISTS dialogue_measured_calls AS
                 SELECT m.*, n.usage AS additional_native_usage FROM measured_calls m
                 LEFT JOIN native_usage_supplements n ON n.call_id=m.id""")
+
+            # Each Exchange DB belongs to exactly one project. Aggregate snapshots
+            # must never inflate physical call or provider bill counts.
+            db.execute("""CREATE TABLE IF NOT EXISTS handoff_receipts (
+                kind TEXT, run TEXT, revision INTEGER, agent TEXT, payload TEXT NOT NULL,
+                PRIMARY KEY(kind,run,revision,agent))""")
+
+    def import_handoff(self, report, *, revision=None):
+        from handoff_usage import ingest
+        return ingest(self, report, revision=revision)
+
+    def handoff_receipts(self, run):
+        """Latest complete snapshot plus per-turn metadata, never cumulative sums of snapshots."""
+        with self.exchange.connect() as db:
+            db.execute("BEGIN")
+            latest = db.execute("SELECT MAX(revision) FROM handoff_receipts WHERE kind='usage' AND run=?",
+                                (run,)).fetchone()[0]
+            usage = {agent: json.loads(payload) for agent, payload in db.execute(
+                "SELECT agent,payload FROM handoff_receipts WHERE kind='usage' AND run=? AND revision=?",
+                (run, latest))}
+            turns = [dict(json.loads(payload), revision=rev, actor=agent) for rev, agent, payload in db.execute(
+                "SELECT revision,agent,payload FROM handoff_receipts WHERE kind='turn' AND run=? ORDER BY revision,agent",
+                (run,))]
+        return dict(revision=latest, task_totals=usage.pop("", None), peers=usage, turns=turns)
 
     def record_workbuddy_usage(self, call_id, counters):
         """Fill previously unknown native counts while retaining the original call record."""
@@ -182,7 +209,7 @@ class CallLedger:
                        (turn, task_id, session, model, datetime.now(timezone.utc).isoformat()))
         return turn
 
-    def begin(self, call_id, metadata):
+    def begin(self, call_id, metadata, *, recorded_at=None):
         identifier(call_id)
         if not isinstance(metadata, dict) or not REQUIRED <= set(metadata) or set(metadata) - REQUIRED - OPTIONAL:
             raise ValueError("metadata schema mismatch; no prompt or response bodies allowed")
@@ -198,18 +225,53 @@ class CallLedger:
             identifier(value)
             if (key in CONTROLS or key == "configuration_digest") and not re.fullmatch("[0-9a-f]{64}", value):
                 raise ValueError("control fields require SHA256 or null")
-        payload = encoded(metadata)
+        stamp = instant(recorded_at) if recorded_at is not None else datetime.now(timezone.utc).isoformat()
         with self.exchange.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            old = db.execute("SELECT metadata FROM call_records WHERE id=?", (call_id,)).fetchone()
-            if old and old[0] != payload:
-                raise ValueError("conflicting call identity")
-            if not old:
+            old = db.execute("SELECT metadata,recorded_at FROM call_records WHERE id=?", (call_id,)).fetchone()
+            if old:
+                previous = json.loads(old["metadata"])
+                previous.pop("price_version", None)
+                if previous != metadata or (recorded_at is not None and old["recorded_at"] != stamp):
+                    raise ValueError("conflicting call identity")
+            else:
+                saved = dict(metadata)
+                if metadata.get("billing_plan"):
+                    saved["price_version"] = self.catalog.snapshot(
+                        metadata["agent"], metadata["model"], metadata["billing_plan"], stamp
+                    ) if self.catalog else None
                 db.execute("INSERT INTO call_records(id,metadata,recorded_at) VALUES (?,?,?)",
-                           (call_id, payload, datetime.now(timezone.utc).isoformat()))
+                           (call_id, encoded(saved), stamp))
         return self.get(call_id)
 
-    def finish(self, call_id, outcome, duration_ms, observations, *, route=None):
+    def import_native(self, native_id, metadata, recorded_at, counts, *, outcome="completed", charges=None, session_id=None):
+        """Use a physical provider request identity independent of its export channel."""
+        if not isinstance(native_id, str) or not native_id.strip() or len(native_id) > 4096:
+            raise ValueError("invalid native identity")
+        if session_id is not None:
+            identifier(session_id)
+        if set(counts) - set(METERS):
+            raise ValueError("unexpected native counter")
+        key = [metadata["agent"], metadata.get("account_alias"), native_id]
+        if session_id is not None:
+            key.append(session_id)  # Only IDs local to a particular session use this namespace.
+        call_id = "receipt-" + hashlib.sha256(encoded(key).encode()).hexdigest()
+        observations = []
+        for metric in METERS:
+            value = counts.get(metric)
+            if value is not None and (type(value) is not int or value < 0):
+                raise ValueError("invalid native counter")
+            observations.append(dict(id=call_id, metric=metric, value=value,
+                                     quality="unknown" if value is None else "actual",
+                                     source="provider-native"))
+        if outcome not in {"completed", "failed", "interrupted"}:
+            raise ValueError("invalid execution outcome")
+        if charges is not None:
+            checked_charges(charges)
+        self.begin(call_id, dict(metadata, record_origin="native-receipt"), recorded_at=recorded_at)
+        return self.finish(call_id, outcome, None, observations, charges=charges)
+
+    def finish(self, call_id, outcome, duration_ms, observations, *, route=None, charges=None):
         if outcome not in {"completed", "failed", "interrupted"}:
             raise ValueError("invalid execution outcome")
         if duration_ms is not None and (type(duration_ms) not in (int, float) or not math.isfinite(duration_ms) or duration_ms < 0):
@@ -241,6 +303,8 @@ class CallLedger:
             provider_request_count=None,
             observations=[unique[key] for key in sorted(unique)],
         )
+        if charges is not None:
+            result_dict["charges"] = checked_charges(charges)
         if route is not None:
             if not isinstance(route, dict):
                 raise ValueError("route must be a dict")
@@ -287,6 +351,8 @@ class CallLedger:
             item[field] = json.loads(item[field]) if item[field] else None
         apply_usage_corrections(item["result"], item.pop("additional_native_usage", None),
                                 item.pop("resume_baseline", None))
+        if item["result"] and ("price_version" in item["metadata"] or "charges" in item["result"]):
+            item["result"]["accounting"] = accounting(item["metadata"], item["result"])
         return item
 
     def calls_between(self, start, end):

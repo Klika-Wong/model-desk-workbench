@@ -86,3 +86,42 @@ def summarize_calls(db, run_id, stages, connector):
     if by_model and not unchecked and all(g["tokens"] is not None for g in by_model):
         tokens = sum(g["tokens"] for g in by_model)
     return by_model, tokens, earliest
+
+
+def task_costs(calls, task_id):
+    """Group physical attempts by category and unit without imputing missing amounts."""
+    from decimal import Decimal, localcontext
+    from pricing_catalog import CATEGORIES, accounting
+
+    summary = {key: dict(known=None, unknown=0) for key in CATEGORIES}
+    attempts = 0
+    with localcontext() as ctx:
+        ctx.prec = 72
+        for call in calls:
+            task = call["metadata"]["task_id"]
+            if task != task_id and not task.startswith(task_id + ":"):
+                continue
+            if undispatched(call.get("result")):
+                continue
+            attempts += 1
+            for category, item in accounting(call["metadata"], call.get("result") or {"observations": []}).items():
+                group = summary[category]
+                if item is None:
+                    group["unknown"] += 1
+                    continue
+                if group["known"] is None:
+                    group["known"] = {}
+                amounts = group["known"]
+                unit = item["unit"]
+                amounts[unit] = format(Decimal(amounts.get(unit, "0")) + Decimal(item["amount"]), "f")
+    return dict(attempts=attempts, categories=summary)
+
+
+def task_receipts(ledger, task_id, handoff_run):
+    """Explicit task/run association. Handoff counters may overlap measured calls."""
+    with ledger.exchange.connect() as db:
+        db.execute("BEGIN")
+        calls = (dict(metadata=json.loads(row["metadata"]), result=measured_result(row))
+                 for row in task_calls(db, task_id, connector=False))
+        costs = task_costs(calls, task_id)
+    return dict(costs=costs, handoff=ledger.handoff_receipts(handoff_run))

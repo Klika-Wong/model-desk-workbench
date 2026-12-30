@@ -11,7 +11,7 @@ from pathlib import Path
 
 from model_cards import ModelCardsStore
 
-__all__ = ["evaluate_dispatch"]
+__all__ = ["evaluate_dispatch", "step_route", "choose_plan"]
 
 _LOCAL_HOSTS = {"local"}
 _LOCAL_TIERS = {"local"}
@@ -158,3 +158,64 @@ def evaluate_dispatch(project_root, *, host: str, model: str, effort: str = "med
         "account_ref": account_ref if account_ref is not None else card.get("account_ref"),
     }
     return _result(True, "允许派发", host, model, effort, account_ref, applied)
+
+
+LOCAL_PROGRAMS = frozenset({"file_search", "git_diff", "log_stats", "test"})
+
+
+def step_route(kind):
+    """Only a trusted structured operation can request local execution."""
+    if kind in LOCAL_PROGRAMS:
+        return "local"
+    if kind in {"judgment", "edit", "review"}:
+        return "model"
+    return "hold"
+
+
+def choose_plan(steps, single, split, *, simple=False):
+    """Compare same-scope, same-unit evidence without planning calls or execution."""
+    from decimal import Decimal, localcontext
+    from pricing_catalog import decimal
+
+    def keep(reason):
+        return dict(plan="single", reason=reason)
+
+    if simple or not isinstance(steps, (tuple, list)) or len(steps) <= 1:
+        return keep("simple_request")
+    from executor_bridge import Step
+    seen, local = set(), set()
+    for step in steps:
+        if (not isinstance(step, Step) or step_route(step.kind) == "hold" or step.step_id in seen
+                or not set(step.depends_on) <= seen or not step.acceptance or not step.output):
+            return keep("unverifiable_step")
+        if step_route(step.kind) == "local":
+            if not set(step.depends_on) <= local:
+                return keep("missing_local_dependency_receipt")
+            local.add(step.step_id)
+        seen.add(step.step_id)
+    if not local:
+        return keep("no_local_step")
+    try:
+        for plan in (single, split):
+            if plan["verified"] is not True or plan["accepted"] is not True or not plan["evidence"]:
+                return keep("unverified_evidence")
+            for key in ("latency_ms", "handoff_ms", "handoff_tokens"):
+                if type(plan[key]) is not int or not 0 <= plan[key] < 2**63:
+                    return keep("invalid_measurement")
+        if not single["unit"] or single["unit"] != split["unit"]:
+            return keep("incompatible_unit")
+        if split["latency_ms"] + split["handoff_ms"] > single["latency_ms"] + single["handoff_ms"]:
+            return keep("slower_with_handoff")
+        with localcontext() as context:
+            context.prec = 64
+
+            def total(plan):
+                return decimal(plan["cost"]) + Decimal(plan["handoff_tokens"]) * decimal(plan["handoff_rate"])
+
+            savings = total(single) - total(split)
+            if savings <= 0:
+                return keep("no_net_savings")
+            return dict(plan="split", reason="verified_net_savings", savings=format(savings, "f"),
+                        unit=single["unit"])
+    except (KeyError, TypeError, ValueError):
+        return keep("missing_evidence")
