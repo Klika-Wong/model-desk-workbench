@@ -1,7 +1,7 @@
 {
   "name": "personal-workbench-v6",
   "private": true,
-  "version": "6.0.0",
+  "version": "6.1.0-preview.1",
   "type": "module",
   "scripts": {
     "dev": "vite --configLoader runner",
