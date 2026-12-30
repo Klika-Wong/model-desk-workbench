@@ -79,7 +79,7 @@ def grants(client):
         return {key(r["project"], r["task"], r["source"], r["client"]): dict(r) for r in rows}
 
 
-def inspect(k, grant=None):
+def inspect(k, grant=None, *, list_only=False):
     """Only the newest submitted turn can be returned. No fallback on a failed projection."""
     project, task, source, client = k
     root = _validated_project(project)
@@ -98,11 +98,12 @@ def inspect(k, grant=None):
     result = dict(target=target, state="unknown", requires_confirmation=True, items=[])
     with reader(folder / "v6_workbench.sqlite3") as db:
         # Never read model inputs, tool results, internal steps or unrelated sessions.
+        body_limit = 0 if list_only else LIMIT + 1
         row = db.execute("""SELECT seq,id,native,status,role,
                   substr(question,1,?) AS q,substr(answer,1,?) AS a
                 FROM task_dialogue_turns WHERE task=? AND host=? ORDER BY seq DESC LIMIT 1""",
-                         (LIMIT+1, LIMIT+1, task, source)).fetchone()
-        if (blocked or not row or row["role"] != "chat" or row["status"] != "completed"
+                         (body_limit, body_limit, task, source)).fetchone()
+        if (blocked or not row or row["role"] != "chat"
                 or not row["native"] or not row["id"]):
             return result, None
         if grant:
@@ -113,6 +114,12 @@ def inspect(k, grant=None):
                 (grant["start"], task, source, grant["native"])).fetchone()
             if not pinned or pinned[0] != grant["event"]:
                 return result, None
+        if list_only:
+            if grant and row["status"] in {"unknown", "interrupted", "failed", "aborted"}:
+                result["state"] = "interrupted"
+            return result, None
+        if row["status"] != "completed":
+            return result, None
         question, answer = (redact(row[f], project) for f in ("q", "a"))
         if not question or not answer:
             result["state"] = "withheld"
@@ -183,7 +190,7 @@ def _anchor_intent(anchor):
     if text in TRIGGERS:
         return "resume", ""
     # Keep the title opaque: only remove an explicit continuation prefix.
-    prefixes = ("继续", "接着聊", "接着做", "接着上次", "继续上次",
+    prefixes = ("继续上次", "继续", "接着聊", "接着做", "接着上次",
                 "恢复对话", "resume ", "continue ")
     for prefix in prefixes:
         if text.startswith(prefix):
@@ -200,6 +207,9 @@ def resume(client, anchor):
     if client not in CLIENTS or not isinstance(anchor, str) or not 0 < len(anchor.strip()) <= 512:
         return dict(state="none", items=[])
     action, text = _anchor_intent(anchor)
+    # A real title may itself start with "continue" or "继续". Do not silently
+    # redirect an exact title to another authorized conversation.
+    names = {text, " ".join(anchor.casefold().split())}
     unknown = dict(state="unknown", items=[], requires_confirmation=True,
                    notice="来源或授权变化，请核对。Source changed. Verify before continuing.")
     try:
@@ -208,17 +218,16 @@ def resume(client, anchor):
         for k, g in before.items():
             if g["state"] != "active":
                 continue
-            result, _ = inspect(k, g)
+            result, _ = inspect(k, g, list_only=True) if action == "list" else inspect(k, g)
             t = result["target"]
             label = " / ".join([t["workspace"], t["title"], t["source"]])
             title = " ".join(t["title"].casefold().split())
-            wanted = " ".join(text.split())
             if action == "list":
                 # An interrupted list contains only authorized labels. Never expose
                 # an older completed turn as a fallback.
-                if result["state"] == "unknown":
+                if result["state"] == "interrupted":
                     matches.append((k, result, label))
-            elif not wanted or wanted in (title, label.casefold()):
+            elif not text or title in names or " ".join(label.casefold().split()) in names:
                 matches.append((k, result, label))
         if grants(client) != before:
             return unknown

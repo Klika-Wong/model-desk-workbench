@@ -47,11 +47,11 @@ def run(folder):
     service = WorkbenchService(project, hosts_override={})
     try:
         store = service.context(project)["store"]
-        def write(task, text):
+        def write(task, text, status="completed"):
             t = Turn(store, task, "codex", "offline", "question", {})
             t.bind("chat-" + task)
             t.visible(text)
-            t.finish("completed")
+            t.finish(status)
 
         def action(task, name):
             params = dict(project=str(project), task_id=task, source="codex", client="workbuddy")
@@ -74,7 +74,17 @@ def run(folder):
         assert action(one, "preview")["preview"]["items"] == result["items"]
         action(two, "share")
         assert probe("workbuddy", "继续")["state"] == "choose"
+        for phrase in ("继续〈Morning〉", "RESUME   Morning"):
+            assert probe("workbuddy", phrase)["items"] == result["items"]
+        assert probe("workbuddy", "list interrupted")["state"] == "none"
+        write(two, "partial-marker", "unknown")
+        for phrase in ("哪些对话中断了", "list interrupted"):
+            interrupted = probe("workbuddy", phrase)
+            assert interrupted["state"] == "interrupted" and interrupted["items"] == []
+            assert interrupted["candidates"] == [dict(title="Other", workspace="Demo", source="codex")]
+            assert "partial-marker" not in str(interrupted)
         action(two, "revoke")
+        assert probe("workbuddy", "list interrupted")["state"] == "none"
         action(one, "archive")
         assert probe("workbuddy", "继续")["state"] == "none"
         action(one, "restore")

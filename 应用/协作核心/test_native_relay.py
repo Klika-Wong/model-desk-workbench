@@ -20,11 +20,11 @@ class Continuation(unittest.TestCase):
         self.addCleanup(override.stop)
         self.store, self.data = self.make("pine")
 
-    def make(self, name):
+    def make(self, name, title="晨间清单"):
         root = self.folder/name
         root.mkdir()
         (root/"file.txt").write_text("demo", encoding="utf8")
-        task = Exchange(root).enqueue("晨间清单", "check", ["file.txt"], ["check"])["id"]
+        task = Exchange(root).enqueue(title, "check", ["file.txt"], ["check"])["id"]
         return V6Store(root), dict(project=str(root), task_id=task, source="codex", client="workbuddy")
 
     def turn(self, answer, status="completed", other=None):
@@ -73,10 +73,13 @@ class Continuation(unittest.TestCase):
     def test_natural_anchor_and_interrupted_list(self):
         self.turn("A1")
         self.action("share")
-        for anchor in ("继续晨间清单", "resume 晨间清单", "Resume   晨间清单"):
+        for anchor in ("继续晨间清单", "继续上次晨间清单", "继续〈晨间清单〉",
+                       "resume 晨间清单", "Resume   晨间清单"):
             out = self.read(anchor)
             self.assertEqual(out["state"], "ready")
             self.assertEqual(out["items"][0]["answer"], "A1")
+        self.assertEqual(self.read("list interrupted")["state"], "none")
+        self.turn("partial", "unknown")
         out = self.read("哪些对话中断了")
         self.assertEqual(out["state"], "interrupted")
         self.assertEqual(out["items"], [])
@@ -84,6 +87,35 @@ class Continuation(unittest.TestCase):
         out = self.read("list interrupted")
         self.assertEqual(out["state"], "interrupted")
         self.assertEqual(out["candidates"][0]["workspace"], "pine")
+        self.assertNotIn("partial", str(out))
+        self.assertEqual(set(out["candidates"][0]), {"workspace", "title", "source"})
+        self.action("revoke")
+        self.assertEqual(self.read("list interrupted")["state"], "none")
+
+    def test_interrupted_list_checks_binding_and_status(self):
+        self.turn("completed")
+        self.action("share")
+        event = self.turn("不要共享")
+        for status in ("completed", "running", "pending", "interrupted"):
+            with self.store.connect(write=True) as db:
+                db.execute("UPDATE task_dialogue_turns SET status=? WHERE id=?", (status, event))
+            expected = "interrupted" if status == "interrupted" else "none"
+            self.assertEqual(self.read("list interrupted")["state"], expected)
+        with self.store.connect(write=True) as db:
+            db.execute("UPDATE task_dialogue_turns SET native='other' WHERE status='interrupted'")
+        self.assertEqual(self.read("list interrupted")["state"], "none")
+
+    def test_exact_title_with_prefix_cannot_silently_switch_tasks(self):
+        other = self.make("birch", "继续晨间清单")
+        self.turn("B1", other=other)
+        self.action("share", other)
+        self.assertEqual(self.read("继续晨间清单")["items"][0]["answer"], "B1")
+        self.turn("A1")
+        self.action("share")
+        result = self.read("继续晨间清单")
+        self.assertEqual(result["state"], "choose")
+        self.assertEqual(result["items"], [])
+        self.assertEqual(len(result["choices"]), 2)
 
     def test_same_title_shows_labels_only(self):
         other = self.make("birch")

@@ -708,3 +708,5 @@ StreamingExecutor 的 Codex 结果可带 cli_status。使用 `codex_retry.diagno
 ## 离线核验边界
 
 目录导入在非 POSIX 系统上返回 available=false、reason=unsupported_platform。离线接续 check_chain 仅在方向列表非空、逐项匹配且无多余回执时返回 passed=true。native_verified 仍为 0。原生服务端轮次读取模块为 native_server_turns。
+
+只读工具 workbench_global_resume(anchor) 支持“继续〈标题〉”和 resume <title>。中断列表接受“哪些对话中断了”或 list interrupted。仅对当前授权且绑定一致的中断轮次返回 interrupted 和 candidates，候选仅含工作区简称、标题、来源，items 为空。没有匹配时返回 none。
