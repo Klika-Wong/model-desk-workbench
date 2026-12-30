@@ -1,0 +1,65 @@
+name: Publish Windows preview 3
+on:
+  push:
+    branches: [codex/publish-windows-preview3]
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'Klika-Wong/model-desk-workbench' && github.ref == 'refs/heads/codex/publish-windows-preview3'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      TARGET: 5dac785c4f85aecd1deba94bb1a0c1e5794f7501
+      RELEASE_TREE: 2df31fa2fd31ae634f5e30a59aff706e2b3dc7e5
+      VERSION: v6.1.0-preview.3
+      ASSET: model-desk-workbench-v6.1.0-preview.3-windows
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 5dac785c4f85aecd1deba94bb1a0c1e5794f7501
+          persist-credentials: false
+      - name: Verify target and ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TARGET"
+          test "$(git rev-parse HEAD^{tree})" = "$RELEASE_TREE"
+          git archive --format=zip --prefix="$ASSET/" -o "$ASSET.zip" HEAD
+          python - <<'PY'
+          from zipfile import ZipFile
+          import os, subprocess, hashlib, json
+          asset = os.environ["ASSET"]
+          with ZipFile(asset+".zip") as z:
+              assert z.testzip() is None
+              entries={e.split(b"\t",1)[1].decode():e.split(b"\t",1)[0].split()[-1].decode() for e in subprocess.check_output(["git","ls-tree","-r","-z","HEAD"]).split(b"\0") if e}
+              assert set(entries)=={n.split("/",1)[1] for n in z.namelist() if not n.endswith("/")}
+              assert json.loads(z.read(asset+"/应用/前端v6/package.json"))["version"]=="6.1.0-preview.3"
+              for name,oid in entries.items():
+                  b=z.read(asset+"/"+name)
+                  assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()==oid,name
+              print("ZIP entries checked",len(entries))
+          PY
+          sha256sum "$ASSET.zip" > SHA256SUMS.txt
+      - name: Publish a verified prerelease for the checked commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$TARGET"
+          if gh release view "$VERSION" >/dev/null 2>&1; then exit 1; fi
+          gh release create "$VERSION" "$ASSET.zip" SHA256SUMS.txt --draft --target "$TARGET" --prerelease --title "Model Desk Workbench $VERSION · Windows 预览版" --notes-file RELEASE.md
+          mkdir verify
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.tag_name == "v6.1.0-preview.3" and .draft == true) | .id')
+          test -n "$id"
+          for name in "$ASSET.zip" SHA256SUMS.txt; do
+            assetid=$(gh api "repos/$GITHUB_REPOSITORY/releases/$id" | jq -r --arg name "$name" '.assets[] | select(.name == $name) | .id')
+            test -n "$assetid"
+            gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$assetid" > "verify/$name"
+          done
+          cmp SHA256SUMS.txt verify/SHA256SUMS.txt
+          (cd verify && sha256sum -c SHA256SUMS.txt)
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -F prerelease=true --jq .html_url
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$VERSION" --jq .sha)" = "$TARGET"
+          gh release view "$VERSION" --json url,isDraft,isPrerelease,assets --jq '{url,isDraft,isPrerelease,assets:[.assets[] | {name,size,digest}]}'
