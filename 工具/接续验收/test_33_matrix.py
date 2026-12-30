@@ -29,6 +29,16 @@ class Matrix(unittest.TestCase):
                 rows[-1] = replace(rows[-1], **change)
                 self.assertEqual(check_chain(rows, PAIRS, "M0")["consecutive"], 5)
 
+    def test_one_extra_receipt_invalidates_a_complete_chain(self):
+        for anchor, restart in [("继续", False), ("继续", True), ("beginning", False)]:
+            with self.subTest(anchor=anchor, restart=restart):
+                rows = sample(anchor, restart)
+                rows.append(replace(rows[0], chat="blank-6", previous="M6", marker="M7"))
+                result = check_chain(rows, PAIRS, "M0", anchor=anchor, restart=restart)
+                self.assertEqual(result, dict(evidence="offline", consecutive=6, remaining=0,
+                                              failure="unexpected_extra_attempt",
+                                              passed=False, native_verified=0))
+
     def test_no_stitching_and_last_capture_required(self):
         for offset in range(6):
             rows = sample()

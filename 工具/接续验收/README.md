@@ -46,6 +46,8 @@ python3 -B -X utf8 -m unittest discover -s 工具/接续验收 -p 'test_*.py' -v
 
 ## #33 六向链条
 
+只用 `passed` 判断离线验收是否通过。`consecutive` 和 `remaining` 只统计计划内的六跳。假如收到第七条回执，即使前六跳全部匹配，也会返回 `consecutive=6`、`remaining=0`、`failure=unexpected_extra_attempt` 和 `passed=False`。保留原始回执，核对重复采集或额外派发的来源。离线用例的 `native_verified` 始终为 0。
+
 `test_33_matrix.py` 的合成链为 Codex → WorkBuddy → Antigravity → Codex → Antigravity → WorkBuddy → Codex。每次核对新窗口、原句、工作区、来源、对话名、上一标记、未重复的新标记、采集回执、确认次数、耗时和版本。缺失末跳回传也不能计满，第一处失败之后停止计数。
 
 以下标记均为模拟用例中的占位符。每跳只发送触发原句，不把标记填入输入。M0 为起始标记。六向的三个独立对照组都要求完成全部采集。
