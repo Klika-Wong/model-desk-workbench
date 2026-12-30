@@ -1,6 +1,7 @@
 import { uiError, uiText, uiLocale } from '../i18n';
 import { useEffect, useState } from 'react';
 import { enc, request } from '../api/client';
+import ShadowComparison from './ShadowComparison';
 
 type Estimate = {
   tokens: number | null; turn_count: number; pending_turns: number; calls: number; accepted: number; stages: number;
@@ -46,6 +47,7 @@ export default function TaskBenefit({ project, runId, updated, connector = false
       <p className="small muted">{uiText("按同项目、同宿主型号和任务范围匹配。每项至少需 ")}{data.minimum}{uiText(" 个有对应记录的历史样本。用量差还需本次任务结束且用量齐全；验收差需双方均有整任务结论。")}</p>
       {data.samples.length > 0 && <ul>{data.samples.map(s => <li key={s.session}><code>{s.session}</code>{uiText(" · 相似度 ")}{Math.round(s.similarity * 100)}% · {count(s.tokens)} Token · {s.decision === null ? uiText('验收未知') : s.decision ? uiText('验收通过') : uiText('验收未通过')}</li>)}</ul>}
     </>}
+    <ShadowComparison/>
     <button onClick={() => refresh(v => v + 1)}>{uiText("重读估算")}</button>
   </details>;
 }

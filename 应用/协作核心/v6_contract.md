@@ -665,3 +665,39 @@ Both the single-run failover path and V6 runner call pool_router.route_with_fail
 ### Deterministic local steps
 
 dispatch_policy.step_route consumes a structured operation. choose_plan compares validated plans for one scope and unit. Its cost excludes handoff, which uses an explicit per-token rate. Any separately measured handoff time is added to latency. An unverified, slower, missing or costlier comparison retains a single step. executor_bridge.run_local_step requires a current task claim and a trusted, argument-free callable registered for the exact project, task and immutable Step. The host owns program isolation, authorization, data movement and acceptance checks. Only local dependencies with successful receipts can unlock another local step. The controller retains evidence locally and never auto-forwards it. A durable reservation precedes execution. Reusing the same task and step ID is refused even after a restart, failure or uncertain outcome. No dispatch or review permissions change.
+
+## 原生会话核验
+
+`POST history/native-session` 只处理当前项目，要求 project、source、session 和 action。服务启动时通过 native_sessions 注入 native_sessions.Host，未接入时返回 api=unsupported。仅可信宿主的 authorize(target, action) 可授予精确项目、来源、会话、归档范围与动作的权限，正文、环境和请求参数都不能授权。适配器自行限制 RPC 时长，不传递原始错误或日志。
+
+source=codex 时，action=sync 对已核对的活跃根线程同步分区，check 仅查询（archived 可选布尔值）。codex_rpc(method, params) 对应已连接的 App Server，desktop_sections() 单独返回桌面可见的分区 ID 列表。响应 api 为 ok、unknown、unsupported 或 denied，member 为 verified 或 unknown，desktop 为 visible、pending_refresh、unsupported 或 unknown。archive_state 只在成员核验后指示 active 或 archived。归档及恢复由客户端自行操作。分区 ID 在工作台 v6_kv 按规范项目目录和宿主保存，创建回执丢失时保留 pending 并禁止自动重建。先在客户端确认后再由维护者核对映射。禁止从同名分区推断归属。
+
+codex_rpc 返回解包后的结果对象，thread/section/move 成功时返回空对象。非空移动回执或带错误的响应保持未知。线程查询需唯一且无下一页，移动前后核对 id、cwd、sessionId、projectId（可空）、threadSource 与 source。
+
+### 原生问答回溯
+
+`POST history/native-session` 的 action=read 要求独立授权。start 从 0 计原始轮次，limit 默认为 20，范围为 1 至 20。Codex 使用已授权的 thread/list 按 ID 和目录核验 user 或 agent_created_thread 根会话，经 thread/turns/list 依次读取 full 项，再次核验身份和授权。不支持时不给原始文件兜底。turns 只含 index、question、answer。仅保留完整、单义、无审核遮挡的 userMessage 文本和 final_answer，回复总文本上限 192 KiB。skipped 记录省略轮数，next_start 为空时结束。api=unavailable 时查看 reason，不能把缺失回答当作任务成功。
+
+核验期间来源字段或项目归属变化，或最后一次授权核对失败时，丢弃本次结果。轮次、提问、提问文本块或最终回答包含审核遮挡时，整轮计入 skipped。
+
+### 分组归档
+
+`POST history/native-session` 传 project 和 action=inventory。仅从 Host.archive_targets(project) 接收最多 32 条已登记的 Target。sessions 显示已授权状态，active 只保留核实活跃的会话。source=workbuddy 的单条 check 或 read 另传 session、group 和 task。归档、恢复均由原生客户端执行。兼容性入口不修改客户端数据库。
+
+Host.archive_lookup(target) 应返回完整、精确匹配的元数据列表。仅接受唯一的 source、cwd、sessionId、groupId、taskId 与指定目标一致，root 为 true 且 archived 为布尔值的记录。不存在、重复或归属不明时返回 unknown，不能从活跃列表缺失推断已归档。宿主需单独确认归档状态权限。Host.archive_turns(target, start, limit) 只在单条 read 获授权后调用，返回同一元数据加 start、more（布尔值）、turns。宿主将公开完成轮次投影到与原生问答回溯相同的 typed items，禁止拼接工具输出。返回前再次核验授权和归属。未接入时保留未知状态。
+
+成功的单条 read 也返回 archive_state。两次元数据核验和正文回执必须一致且无错误。否则丢弃问答并保持 unknown。
+
+### Antigravity 归档来源
+
+source=antigravity-cli 和 antigravity-desktop 各自核验项目与会话，不传 group 或 task。沿用归档核验和问答接口，元数据必须提供 source、cwd、sessionId、root 和 archived。服务端不根据一个来源推断另一来源。桌面全部视图把没有核验的来源标记为未知，仅活跃视图排除未知与已归档行。同来源身份候选不唯一时停止该会话读取。宿主适配器不可由 project 或 session 拼接任意文件路径。
+
+### Codex 归档按 ID 回溯
+
+仅 thread/list 的精确 ID、cwd、当前账号和 archived 条件全部核对后才能获取该线程的公开问答。默认活动查询空缺时，仅在具备单独 check 权限后核对该 ID 的归档元数据，不派发归档正文查询。返回 reason=archived、not_authorized 或 source_missing。显式 archived=true 的 read 必须另行获准，归档范围错误或中途变更时不返回正文。查询不更新工作台数据库和读取游标。
+
+### Codex CLI 型号可用性
+
+StreamingExecutor 的 Codex 结果可带 cli_status。使用 `codex_retry.diagnostic(model, cli_catalog, receipt)` 对照同一 CLI 的 model/list 页面和执行结果中的 cli_status。catalog_visible 为 true、false 或 null（缺目录或页未完）。invocation 为 untested、succeeded、rejected 或 unknown，仅匹配 source=codex-cli 且型号一致的回执。函数不主动发起模型请求或持久化提示和诊断文本。遇明确的型号拒绝，返回 retryable=false、ok=false、空 output 和固定提示，保持请求型号；不得退回其他传输重试。不把回答中提及的错误码当成失败。
+
+仅核对错误回执、完成事件自带的 error 和标为错误的标准错误输出。嵌套 details 与 JSON 格式的 data.body 可携带拒绝原因。调试文字不构成拒绝。完成事件同时报告其他错误时，invocation 保持 unknown，丢弃本轮回答。
