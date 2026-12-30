@@ -1,0 +1,43 @@
+name: Build Windows preview 6 candidate
+on:
+  push:
+    branches: [codex/assemble-preview6]
+permissions:
+  contents: write
+jobs:
+  assemble:
+    if: github.repository == 'Klika-Wong/model-desk-workbench' && github.ref == 'refs/heads/codex/assemble-preview6'
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 06b83bc8e4125536edbbedf9245fb0a57b74e96b
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build public sources
+        working-directory: 应用/前端v6
+        run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Record generated assets on a new candidate branch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "06b83bc8e4125536edbbedf9245fb0a57b74e96b"
+          test "$(git rev-parse HEAD^)" = "338f50493eb335c376fcf1b83c8c295f3ae1ad53"
+          git diff --cached --quiet
+          git add -f -A -- 应用/前端v6/dist
+          tree=$(git write-tree)
+          echo "TREE $tree"
+          git -c core.quotepath=false diff --cached --name-status
+          commit=$(git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit-tree "$tree" -p 338f50493eb335c376fcf1b83c8c295f3ae1ad53 -m 'Windows preview 6 · task costs, approved local steps and historical calibration (#5, #7, #8)')
+          git -c credential.helper='!gh auth git-credential' push origin "$commit:refs/heads/codex/win-preview6"
+          echo "CANDIDATE $commit"
