@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [nodes, 0, 1, 2, 3, 4]
+        group: [nodes, gui, session]
     timeout-minutes: 28
     env:
       PYTHONUTF8: '1'
@@ -36,4 +36,21 @@ jobs:
           $version=node -p "require('react/package.json').version"
           npm install --no-save --package-lock=false --no-audit --no-fund "react-test-renderer@$version"
       - working-directory: 应用/前端v6
-        run: python ../../windows_ui.py ${{ matrix.group }}
+        run: |
+          $env:TEMP=$env:TMP=$env:RUNNER_TEMP
+          $env:PYTHONPATH=(Resolve-Path ../协作核心).Path
+          if ("${{ matrix.group }}" -eq 'nodes') {
+            node --test --test-reporter=tap tests/verify_d02_review_panel.mjs
+          } elseif ("${{ matrix.group }}" -eq 'session') {
+            $env:QT_QPA_PLATFORM='windows'
+            python tests/verify_session_save.py dist
+          } else {
+            $err=0
+            foreach($t in 'harness_keys','mission_reading','review_states'){
+              python "tests/verify_$t.py" dist
+              if($LASTEXITCODE){$err=1}
+            }
+            python ../协作核心/verify_v6_workflow.py
+            if($LASTEXITCODE){$err=1}
+            exit $err
+          }

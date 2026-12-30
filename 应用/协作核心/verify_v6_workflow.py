@@ -103,6 +103,9 @@ def verify(live=False):
         raise AssertionError("Condition timed out")
 
     def click(text, selector="button"):
+        until(lambda: js(f"""return [...document.querySelectorAll({json.dumps(selector)})]
+            .some(b => !b.disabled && (b.getAttribute("aria-label") === {json.dumps(text)} ||
+                                      b.textContent.trim() === {json.dumps(text)}));"""))
         found = js(f"""const button = [...document.querySelectorAll({json.dumps(selector)})]
           .find(b => b.getAttribute("aria-label") === {json.dumps(text)} || b.textContent.trim() === {json.dumps(text)});
           if (!button || button.disabled) return false;
@@ -111,6 +114,9 @@ def verify(live=False):
         pause()
 
     def fill(label, value):
+        # A server-side transition may precede React rendering its controls.
+        selector = json.dumps(f'[aria-label="{label}"]')
+        until(lambda: js(f"return !!document.querySelector({selector} + ':enabled');"))
         assert js(f"""const node = document.querySelector({json.dumps(f'[aria-label="{label}"]')});
           if (!node) return false;
           const proto = node.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype :

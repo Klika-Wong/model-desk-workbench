@@ -40,7 +40,11 @@ registerHooks({
     return nextLoad(url,context);
   },
 });
-const {ReviewPanel} = await import('../src/components/MissionControl.tsx');
+const {ReviewPanel: Panel} = await import('../src/components/MissionControl.tsx');
+function ReviewPanel(props) {
+  const [tab, setTab] = React.useState(0);
+  return React.createElement(Panel, {...props, tab, setTab, backToStage: () => {}});
+}
 const create = React.createElement;
 const stage = {state:'rejected',stage_id:'s1',host:'fixture',attempt:1};
 const run = {run_id:'R1',state:'rejected',worktree_closed:true,stages:[stage],updated_at:'fixture'};

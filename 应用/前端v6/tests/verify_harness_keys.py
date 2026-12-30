@@ -42,7 +42,7 @@ def verify():
             ui.until("!!document.querySelector('[data-workspace=\"2\"]')")
             ui.js("document.querySelector('[data-workspace=\"2\"]').click()")
             ui.until("!!document.querySelector('.usage-workspace > nav.atlas-nav')")
-            ui.js("document.querySelectorAll('.usage-workspace > nav.atlas-nav > button')[2].click()")
+            ui.js("[...document.querySelectorAll('.usage-workspace > nav.atlas-nav > button')].find(b=>b.textContent==='网关与代理').click()")
             ui.until("!!document.querySelector('.settings-index button:last-child')")
             ui.js("document.querySelector('.settings-index button:last-child').click()")
             ui.until("document.querySelectorAll('.harness-keys select').length === 2")
