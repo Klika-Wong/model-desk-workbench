@@ -1,0 +1,47 @@
+name: Isolated offline baseline
+on:
+  push:
+    branches: [codex/wb-audit-macos-1230]
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 7c5dba89bd60d6ad2080db57e9c1ba81138d3f08
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install pinned dependencies
+        run: |
+          sw_vers
+          python -m venv .runtime/venv
+          .runtime/venv/bin/python -m pip install -c .runtime/requirements.lock mcp httpx starlette sse-starlette uvicorn psutil
+          cd 应用/前端v6
+          npm ci --no-audit --no-fund
+      - name: Run POSIX regression outside the desktop
+        run: |
+          cd 应用/协作核心
+          ../../.runtime/venv/bin/python -m unittest -v test_creative_marks test_storage_audit test_folder_intake test_macos_v6 test_reference_search test_reference_contract test_storage_rehearsal
+      - name: Reproduce the repository offline sweep with the runner tool paths
+        if: success() || failure()
+        run: |
+          .runtime/venv/bin/python - <<'PY'
+          import sys, shutil, os
+          from pathlib import Path
+          s = Path('工具/项目维护/macos_offline.py').read_text()
+          p = str(Path(sys.base_prefix).resolve())
+          node = Path(shutil.which('node')).resolve()
+          s = s.replace('/Library/Frameworks/Python.framework', p).replace('/usr/local/bin/node', str(node)).replace(':/usr/local/bin:', ':'+str(node.parent)+':')
+          s = s.replace('(literal (param "SCRIPT"))', f'(subpath "{p}") (literal "{node}") (literal (param "SCRIPT"))')
+          (Path(os.environ['RUNNER_TEMP'])/'audit.py').write_text(s)
+          PY
+          .runtime/venv/bin/python -u "$RUNNER_TEMP/audit.py" --work "$RUNNER_TEMP/isolated"
+
