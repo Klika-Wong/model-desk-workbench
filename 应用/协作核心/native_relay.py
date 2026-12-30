@@ -174,11 +174,32 @@ def manage(store, data):
     return manage(store, dict(data, action="status"))
 
 
+def _anchor_intent(anchor):
+    """Return a normalized continuation/list intent without guessing a task."""
+    text = " ".join(anchor.strip().casefold().split())
+    if text in {"哪些对话中断了", "哪些会话中断了", "list interrupted",
+                "show interrupted", "which conversations were interrupted"}:
+        return "list", ""
+    if text in TRIGGERS:
+        return "resume", ""
+    # Keep the title opaque: only remove an explicit continuation prefix.
+    prefixes = ("继续", "接着聊", "接着做", "接着上次", "继续上次",
+                "恢复对话", "resume ", "continue ")
+    for prefix in prefixes:
+        if text.startswith(prefix):
+            title = text[len(prefix):].strip()
+            if title.startswith("〈") and title.endswith("〉"):
+                title = title[1:-1].strip()
+            if title:
+                return "resume", title
+    return "resume", text
+
+
 def resume(client, anchor):
     """Resolve once from current grants, then verify the snapshot before returning any text."""
     if client not in CLIENTS or not isinstance(anchor, str) or not 0 < len(anchor.strip()) <= 512:
         return dict(state="none", items=[])
-    text = anchor.strip().casefold()
+    action, text = _anchor_intent(anchor)
     unknown = dict(state="unknown", items=[], requires_confirmation=True,
                    notice="来源或授权变化，请核对。Source changed. Verify before continuing.")
     try:
@@ -190,12 +211,25 @@ def resume(client, anchor):
             result, _ = inspect(k, g)
             t = result["target"]
             label = " / ".join([t["workspace"], t["title"], t["source"]])
-            if text in TRIGGERS or text in (t["title"].casefold(), label.casefold()):
+            title = " ".join(t["title"].casefold().split())
+            wanted = " ".join(text.split())
+            if action == "list":
+                # An interrupted list contains only authorized labels. Never expose
+                # an older completed turn as a fallback.
+                if result["state"] == "unknown":
+                    matches.append((k, result, label))
+            elif not wanted or wanted in (title, label.casefold()):
                 matches.append((k, result, label))
         if grants(client) != before:
             return unknown
         if not matches:
             return dict(state="none", items=[], notice="没有已共享的匹配会话。No shared match.")
+        if action == "list":
+            return dict(state="interrupted", items=[],
+                        candidates=[r["target"] for _, r, _ in matches],
+                        requires_confirmation=True,
+                        notice="中断对话仅列出已授权标题、工作区和来源。"
+                               "Interrupted conversations are listed by authorized labels only.")
         if len(matches) > 1:
             return dict(state="choose", items=[], choices=[r["target"] for _, r, _ in matches],
                         requires_confirmation=True, notice="请选择工作区 / 对话 / 来源。Choose a conversation.")
