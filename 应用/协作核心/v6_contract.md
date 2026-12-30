@@ -671,6 +671,7 @@ dispatch_policy.step_route consumes a structured operation. choose_plan compares
 `POST history/continuation` 接收当前 project、task_id、source、client 和 action。只有 status 可以省略 revision，其他操作须提交 status 返回的原值。share 按任务、来源会话和接收端授权，archive 暂停接续，restore 重新核验原会话，revoke 删除授权，preview 只投影当前已共享的最新问答。返回 state（off、active、archived）及 revision，preview 另含 preview.state 和 preview.items。该接口不能操作原生客户端的归档。独立只读工具和撤销步骤见 docs/continuation.md。
 
 `POST history/native-session` 只处理当前项目，要求 project、source、session 和 action。服务启动时通过 native_sessions 注入 native_sessions.Host，未接入时返回 api=unsupported。仅可信宿主的 authorize(target, action) 可授予精确项目、来源、会话、归档范围与动作的权限，正文、环境和请求参数都不能授权。适配器自行限制 RPC 时长，不传递原始错误或日志。
+归档读取必须使用同一目标的显式授权回执；开始读取、每一页和结束复读都要确认项目、来源、会话、分组/任务（若适用）和 archive_state 一致。任何宿主能力缺失返回 `unsupported`，权限失败返回 `denied`，回执不完整、重复或归属变化返回 `unknown`/`unavailable`。工作台接续的 archive/restore 只改变共享授权状态，不能替代原生归档，也不能扫描或写入原生库。
 
 source=codex 时，action=sync 对已核对的活跃根线程同步分区，check 仅查询（archived 可选布尔值）。codex_rpc(method, params) 对应已连接的 App Server，desktop_sections() 单独返回桌面可见的分区 ID 列表。响应 api 为 ok、unknown、unsupported 或 denied，member 为 verified 或 unknown，desktop 为 visible、pending_refresh、unsupported 或 unknown。archive_state 只在成员核验后指示 active 或 archived。归档及恢复由客户端自行操作。分区 ID 在工作台 v6_kv 按规范项目目录和宿主保存，创建回执丢失时保留 pending 并禁止自动重建。先在客户端确认后再由维护者核对映射。禁止从同名分区推断归属。
 
