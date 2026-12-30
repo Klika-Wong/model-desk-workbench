@@ -44,6 +44,15 @@ class TestPublicTurns(NativeCase):
             self.assertNotIn("hidden", str(out))
             self.assertNotIn("thread/section/move", self.cx.calls)
 
+    def test_late_foreign_turn_discards_entire_page(self):
+        for field in ("sessionId", "cwd", "projectId", "threadId", "archived"):
+            with self.subTest(field=field):
+                self.turns[1][field] = "foreign"
+                out = self.check(action="read")
+                self.assertEqual(out["reason"], "owner_changed")
+                self.assertEqual(out["turns"], [])
+                del self.turns[1][field]
+
     def test_start_and_limit(self):
         page = self.check(action="read", start=0, limit=1)
         self.assertEqual(page["next_start"], 1)

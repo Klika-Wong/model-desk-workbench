@@ -1,5 +1,7 @@
 **简体中文** · [English](README.en.md)
 
+[Windows 预览版跨客户端接续指南](docs/continuation.md) · 在工作台任务对话中选择接收端，可预览最新公开问答、暂停共享或撤销授权。
+
 <p align="center"><img src="docs/readme/logo.png" width="76" height="76" alt="个人中台图标"></p>
 
 # Model Desk Workbench · 个人中台 [![Tweet this](https://img.shields.io/badge/Tweet_this-111111?logo=x&logoColor=white)](https://twitter.com/intent/tweet?text=%E5%90%8C%E6%97%B6%E7%94%A8%20Codex%20%E5%92%8C%20OpenCode%20%E5%86%99%E4%BB%A3%E7%A0%81%E6%97%B6%EF%BC%8C%E6%88%91%E6%83%B3%E5%9C%A8%E4%B8%80%E4%B8%AA%E5%9C%B0%E6%96%B9%E7%9C%8B%E5%88%B0%E5%AE%83%E4%BB%AC%E6%94%B9%E4%BA%86%E4%BB%80%E4%B9%88%E3%80%82Model%20Desk%20Workbench%20%E6%8A%8A%E4%BB%BB%E5%8A%A1%E3%80%81Diff%E3%80%81%E9%A1%B9%E7%9B%AE%E8%AE%B0%E5%BF%86%E5%92%8C%20Token%20%E7%94%A8%E9%87%8F%E6%94%BE%E5%9C%A8%E5%90%8C%E4%B8%80%E4%B8%AA%20Windows%20%E5%B7%A5%E4%BD%9C%E5%8F%B0%E9%87%8C%E3%80%82&url=https%3A%2F%2Fgithub.com%2FKlika-Wong%2Fmodel-desk-workbench)

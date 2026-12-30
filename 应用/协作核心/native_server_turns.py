@@ -72,7 +72,14 @@ def read_turns(host, target, *, start=0, limit=MAX_PAGE):
             take = min(MAX_PAGE, start + limit - len(seen))
             page = host.call(target, "read", "thread/turns/list", threadId=target.session,
                              sortDirection="asc", itemsView="full", limit=take, cursor=cursor)
-            if page.get("threadId", target.session) != target.session:
+            def belongs(row):
+                return (row.get("threadId", target.session) == target.session
+                        and row.get("sessionId", owner[2]) == owner[2]
+                        and row.get("cwd", target.project) == target.project
+                        and row.get("projectId", owner[3]) == owner[3]
+                        and row.get("archived", target.archived) is target.archived)
+
+            if not belongs(page):
                 return unavailable("owner_changed")
             rows = page.get("data")
             if not isinstance(rows, list) or len(rows) > take:
@@ -80,7 +87,7 @@ def read_turns(host, target, *, start=0, limit=MAX_PAGE):
             for turn in rows:
                 if not isinstance(turn, dict) or not identifier(turn.get("id")) or turn["id"] in seen:
                     return unavailable("ambiguous_history")
-                if turn.get("threadId", target.session) != target.session:
+                if not belongs(turn):
                     return unavailable("owner_changed")
                 index = len(seen)
                 seen.add(turn["id"])

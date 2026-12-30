@@ -38,6 +38,19 @@ class ArchiveCase(NativeCase):
 
 
 class TestWorkBuddy(ArchiveCase):
+    def test_mismatched_turn_owner_is_never_exported(self):
+        from dataclasses import replace
+        original = self.host
+        for field in ("groupId", "taskId", "sessionId", "threadId", "cwd", "source"):
+            def foreign(*args):
+                page = self.public(*args)
+                page["turns"][0][field] = "other"
+                return page
+            self.host = replace(original, archive_turns=foreign)
+            result = self.query(action="read")
+            self.assertEqual(result["turns"], [], field)
+            self.assertNotEqual(result["api"], "ok")
+
     def test_archive_read_restore_and_group_identity(self):
         row = self.rows["workbuddy"][0]
         original = dict(row)

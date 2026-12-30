@@ -1,3 +1,4 @@
+import Continuation from './Continuation';
 import { useSessionDraft } from '../sessionDraft';
 import TaskProgress, {useContextMode} from './TaskProgress';
 import { DialogueAnswer, useDialogueHistory, type Turn } from './DialogueHistory';
@@ -101,6 +102,7 @@ export default function NativeTaskChat({project, task, select, entries, active, 
     <option value="">{uiText('选择任务')}</option>{tasks.map(t => <option key={t.id} value={t.id}>{t.title}</option>)}
   </select> : <small role="status">{error ? null : uiText(tasks ? "当前项目暂无协作任务" : "正在读取协作任务…")}</small>}</label></header>
     {!!tasks?.length && !tasks.some(t => t.id === task) && <p className="muted">{uiText("请选择归属任务以打开对话。")}</p>}{error && <p role="alert">{uiError(error)}</p>}
+    {task && tasks?.some(t => t.id === task) && <Continuation key={JSON.stringify([project,host,task])} project={project} task={task} host={host}/>}
     {task && tasks?.some(t => t.id === task) && <Conversation insert={insert} consumed={consumed} key={JSON.stringify([project,host,task])} host={host} project={project} task={task} active={active}
       entries={entries.filter(e => e.host === host && e.enabled && e.dispatch_allowed !== false && (e.account_ref || 'default') === 'default')}/>}
   </section>;
