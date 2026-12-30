@@ -1,0 +1,35 @@
+name: Isolated native OpenCode bridge
+on:
+  push:
+    branches: [codex/bridge-check-preview3]
+permissions:
+  contents: read
+jobs:
+  bridge:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    env:
+      PYTHONUTF8: '1'
+      RUN_OPENCODE_BRIDGE_LIVE: '1'
+      OPENCODE_DISABLE_AUTOUPDATE: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 0cd362e3df280362f0615bd72241f28d8c916dde
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: python -m pip install -q -r .runtime/requirements.lock
+      - run: npm install -g @opencode/cli@2.4.2 --no-audit --no-fund
+      - run: |
+          $env:TEMP=$env:TMP=$env:RUNNER_TEMP
+          $native = Get-ChildItem -LiteralPath "$(npm root -g)/@opencode" -Recurse -Filter opencode.exe | Select-Object -First 1
+          if ($native) { $env:PATH = "$($native.Directory.FullName);$env:PATH" }
+          opencode --version
+          opencode mcp list
+          Start-Sleep -Seconds 5
+          python -m unittest discover -s 应用/协作核心 -p test_opencode_bridge.py -v
