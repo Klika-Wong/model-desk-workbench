@@ -14,6 +14,8 @@ from pathlib import Path, PureWindowsPath
 import re
 import uuid
 
+from system_paths import normalize_system_prefix
+
 _ENTRY_SUFFIXES = frozenset({".json", ".md"})
 _KINDS = frozenset({"fact", "decision", "agreement", "lesson", "risk", "preference"})
 
@@ -50,6 +52,7 @@ def _iso(value=None):
 
 def _unlinked(path):
     try:
+        path = normalize_system_prefix(path)
         parts = (path, *path.parents)
     except (OSError, RuntimeError) as exc:
         raise PoolImportError(f"cannot inspect path: {path}") from exc

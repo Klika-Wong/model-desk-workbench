@@ -21,6 +21,8 @@ import sqlite3
 import subprocess
 import uuid
 
+from system_paths import normalize_system_prefix
+
 MEMORY_DIR_NAME = ".workbench-memory"
 DEFAULT_SETTINGS = {
     "retention_days": 30,
@@ -89,6 +91,7 @@ def _parse_dt(value):
 def _unlinked(path):
     """拒绝路径自身或任意父级上的 symlink / junction。"""
     try:
+        path = normalize_system_prefix(path)
         parts = (path, *path.parents)
     except (OSError, RuntimeError) as exc:
         raise MemoryFlowError(f"cannot inspect path: {path}") from exc

@@ -39,6 +39,55 @@ class Probe:
         return self.versions.get(pid, pid + 10), pid << 20, 2 * pid << 20
 
 
+@unittest.skipUnless(sys.platform == "darwin", "macOS")
+class MacResources(unittest.TestCase):
+    def test_sample_synthetic_child_without_exposing_process_metadata(self):
+        with subprocess.Popen([sys.executable, "-I", "-c", "import sys;sys.stdin.readline()"],
+                              stdin=subprocess.PIPE) as child:
+            try:
+                row = ResourceMonitor(executor_pids=[child.pid]).snapshot()
+                self.assertGreater(row["total_mb"], 0)
+                self.assertGreater(row["tree_mb"], 0)
+                self.assertEqual(row["groups"]["executors"]["count"], 1)
+                self.assertGreater(row["groups"]["executors"]["working_set_mb"], 0)
+                self.assertTrue(row["partial"])
+                self.assertIsNone(row["private_mb"])
+                self.assertTrue(all(group["private_mb"] is None for group in row["groups"].values()))
+            finally:
+                child.stdin.close()
+
+    def test_policy_reads_only_system_memory_and_keeps_last_profile_on_failure(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        now = [0]
+        monitor = ResourceMonitor(_clock=lambda: now[0])
+        low = SimpleNamespace(total=16 << 30, available=512 << 20)
+        with patch("psutil.virtual_memory", side_effect=[low, OSError()]), patch("psutil.Process") as process:
+            self.assertEqual(monitor.policy()["pressure"], "critical")
+            now[0] = 11
+            policy = monitor.policy()
+            self.assertEqual(policy["pressure"], "unknown")
+            self.assertEqual(policy["profile"], "constrained")
+            process.assert_not_called()
+
+    def test_machine_readings_use_sample_deltas(self):
+        from collections import namedtuple
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        import machine_status
+        cpu = namedtuple("cpu", "user system idle")
+        sample = SimpleNamespace(total=16 << 30, available=3 << 30)
+        with patch("machine_status._previous", None), patch("machine_status._sample", None), \
+                patch("machine_status._sample_time", 0), patch("network_monitor.snapshot", return_value={}), \
+                patch("psutil.virtual_memory", return_value=sample), \
+                patch("psutil.cpu_times", side_effect=[cpu(1, 2, 3), cpu(2, 3, 9)]):
+            first = machine_status.resources()
+            self.assertIsNone(first["cpu_percent"])
+            self.assertEqual(first["memory_used"], 13 << 30)
+            machine_status._sample_time -= 2
+            self.assertEqual(machine_status.resources()["cpu_percent"], 25.0)
+
+
 class Resources(unittest.TestCase):
     def setUp(self):
         self.probe = Probe()

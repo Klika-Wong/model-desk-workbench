@@ -1,4 +1,4 @@
-"""Read-only Windows memory samples for the current workbench and its descendants.
+"""Read-only Windows and macOS memory samples for the current workbench and its descendants.
 
 All sizes are MiB. Working sets can count shared pages more than once. Private
 bytes measure private commit, not exclusive physical RAM. No command line, path,
@@ -9,6 +9,7 @@ import ctypes as ct
 from ctypes import wintypes as wt
 from datetime import datetime, timezone
 import os
+import sys
 import threading
 import time
 
@@ -102,6 +103,47 @@ class _Windows:
             self.close(handle)
 
 
+class _Darwin:
+    """Sample resident memory only. macOS has no Windows private commit counter."""
+
+    def __init__(self, root):
+        import psutil
+        self.ps = psutil
+        self.root = root
+
+    def physical(self):
+        try:
+            info = self.ps.virtual_memory()
+        except self.ps.Error as exc:
+            raise OSError("memory status unavailable") from exc
+        return info.total / _MIB, info.available / _MIB
+
+    def children(self):
+        cutoff = time.time()
+        children = defaultdict(list)
+        try:
+            for child in self.ps.Process(self.root).children(recursive=True):
+                try:
+                    kind = "qt_other" if child.name().startswith("QtWebEngineProc") else "other"
+                    children[child.ppid()].append((child.pid, kind))
+                except self.ps.NoSuchProcess:
+                    continue
+        except self.ps.Error as exc:
+            raise OSError("process inventory unavailable") from exc
+        return cutoff, children
+
+    def process(self, pid):
+        try:
+            process = self.ps.Process(pid)
+            with process.oneshot():
+                born, resident = process.create_time(), process.memory_info().rss
+            if not process.is_running():
+                raise OSError("process exited during sampling")
+        except self.ps.Error as exc:
+            raise OSError("process sample unavailable") from exc
+        return born, resident, None
+
+
 def _pids(values):
     return {pid for pid in values if type(pid) is int and 0 < pid <= 0xffffffff}
 
@@ -125,6 +167,11 @@ class ResourceMonitor:
             try:
                 self._probe = _Windows()
             except (AttributeError, OSError):
+                pass
+        if self._probe is None and sys.platform == "darwin":
+            try:
+                self._probe = _Darwin(self._root)
+            except (ImportError, OSError):
                 pass
         self._clock = _clock
         self._lock = threading.Lock()
@@ -225,7 +272,8 @@ class ResourceMonitor:
             row = groups[group]
             row["count"] += 1
             row["working_set_mb"] += working / _MIB
-            row["private_mb"] += private / _MIB
+            if private is not None:
+                row["private_mb"] += private / _MIB
             for child, kind in children.get(pid, ()):
                 todo.append((child, "executors" if group == "executors" else kind, born))
         result = dict(process_count=sum(g["count"] for g in groups.values()),
@@ -236,6 +284,14 @@ class ResourceMonitor:
         for row in groups.values():
             for key in ("working_set_mb", "private_mb"):
                 row[key] = round(row[key], 1)
+        if sys.platform == "darwin" and (self._probe is None or isinstance(self._probe, _Darwin)):
+            result.update(partial=True, private_mb=None)
+            for row in groups.values():
+                row["private_mb"] = None
+            if not result["process_count"]:
+                result["tree_mb"] = None
+                for row in groups.values():
+                    row["working_set_mb"] = None
         return result, groups
 
     def snapshot(self):

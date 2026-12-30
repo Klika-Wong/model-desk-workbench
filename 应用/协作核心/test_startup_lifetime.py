@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -26,6 +27,7 @@ class StartupTests(unittest.TestCase):
             rows.return_value = [(1, 6, "other.exe", None)]
             self.assertFalse(machine_status.harness_running())
 
+    @patch.object(claude_connection, "_WINDOWS", True)
     def test_no_registration_when_config_cannot_be_read(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, CLAUDE_CONFIG_DIR=temp), \
                 patch("shutil.which", return_value=sys.executable), patch("subprocess.run") as launch:
@@ -36,6 +38,7 @@ class StartupTests(unittest.TestCase):
                 self.assertEqual(result[str(project)], "configuration_unreadable")
                 launch.assert_not_called()
 
+    @patch.object(claude_connection, "_WINDOWS", True)
     def test_deduplicate_and_stop_registration(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, CLAUDE_CONFIG_DIR=temp), \
                 patch("shutil.which", return_value=sys.executable), patch("subprocess.run") as launch:
@@ -82,6 +85,7 @@ class StartupTests(unittest.TestCase):
                 usage.today()
             self.assertEqual(usage.today()["calls"], 0)
 
+    @patch.object(claude_connection, "_WINDOWS", True)
     def test_duplicate_projects_and_existing_registration(self):
         import json
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, CLAUDE_CONFIG_DIR=temp), \
@@ -180,6 +184,8 @@ class LifetimeTests(unittest.TestCase):
     def test_pipe_close_during_read(self):
         api = Mock()
         api.CreateFileW.return_value = 41
+        if os.name != "nt":
+            self.enterContext(patch.object(bridge, "os", SimpleNamespace(name="nt")))
         with patch.object(bridge.ctypes, "WinDLL", return_value=api, create=True), \
                 patch.object(bridge.WindowsPipe, "verified_process", return_value=42):
             pipe = bridge.WindowsPipe("fixture", "fixture")

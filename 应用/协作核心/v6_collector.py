@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import sqlite3
+import sys
 from contextlib import closing, ExitStack
 from functools import lru_cache
 from heapq import merge
@@ -18,6 +19,7 @@ from urllib.parse import unquote
 from benefits.matching import PREFIX, user_input
 from memory_flow import _unlinked
 from stage_executors import resolve_opencode_cli
+from system_paths import normalize_system_prefix
 from v6_store import V6Store, digest, dumps, now
 
 _HEADER = re.compile(rb'"type"\s*:\s*"([^"]+)"')
@@ -27,10 +29,34 @@ _COUNTERS = {"input_tokens": "input_tokens", "output_tokens": "output_tokens",
 
 
 def _project_key(path):
+    if sys.platform == "darwin":
+        # Do not resolve arbitrary paths supplied by session metadata. Only verified
+        # system aliases may identify the same project as its physical store path.
+        if not isinstance(path, (str, Path)):
+            return None
+        native = Path(path)
+        if not native.is_absolute() or ".." in native.parts:
+            return None
+        return str(normalize_system_prefix(native))
     value = os.path.normcase(os.path.abspath(path))
     if value.startswith("\\\\?\\unc\\"):
         return "\\\\" + value[8:]
     return value.removeprefix("\\\\?\\")
+
+
+def _workspace_uri_key(uri):
+    if sys.platform != "darwin":
+        return unquote(uri).casefold()
+    # Only local file URIs may supply a macOS workspace. Decode once, without
+    # folding case on potentially case-sensitive volumes or resolving user links.
+    scheme, _, path = uri.partition("://")
+    if (scheme.lower() != "file" or not path.startswith("/") or path.startswith("//")
+            or re.search(r"[?#\x00-\x1f]|%(?:00|2[fF]|(?![a-fA-F0-9]{2}))", path)):
+        return None
+    try:
+        return _project_key(unquote(path, errors="strict"))
+    except UnicodeDecodeError:
+        return None
 
 
 def _counter(value):
@@ -156,8 +182,15 @@ class NativeCollector:
                 state = old
                 self.store.set_value(key, state)
         identity = [stat.st_dev, stat.st_ino]
-        if state.get("identity") != identity or stat.st_size < state.get("offset", 0):
+        # Previously missed projects under /tmp and /var can already have a v2
+        # negative cursor. Recheck once, without rewinding positive usage totals.
+        system_root = (sys.platform == "darwin" and
+                       self.store.project.parts[:3] in (("/", "private", "tmp"), ("/", "private", "var")))
+        stale_negative = system_root and not state.get("matched") and not state.get("system_prefix_checked")
+        if stale_negative or state.get("identity") != identity or stat.st_size < state.get("offset", 0):
             state = dict(offset=0, identity=identity, matched=False, totals={})
+        if system_root:
+            state["system_prefix_checked"] = True
         imported = 0
         if state.get("offset") == stat.st_size:
             self.codex_sessions += int(state.get("matched", False))
@@ -486,7 +519,7 @@ class NativeCollector:
         count = sessions = failures = 0
         for marker in root.glob("*/.project_root"):
             _unlinked(marker)
-            if Path(marker.read_text(encoding="utf-8-sig").strip()) != self.store.project:
+            if normalize_system_prefix(Path(marker.read_text(encoding="utf-8-sig").strip())) != self.store.project:
                 continue
             for path in marker.parent.glob("chats/session-*.json*"):
                 if path.suffix not in {".json", ".jsonl"}:
@@ -499,13 +532,18 @@ class NativeCollector:
         return count, f"匹配 {sessions} 份会话记录" + (f"，{failures} 份待重读" if failures else "") + _scan_notes(warnings)
 
     def _agy_sources(self):
-        expected = unquote(self.store.project.as_uri()).casefold()
+        expected = _workspace_uri_key(self.store.project.as_uri())
+        if expected is None:
+            return {}, set(), 0
         sessions = {}
         ambiguous = set()
 
         @lru_cache(maxsize=128)
         def membership(raw):
-            uris = [unquote(uri).casefold() for uri in json.loads(raw or "[]") or [] if isinstance(uri, str)]
+            values = json.loads(raw or "[]") or []
+            if not isinstance(values, list):
+                return False, True
+            uris = [_workspace_uri_key(uri) if isinstance(uri, str) else None for uri in values]
             return expected in uris, any(uri != expected for uri in uris)
 
         def entries(db, root):

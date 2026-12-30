@@ -1,6 +1,14 @@
 # 个人中台 V6 统一架构与前后端冻结契约
 
 
+### macOS 上的 V6 桌面服务
+
+非 Windows 系统仍使用 `127.0.0.1`、随机端口和独立会话 nonce。即使窗口请求 `desktop_chat=True`，也不发布 Windows 桌面对话票据或启动托管网关。导入的网关开关在读取时按关闭返回，并附提示。保存代理且 `gateway=false` 可用，启用网关、保存手动密钥、请求 Magpie 兼容服务或切换相应线路会返回 HTTP 400 并说明平台限制。缺少 PowerShell 时终端请求失败，隔离 CMD 不回退到普通终端。
+
+非 Windows 上的 `personal-workbench` 连接器将 `workbuddy_gateway.state` 标为 `unsupported_platform`，省略 WorkBuddy 和 Magpie 工具指针。工具目录不含这两组及 `workbench_antigravity`。`workbench_status` 返回 `conversation_wakeup=false`，`model_switch=manual`。
+
+macOS 首次接入向导使用 POSIX Shell 和当前 Python 解释器。命令行 `connect` 与 `POST memory/setup` 将 Claude Code 自动登记结果标为 `unsupported_platform`，不查找 Windows 客户端或修改其个人配置。新增的项目指南省略依赖桌面授权的工具。`GET network/antigravity/models` 和 `GET network/client-models` 均在查询 Magpie 前返回 HTTP 400。
+
 ### Codex连接与首轮上下文
 
 WORKBENCH_CODEX_RETRY_GUARD 默认 0。设为 1 时，Codex 只读、无执行预算的项目对话在同一轮连续收到至少 3 次连接重试通知，且从首次起已满 90 秒时，在该次重试通知处停止等待。收到有效输出或工具进展即重新计数。无重试通知的长推理仍按原上限等待。支持复用进程及无工作台 MCP 的 exec 路径。中断标记为结果未知，先核对原生会话，不补发。
@@ -447,7 +455,7 @@ MCP workbench_antigravity 的 ask、prompt、state 与 agy/agent 的 prompt、st
 
 ## Gemini终端
 
-POST gemini/open 接收 project，必须等于桌面当前选中的绝对路径。成功返回 project 和 pid。Antigravity 原生 MCP 服务只为已挂载项目提供 open_gemini_cli。
+POST gemini/open 接收 project，必须等于桌面当前选中的绝对路径。成功返回 project 和 pid。Antigravity 原生 MCP 服务只为已挂载项目提供 open_gemini_cli。交互窗口仅支持 Windows，其他平台在查找程序和读取绑定凭据前返回不支持提示。
 
 ## 本机今日用量
 
@@ -458,6 +466,8 @@ GET usage/companies/today 按 UTC+8 返回可读取的本机调用。companies �
 V6 桌面设置按当前 Windows 用户保存开关。开启时后台读取本机诊断，工作台 Codex 阶段在新进程启动前核对冷却期。桌面按需启动用户选择的 Antigravity 程序并核对窗口。检测启用时，底栏提供最近报错入口，合并 Codex 最近 24 小时的 429 和本次桌面会话检测到的异常，按时间倒序展示最多 20 条。
 
 ### 项目模型与本机运行
+
+macOS 使用 psutil 的系统可用内存估值和工作台既有分档，压力反映工作台的剩余容量阈值。进程树内存按 RSS 求和，无法提供 Windows 专用提交量时返回 private_mb=null、partial=true。缺少采样支持时保留 unknown 压力和原刷新策略。
 
 GET machine/policy 只读取系统压力，返回 pressure、profile、sample_interval_ms、poll_multiplier。界面可见时每 30 秒刷新。balanced、economy、constrained 对应 3000/5000/10000 毫秒和 1/2/4 倍非关键刷新间隔。恢复需越过阈值 15% 且连续两次满足条件。
 
@@ -481,6 +491,8 @@ GET memory/merge-public?project= 返回只读来源对照 review（文件、相�
 项目记忆优先开关：POST memory/priority，字段 project、enabled，回执 enabled。配置读取见 memory/setup 的 priority。 enabled / priority 仅在 AGENTS.md、CLAUDE.md、GEMINI.md 三个托管指引均有效时为 true；新增 priority_status（enabled、state、clients），state 为 enabled / partial / disabled，clients 按文件名给出 enabled / disabled / needs_review。链接、不可读和非普通文件指引仅报告 needs_review，不阻断连接查询，修改仍拒绝。旧前端仍只展示布尔值，不新增部分开启指示；部分开启可重新启用补齐缺失指引，也可通过 API 明确关闭，已编辑或不安全指引需先核对。MCP workbench_connection 每次查询当前状态（project_memory_priority、project_memory_priority_status），project_memory_priority_reconnect_required 为 true 时表示启动指引与当前全局开关不同，应重新连接；这不会撤回模型已读取的上下文。
 
 ## 项目 MCP 管理
+在 POSIX 系统，带有 pyvenv.cfg 的 Python 虚拟环境通过 bin/python 或带版本号的同名符号链接启动时，保留该入口，登记时记录解释器实际路径，连接前重新核对。环境标记缺失或解释器指向改变时停止连接。该内部记录不进入 GET 响应。
+
 GET workspace/mcp 返回当前项目的 servers、hosts 及最近 50 条 calls。POST 必须携带当前 project、name 和 action。add 传 kind=stdio（command 绝对路径及 args 数组）或 http（url），env 只接收变量名数组，HTTP 可指定一个 Bearer 来源。发现工具后默认停用。test、grant、delete 需附最新 revision。grant 传 enabled、hosts、allowed，授权仅适用于本项目。test 重新发现时移除已消失或只读标记变化的授权。每次更新使旧中继失效。每项目保存最近 500 条调用元数据，不保存参数、输出或凭据。项目对话按授权工具调用，V6 只读阶段额外校验 readOnlyHint，限定输入和进程隔离不注入。常驻 ACP 连接修改授权后需重连。
 
 save_value 和 clear_value 使用当前 revision 和 variable，仅限登记过的环境变量名。save_value 接收 value 后使用 Windows DPAPI 加密，按当前用户、项目、服务与变量隔离。响应只返回 saved 与 missing 名称列表。清除本地值后回到系统环境变量。已连接的中继需重连。

@@ -3,10 +3,11 @@ import socket
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import first_use
 from shared_memory import import_selected
@@ -24,6 +25,16 @@ class FirstUseTests(unittest.TestCase):
             CODEX_HOME=str(self.root / "codex"), CLAUDE_CONFIG_DIR=str(self.root / "claude"),
             OPENCODE_CONFIG_DIR=str(self.root / "opencode")))
         self.enterContext(patch.object(Path, "home", return_value=self.root))
+
+    def test_windows_guidance_keeps_powershell_quotes_and_console_python(self):
+        with patch("first_use.os") as platform, patch.object(sys, "executable", str(self.root / "pythonw.exe")):
+            platform.name = "nt"
+            text = first_use.guidance(self.root / "A'B", ["Claude Code"])
+        self.assertIn("PowerShell", text)
+        self.assertIn("\n& '", text)
+        self.assertIn("python.exe' -X utf8", text)
+        self.assertIn("A''B' inspect", text)
+        self.assertIn("A''B' connect", text)
 
     def test_owner_selects_global_and_registered_sources(self):
         notes = self.root / "notes"
@@ -64,17 +75,21 @@ class FirstUseTests(unittest.TestCase):
 
     def test_windows_exceptions_merge_with_environment(self):
         first_use.save_network("system", 7897, False)
+        if os.name != "nt":
+            self.enterContext(patch.object(first_use, "os", SimpleNamespace(name="nt", environ=os.environ)))
+            self.enterContext(patch.dict(sys.modules, winreg=MagicMock()))
         rules = dict(ProxyEnable=1, ProxyOverride="intranet.example;*.corp.example;<local>;10.*")
         with patch("winreg.OpenKey"), patch("winreg.QueryValueEx", side_effect=lambda key, name: (rules[name], 1)), \
                 patch("urllib.request.getproxies", return_value={"http":"http://proxy.example", "no":"env.example"}):
             env = first_use.proxy_env()
             self.assertEqual(env["NO_PROXY"], "env.example,intranet.example,.corp.example,127.0.0.1,localhost,::1")
             with patch("urllib.request.getproxies", return_value={"no": "env.example"}), \
-                    patch("urllib.request.getproxies_registry", return_value={"https": "http://proxy.example"}):
+                    patch("urllib.request.getproxies_registry", return_value={"https": "http://proxy.example"}, create=True):
                 self.assertEqual(first_use.proxy_env()["HTTPS_PROXY"], "http://proxy.example")
             first_use.save_network("local", 7890, False)
             self.assertNotIn("intranet.example", first_use.proxy_env()["NO_PROXY"])
 
+    @unittest.skipUnless(os.name == "nt", "Windows WorkBuddy gateway")
     def test_desktop_gateway_hands_port_to_standalone(self):
         import workbuddy_gateway as gateway
         with socket.socket() as sock:

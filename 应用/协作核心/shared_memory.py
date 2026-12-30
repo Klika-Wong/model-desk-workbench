@@ -8,6 +8,7 @@ import re
 import unicodedata
 
 from memory_flow import _unlinked
+from system_paths import normalize_system_prefix
 from pool_import import _sensitive_labels
 
 # Only project-scoped notes and project instructions are eligible for discovery.
@@ -23,6 +24,7 @@ LIMIT = 1024 * 1024
 
 
 def discover(project):
+    project = normalize_system_prefix(project)
     sources = []
     from project_memory_priority import block
     route_only = block(True)
@@ -56,13 +58,31 @@ def discover(project):
 def claude_directory(project):
     # Claude encodes project paths into directory names. Distinct paths can collide.
     config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
-    slug = re.sub(r"[^a-zA-Z0-9]", "-", str(project))
+    project = normalize_system_prefix(project)
+    def slug_for(path):
+        return re.sub(r"[^a-zA-Z0-9]", "-", str(path))
+    slug = slug_for(project)
     directory = config / "projects" / slug / "memory"
-    if not directory.is_dir():
+    # Darwin clients may have registered /tmp or /var before the store
+    # expanded it. Consider only a verified OS alias of this exact project.
+    alias = None
+    if project.parts[:3] in (("/", "private", "tmp"), ("/", "private", "var")):
+        short = Path("/", *project.parts[2:])
+        if normalize_system_prefix(short) == project:
+            alias = short
+    if alias is None and not directory.is_dir():
         return None
     registry = config / ".claude.json" if os.environ.get("CLAUDE_CONFIG_DIR") else Path.home() / ".claude.json"
     try:
         projects = json.loads(registry.read_bytes()).get("projects", {})
+        if alias is not None:
+            names = {slug_for(Path(p)) for p in projects if Path(p) in (project, alias)}
+            if len(names) != 1:
+                return None
+            slug = names.pop()
+            directory = config / "projects" / slug / "memory"
+            if not directory.is_dir():
+                return None
         matching = {Path(p).resolve() for p in projects if Path(p).is_absolute() and
                     re.sub(r"[^a-zA-Z0-9]", "-", str(Path(p))).casefold() == slug.casefold()}
         if matching == {project}:

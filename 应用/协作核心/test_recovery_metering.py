@@ -1,5 +1,7 @@
 """Offline regression scenarios for dialogue recovery and native metering."""
 import json
+import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 import subprocess
@@ -20,7 +22,7 @@ class RecoveryMeteringTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name).resolve(strict=True)
         self.project = self.root / "project"
         self.project.mkdir()
         self.store = V6Store(self.project, hosts_override={"gemini": True, "codex": True})
@@ -131,24 +133,31 @@ class RecoveryMeteringTests(unittest.TestCase):
     def test_cannot_reconcile_a_live_send(self):
         started, release = threading.Event(), threading.Event()
         args = dict(task_id="task",host="codex")
-        def hold(store, data, cancel, report=None):
+        def hold(store, data, cancel, report=None, *, submission=None):
+            self.assertIsNone(submission)
             started.set()
-            release.wait(5)
-        with patch("task_dialogue._send_chat", side_effect=hold):
-            worker = threading.Thread(target=native_chat,args=(self.store,args,threading.Event()))
-            worker.start()
+            self.assertTrue(release.wait(5))
+        with patch("task_dialogue._send_chat", side_effect=hold) as send, ThreadPoolExecutor(max_workers=1) as pool:
+            worker = pool.submit(native_chat, self.store, args, threading.Event())
             try:
                 self.assertTrue(started.wait(2))
                 with self.assertRaisesRegex(ValueError, "仍在执行"):
                     native_chat(self.store,args | {"action":"reconcile","turn_id":"original"},threading.Event())
             finally:
                 release.set()
-                worker.join(5)
+                worker.result(timeout=5)  # Surface errors in the worker as test failures.
+            send.assert_called_once()
 
     def test_codex_recovers_old_negative_cursor_once(self):
         root = self.root / "sessions"
         root.mkdir()
-        for i, cwd in enumerate((str(self.project), chr(92)*2+"?"+chr(92)+str(self.project))):
+        project = str(self.store.project)
+        # A second spelling of the same absolute path, local to the host OS.
+        if os.name == "nt":
+            alternate = "\\\\?\\" + ("UNC\\" + project[2:] if project.startswith("\\\\") else project)
+        else:
+            alternate = project + "/."
+        for i, cwd in enumerate((project, alternate)):
             path = root / (str(i)+".jsonl")
             rows = [dict(type="session_meta",payload=dict(id=str(i),cwd=cwd,source="cli")),
                     dict(type="event_msg",timestamp="2026-12-01T04:00:00Z",payload=dict(type="token_count",
@@ -161,9 +170,77 @@ class RecoveryMeteringTests(unittest.TestCase):
         collector = NativeCollector(self.store,sessions_root=root)
         self.assertEqual(collector.collect_codex(),2)
         self.assertEqual(collector.collect_codex(),0)
+        cursor = self.store.get_value("native_scope_cursor_v2:" + digest(str(path)))
+        self.assertIs(cursor["matched"], True)
+        self.assertEqual(cursor["offset"], path.stat().st_size)
         calls = self.store.ledger.export()["calls"]
         inputs = [o["value"] for c in calls for o in c["result"]["observations"] if o["metric"]=="input_tokens"]
         self.assertEqual(inputs,[7,7])
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS system aliases")
+    def test_mac_codex_alias_recovers_negative_cursor_without_widening_scope(self):
+        root = self.root / "sessions"
+        root.mkdir()
+        # Only the recorded project label is virtual. Files and the ledger stay in the fixture.
+        alias = Path("/tmp") / self.root.name / "project"
+        physical = Path("/private") / alias.relative_to("/")
+        cases = (str(alias), str(alias) + "/child/..", str(alias) + "-other", "\\\\?\\" + str(physical))
+        for i, cwd in enumerate(cases):
+            path = root / f"{i}.jsonl"
+            rows = [dict(type="session_meta", payload=dict(id=str(i), cwd=cwd, source="cli")),
+                    dict(type="event_msg", timestamp="2026-12-01T04:00:00Z",
+                         payload=dict(type="token_count", info=dict(total_token_usage=dict(input_tokens=7+i))))]
+            path.write_text("".join(json.dumps(row)+"\n" for row in rows), encoding="utf8")
+            stat = path.stat()
+            self.store.set_value("native_scope_cursor_v2:" + digest(str(path)),
+                                 dict(matched=False, identity=[stat.st_dev, stat.st_ino], offset=stat.st_size))
+        with patch.object(self.store, "project", physical):
+            collector = NativeCollector(self.store, sessions_root=root)
+            self.assertEqual(collector.collect_codex(), 1)
+            self.assertEqual(collector.codex_sessions, 1)
+            with patch.object(Path, "open", side_effect=AssertionError("already checked")):
+                self.assertEqual(collector.collect_codex(), 0)
+        call, = self.store.ledger.export()["calls"]
+        self.assertEqual(call["metadata"]["task_id"], "native:0")
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS system aliases")
+    def test_mac_codex_keeps_positive_cursor_and_rejects_user_links(self):
+        from v6_collector import _project_key
+        link = self.root / "local-link"
+        link.symlink_to(self.project, target_is_directory=True)
+        self.assertNotEqual(_project_key(link), _project_key(self.project))
+        self.assertIsNone(_project_key("relative"))
+        self.assertIsNone(_project_key(None))
+        root = self.root / "sessions"
+        root.mkdir()
+        path = root / "positive.jsonl"
+        path.write_bytes(b"previously checked\n")
+        stat = path.stat()
+        self.store.set_value("native_scope_cursor_v2:" + digest(str(path)),
+                             dict(matched=True, identity=[stat.st_dev, stat.st_ino], offset=stat.st_size,
+                                  session_id="previous", totals={"input_tokens": 7}))
+        event = dict(type="event_msg", timestamp="2026-12-01T04:00:01Z",
+                     payload=dict(type="token_count", info=dict(total_token_usage=dict(input_tokens=10))))
+        with path.open("a", encoding="utf8") as stream:
+            stream.write(json.dumps(event) + "\n")
+        with patch.object(self.store, "project", Path("/private/tmp") / self.root.name / "project"):
+            collector = NativeCollector(self.store, sessions_root=root)
+            self.assertEqual(collector.collect_codex(), 1)
+        call, = self.store.ledger.export()["calls"]
+        self.assertEqual([o["value"] for o in call["result"]["observations"] if o["metric"] == "input_tokens"], [3])
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS system aliases")
+    def test_mac_gemini_marker_needs_a_verified_system_alias(self):
+        collector, path = self.google_log()
+        alias = Path("/var") / self.root.name / "project"
+        physical = Path("/private") / alias.relative_to("/")
+        (path.parent.parent / ".project_root").write_text(str(alias), encoding="utf8")
+        path.write_bytes(self.gemini_row(1))
+        with patch.object(self.store, "project", physical):
+            with patch.object(Path, "readlink", return_value=Path("private/unexpected")):
+                self.assertEqual(collector.collect_gemini()[0], 0)
+            self.assertEqual(collector.collect_gemini()[0], 1)
+            self.assertEqual(collector.collect_gemini()[0], 0)
 
     def test_gemini_stage_and_native_import_have_one_owner(self):
         self.store.upsert_model(dict(host="gemini",model="fixture",default_effort="default",enabled=True))

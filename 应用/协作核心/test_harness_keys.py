@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -114,6 +115,11 @@ class HarnessKeyTests(unittest.TestCase):
         self.assertIn("127.0.0.1", local["NO_PROXY"])
 
     def test_interactive_gemini_launch_uses_child_environment(self):
+        if os.name != "nt":
+            # Simulate only this launcher's Windows console API, not the whole interpreter.
+            self.enterContext(patch.object(gemini_launcher, "os", SimpleNamespace(name="nt")))
+            self.enterContext(patch.object(gemini_launcher, "subprocess",
+                                           SimpleNamespace(CREATE_NEW_CONSOLE=0x10, Popen=None)))
         with patch.dict(os.environ, {"GEMINI_API_KEY": self.secret}), \
              patch.object(gemini_launcher.shutil, "which", return_value="gemini.exe"), \
              patch.object(gemini_launcher.subprocess, "Popen") as spawn, \
@@ -125,6 +131,7 @@ class HarnessKeyTests(unittest.TestCase):
             self.assertNotIn(self.secret, str(result))
             self.assertNotIn(self.secret, str(spawn.call_args.args))
             self.assertEqual(spawn.call_args.kwargs["env"]["GEMINI_API_KEY"], self.secret)
+            self.assertEqual(spawn.call_args.kwargs["creationflags"], gemini_launcher.subprocess.CREATE_NEW_CONSOLE)
 
     def test_bound_key_is_hidden_in_streamed_reply_diagnostics_and_result(self):
         from v6_runner import StreamingExecutor, _spawn

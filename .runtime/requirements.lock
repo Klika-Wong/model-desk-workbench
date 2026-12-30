@@ -22,13 +22,14 @@ mcp-types==2.3.0
 mcp==1.30.0
 opentelemetry-api==1.45.2
 pip==25.0.1
+psutil==7.2.2 ; sys_platform == "darwin"
 pycparser==3.12
 pydantic-settings==2.16.3
 pydantic==2.14.4
 pydantic_core==2.50.5
 python-dotenv==1.2.4
 python-multipart==0.0.34
-pywin32==312
+pywin32==312 ; sys_platform == "win32"
 referencing==0.37.0
 rpds-py==2026.9.1
 shiboken6==6.12.1

@@ -380,6 +380,12 @@ class WorkbenchService(ProjectCache, ResourceControl):
             import harness_keys
             with self.network_lock:
                 return harness_keys.status() if method == "GET" else harness_keys.save(data)
+        if os.name != "nt" and (
+            path in ("network/compatible", "network/compatible/start", "network/client-models",
+                     "network/antigravity/models", "workspace/resources/magpie")
+            or (method == "POST" and path in ("network/client-routes", "network/antigravity"))
+        ):
+            raise ValueError("Magpie 桌面线路仅支持 Windows。")
         if path == "network/compatible/start" and method == "POST":
             from magpie_offline import start_compatible_service
             with self.network_lock:
@@ -432,6 +438,8 @@ class WorkbenchService(ProjectCache, ResourceControl):
             service_notice = ""
             if method == "POST":
                 with self.network_lock:
+                    if os.name != "nt" and data.get("gateway") is True:
+                        raise ValueError("WorkBuddy 模型网关仅支持 Windows。")
                     save_network(data.get("mode"), data.get("port"), data.get("gateway"))
                     if data["gateway"]:
                         from workbuddy_gateway import start_desktop_gateway, wait_for_gateway_binding
@@ -439,7 +447,7 @@ class WorkbenchService(ProjectCache, ResourceControl):
                             raise ValueError("工作台正在关闭")
                         self.manages_desktop_services = True
                         service_notice = wait_for_gateway_binding(start_desktop_gateway())
-                    else:
+                    elif os.name == "nt":
                         from workbuddy_gateway import stop_desktop_gateway
                         service_notice = stop_desktop_gateway()
                     settings, warning = network_state()
@@ -1253,7 +1261,9 @@ class ServerHandle:
         self.socket.bind(("127.0.0.1", port))
         self.socket.listen(128)
         self.port = self.socket.getsockname()[1]
-        if desktop_chat:
+        # Both the discovery ticket and the managed desktop services need Windows.
+        # The UI continues to use its own ephemeral loopback nonce on macOS.
+        if desktop_chat and os.name == "nt":
             self.app.state.service.manages_desktop_services = True
             self.app.state.desktop_chat = desktop_chat_bridge.DesktopPublication(self.port, self.app.state.chat_key)
         # pythonw (the desktop shortcut) has no stdout/stderr for isatty().

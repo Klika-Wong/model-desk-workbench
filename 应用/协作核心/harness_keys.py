@@ -100,6 +100,8 @@ def save(data):
         if previous.get("mode") != mode or previous.get("source") != source:
             write_json(target, dict(mode=mode, source=source, binding=uuid4().hex))
     elif mode == "manual":
+        if os.name != "nt":
+            raise ValueError("手动保存密钥仅支持 Windows，请选择已有的环境变量。")
         import win32crypt
         secret = _validate(data.get("key"))
         sealed = win32crypt.CryptProtectData(secret.encode("ascii"), None, host.encode(), None, None, 1)
@@ -130,6 +132,8 @@ def launch_env(host, env, *, expected_scope=None):
     if record["mode"] == "auto":
         key = _source_key(host, record.get("source"))
     elif record["mode"] == "manual":
+        if os.name != "nt":
+            raise ValueError("无法在本机打开 Windows 加密的密钥，请重新选择凭据来源。")
         import win32crypt
         try:
             protected = base64.b64decode(record["sealed"], validate=True)

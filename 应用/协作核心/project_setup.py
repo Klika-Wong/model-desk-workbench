@@ -57,12 +57,13 @@ def install_guide(project):
     path = project / "AGENTS.md"
     _unlinked(path)
     marker = "<!-- personal-workbench:project-connector -->"
+    desktop = ("派给 Antigravity 时用 workbench_antigravity，在同一任务中沿用 topic、会话和明确选择的型号。"
+               "等待桌面授权，在 state 中核对实际回复。" if os.name == "nt" else "")
     block = (marker + "\n## 个人中台协作\n\n"
              "通过 personal-workbench 的 workbench_connection 核对项目。"
              "调用 workbench_project_brief 读取摘要，有任务时用 workbench_context_plan 取上下文。"
              "项目决定写入共享记忆，客户端工作笔记使用私有分区。"
-             "派给 Antigravity 时用 workbench_antigravity，在同一任务中沿用 topic、会话和明确选择的型号。"
-             "等待桌面授权，在 state 中核对实际回复。\n\n"
+             + desktop + "\n\n"
              "按需读资料前，先核对当前项目和本会话可调用的工具。能稳定选源、核对版本时可自主取段；容易漏条件时用指定引用逐段摘录。仅能接收文本的客户端用授权摘录。操作示例见 `.workbench/项目导航.md` 的「按能力取证」。\n").encode("utf-8")
     # Preserve all existing bytes, including BOM and line endings.
     with path.open("a+b") as stream:
