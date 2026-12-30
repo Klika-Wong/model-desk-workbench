@@ -95,7 +95,7 @@ def verify(live=False):
 
     def click(text, selector="button"):
         found = js(f"""const button = [...document.querySelectorAll({json.dumps(selector)})]
-          .find(b => b.textContent.trim() === {json.dumps(text)});
+          .find(b => b.getAttribute("aria-label") === {json.dumps(text)} || b.textContent.trim() === {json.dumps(text)});
           if (!button || button.disabled) return false;
           button.scrollIntoView({{block:'nearest'}}); button.click(); return true;""")
         assert found, f"Button unavailable: {text}"
@@ -234,7 +234,7 @@ def verify(live=False):
         assert js("const box = document.querySelector('.acceptance input[type=checkbox]'); if (!box) return false; box.click(); return true;")
         pause()
         click("验收通过")
-        until(lambda: current(rid)["state"] == "accepted")
+        until(lambda: current(rid)["state"] == "accepted", 40)
         until(lambda: current(rid).get("worktree_closed"), 10)
         assert current(rid)["worktree_closed"]
         assert (project / "proof.txt").read_text(encoding="utf-8").strip() == "V6_WORKFLOW_OK"

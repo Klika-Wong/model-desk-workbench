@@ -281,10 +281,12 @@ def pending_handoff(key, topic, host=None, *, role=""):
             cols = {r[1] for r in db.execute("PRAGMA table_info(pending_writes_v2)").fetchall()}
             if "ref" not in cols:
                 return [] if host is None else None
+            # Partial receipts update an older row. Keep turn insertion order
+            # so they cannot promote that turn over a newer pending handoff.
             if host is None:
                 rows = db.execute(
                     "SELECT host, role, ref, since_rev, dirty FROM pending_writes_v2 "
-                    "WHERE topic=? ORDER BY host, role, updated_at ASC, rowid ASC",
+                    "WHERE topic=? ORDER BY host, role, rowid ASC",
                     (fp,),
                 ).fetchall()
                 grouped = {}
@@ -308,7 +310,7 @@ def pending_handoff(key, topic, host=None, *, role=""):
 
             rows = db.execute(
                 "SELECT ref, since_rev, dirty FROM pending_writes_v2 "
-                "WHERE topic=? AND host=? AND role=? ORDER BY updated_at ASC, rowid ASC",
+                "WHERE topic=? AND host=? AND role=? ORDER BY rowid ASC",
                 (fp, host, role),
             ).fetchall()
             refs = []

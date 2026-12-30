@@ -34,7 +34,10 @@ class PipelineLifecycleTests(unittest.TestCase):
 
         def launch(args, **kwargs):
             script = "import os,time; os.close(1); time.sleep(4)"
-            return TaskProcess([sys.executable, "-c", script], **kwargs)
+            # The Windows venv redirector retains stdout until its child exits.
+            # Exercise EOF on the process under test, without that extra owner.
+            exe = getattr(sys, "_base_executable", sys.executable) if os.name == "nt" else sys.executable
+            return TaskProcess([exe, "-c", script], **kwargs)
 
         stage = dict(goal_id="goal", stage_id="s1", model="opencode-go/deepseek-v4.1-flash",
                      prompt="offline test")

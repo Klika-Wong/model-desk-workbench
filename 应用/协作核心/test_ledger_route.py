@@ -303,12 +303,17 @@ class LedgerRouteTests(unittest.TestCase):
 
         # 4) Correlated verified receipt referencing ONLY ref_a (with partial file coverage first, then full)
         #    clears ONLY ref_a and does NOT falsely clear ref_c!
-        note_write(
-            key, "codex", "ledger_codex", "task_handoff",
-            dict(task_id=topic, revision=4, summary=f"partial {ref_a}", files=["file.py"]),
-            SimpleNamespace(isError=False,
-                            structuredContent=_verified_payload(topic, 5, worker_a, ["file.py"])),
-        )
+        # Make the partial receipt unambiguously newer than both writes.
+        import time
+        with patch("ledger_signals.time.time", return_value=time.time() + 60):
+            note_write(
+                key, "codex", "ledger_codex", "task_handoff",
+                dict(task_id=topic, revision=4, summary=f"partial {ref_a}", files=["file.py"]),
+                SimpleNamespace(isError=False,
+                                structuredContent=_verified_payload(topic, 5, worker_a, ["file.py"])),
+            )
+        self.assertEqual(pending_handoff(key, topic, "codex")["ref"], ref_c)
+        self.assertEqual(pending_handoff(key, topic)[0]["refs"], [ref_a, ref_c])
         self.assertEqual(pending_handoff(key, topic, "codex")["refs"], [ref_a, ref_c])
 
         note_write(

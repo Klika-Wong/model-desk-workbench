@@ -1,15 +1,18 @@
-## Windows 预览版 · 让另一端接上最新一轮
+## Windows 预览版 6.1.0-preview.3
 
-- 在 Codex、WorkBuddy、Antigravity 的工作台任务对话里展开「跨客户端接续」，选择接收端并预览最新公开问答。默认关闭，授权范围包含同一会话后续轮次。
-- 只读 MCP 按任务和会话核验最新记录。出现重名时只展示候选，最新一轮未完成、受保护或来源有变时停下核对，避免接回旧答案。
-- 可以归档接续、恢复共享和撤销共享。工作台保留原生客户端的会话与归档状态。原生回溯会再次核对单轮记录的归属，避免把其他任务的内容混入当前结果。
+### 接续与恢复
+
+- 在已授权的接收端说“继续〈晨间清单〉”或 `resume 晨间清单`，可按标题找回工作台任务对话。标题本身带有“继续”且匹配到多个任务时，会先请你选择。
+- “哪些对话中断了”或 `list interrupted` 只列出授权有效、来源一致的中断记录。列表仅含工作区、标题和来源，不返回未完成的正文。已完成或仍在执行的记录不列入其中。
+- 归档后停止共享，恢复时重新核对原绑定。工作台内的归档不会操作原生客户端的会话。
+- 修复旧交接收到部分回执后可能排到更新交接前面的问题。缩短本机 WorkBuddy 网关在发送请求前的准备步骤。
 
 ### 安装与回退
 
-适用于 Windows 10 / 11 x64。下载 `model-desk-workbench-v6.1.0-preview.2-windows.zip`，核对 SHA256SUMS.txt，解压到新的可写目录，双击 `启动工作台.cmd`。首次启动需联网准备 Python 3.12 与依赖，前端已构建。先用临时项目，保留旧目录和项目备份。配置、测试和撤销见[接续指南](https://github.com/Klika-Wong/model-desk-workbench/blob/v6.1.0-preview.2/docs/continuation.md)。回退前先撤销共享、移除新接续服务并关闭预览版。
+适用于 Windows 10 / 11 x64。下载 `model-desk-workbench-v6.1.0-preview.3-windows.zip` 和 `SHA256SUMS.txt`，用 PowerShell 的 `Get-FileHash` 核对 SHA256。解压到新的可写目录，双击 `启动工作台.cmd`。首次启动需联网准备 Python 3.12 和依赖，前端已构建。请先用临时项目，保留旧目录和项目备份。配置与撤销见[接续指南](https://github.com/Klika-Wong/model-desk-workbench/blob/v6.1.0-preview.3/docs/continuation.md)。回退前先撤销共享、移除新接续服务并关闭本版。
 
-### 验证边界
+### 验证范围
 
-本版本提供工作台任务记录的接续。安装接收端服务后才能调用只读工具。独立验证使用临时 V6 项目和 stdio 子进程，原生客户端实际接力仍在 [#28](https://github.com/Klika-Wong/model-desk-workbench/issues/28) 招募验证。工作台内归档不修改原生客户端。原生归档、恢复与公开问答回溯需要已授权的宿主适配器，见 [#23](https://github.com/Klika-Wong/model-desk-workbench/issues/23) 至 [#26](https://github.com/Klika-Wong/model-desk-workbench/issues/26)。本次只发布 Windows 包。
+本版仅提供 Windows 预览包。离线测试使用临时项目、模拟执行器及真实的本机 stdio 子进程。全仓测试、跳过项与复现步骤见 [#30](https://github.com/Klika-Wong/model-desk-workbench/issues/30)。三端真实会话接续仍在 [#28](https://github.com/Klika-Wong/model-desk-workbench/issues/28) 招募验证。原生客户端归档、恢复和回溯的状态见 [#22](https://github.com/Klika-Wong/model-desk-workbench/issues/22) 至 [#26](https://github.com/Klika-Wong/model-desk-workbench/issues/26)。
 
-代码采用 MIT 许可。角色与截图限非商业使用，详见[美术署名和许可](https://github.com/Klika-Wong/model-desk-workbench/blob/v6.1.0-preview.2/应用/前端v6/public/cabin/NOTICE.md)。
+代码采用 MIT 许可。角色与截图限非商业使用，详见[美术署名和许可](https://github.com/Klika-Wong/model-desk-workbench/blob/v6.1.0-preview.3/应用/前端v6/public/cabin/NOTICE.md)。

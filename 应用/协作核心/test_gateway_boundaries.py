@@ -240,6 +240,15 @@ class GatewayBoundaryTests(unittest.TestCase):
         self.assertIn("TimeoutError", result["error"])
         fallback.assert_not_called()
 
+    def test_direct_gateway_skips_unused_opener(self):
+        with patch.object(stage_executors.urllib.request, "build_opener") as build:
+            direct = stage_executors.WorkbuddyGatewayAcp("http://127.0.0.1:9", "fixture")
+            self.assertTrue(direct._local_http)
+            build.assert_not_called()
+            secure = stage_executors.WorkbuddyGatewayAcp("https://example.invalid", "fixture")
+            self.assertIs(secure.opener, build.return_value)
+            build.assert_called_once()
+
     def test_busy_gateway_blocks_before_prompt(self):
         with patch.object(stage_executors, "discover_gateway",
                           return_value=("http://127.0.0.1:9", "pw-mock")), \

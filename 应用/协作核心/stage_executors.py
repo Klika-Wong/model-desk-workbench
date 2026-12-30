@@ -843,8 +843,12 @@ class WorkbuddyGatewayAcp:
     def __init__(self, base_url: str, password: str, *, opener=None, cancel_event=None):
         self.base_url = base_url.rstrip("/")
         self.password = password
-        self.opener = opener or urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        # Direct HTTP uses HTTPConnection below. Constructing an unused HTTPS
+        # handler here can consume the entire pre-prompt deadline on Windows.
         self._local_http = opener is None and self.base_url.startswith("http://")
+        self.opener = opener
+        if not self._local_http and opener is None:
+            self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         self.cancel_event = cancel_event
         self.connection_id: str | None = None
         self.session_token: str | None = None

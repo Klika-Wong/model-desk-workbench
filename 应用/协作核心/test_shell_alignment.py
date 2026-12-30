@@ -159,14 +159,10 @@ class ShellAlignmentTests(unittest.TestCase):
         import builtins
         import main
 
-        class FakeApp:
-            def __init__(self, *_args, **_kwargs):
-                pass
-            def setStyleSheet(self, *_args):
-                pass
-            def exec(self):
-                return 0
-
+        # WorkerExitGuard needs a real QObject parent. Keep the suite's one
+        # QApplication and intercept the event loop and global style changes.
+        self.enterContext(patch.object(self.app, "exec", return_value=0))
+        self.enterContext(patch.object(self.app, "setStyleSheet"))
         seen = {"web": False, "native": False}
         # Each case owns its fake window; a running desktop must not intercept its startup.
         if sys.platform == "win32":
@@ -187,7 +183,7 @@ class ShellAlignmentTests(unittest.TestCase):
             seen["native"] = True
             return native_factory(*args, **kwargs)
 
-        with patch.object(sys, "argv", argv), patch.object(main, "QApplication", FakeApp):
+        with patch.object(sys, "argv", argv), patch.object(main, "QApplication", return_value=self.app):
             with patch.object(main, "WorkbenchMainWindow", native):
                 with patch.object(builtins, "__import__", fake_import):
                     with patch.dict(sys.modules, {"web_shell": type(sys)("web_shell"), "v6_window": type(sys)("v6_window")}):

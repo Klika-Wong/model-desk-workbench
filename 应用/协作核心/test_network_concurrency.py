@@ -25,23 +25,30 @@ class NetworkConcurrencyTests(unittest.TestCase):
             sleep(.01)
         self.assertTrue(self.server.server.started)
         self.service = self.server.app.state.service
+        self.epoch = 0
         self.workers = ThreadPoolExecutor(max_workers=5)
         self.addCleanup(self.workers.shutdown)
         self.started = Event()
         self.release = Event()
         self.addCleanup(self.release.set)
 
-    def request(self, path, data=None):
+    def request(self, path, data=None, *, expected=200):
         conn = HTTPConnection("127.0.0.1", self.server.port, timeout=10)
         try:
-            conn.request("GET" if data is None else "POST", "/api/v6/" + path,
+            epoch = str(self.epoch)
+            url = path + "?project_epoch=" + epoch if path == "events" else path
+            conn.request("GET" if data is None else "POST", "/api/v6/" + url,
                          None if data is None else json.dumps(data),
-                         {"X-WB-Nonce": self.server.auth_nonce, "Content-Type": "application/json"})
+                         {"X-WB-Nonce": self.server.auth_nonce, "Content-Type": "application/json",
+                          "X-WB-Project-Epoch": epoch})
             response = conn.getresponse()
-            self.assertEqual(response.status, 200)
+            self.assertEqual(response.status, expected)
             if path == "events":
                 return response.readline().decode().strip()
-            return json.load(response)
+            result = json.load(response)
+            if path == "bootstrap":
+                self.epoch = result["project_epoch"]
+            return result
         finally:
             conn.close()
 
@@ -122,7 +129,7 @@ class NetworkConcurrencyTests(unittest.TestCase):
             return original(*args)
         def remove():
             remove_started.set()
-            return self.request("projects/remove", {"path": str(target)})
+            return self.request("projects/remove", {"path": str(target)}, expected=409)
         with patch("worktree_runner.add_workspace_root", register):
             select = self.workers.submit(self.request, "projects/select", {"path": str(target)})
             try:
@@ -134,7 +141,10 @@ class NetworkConcurrencyTests(unittest.TestCase):
             finally:
                 self.release.set()
             self.assertEqual(select.result(timeout=6)["active_project"]["path"], str(target))
-            self.assertEqual(later.result(timeout=6)["active_project"]["path"], str(root))
+            # The queued removal was issued against the previous selection.
+            self.assertFalse(later.result(timeout=6)["ok"])
+            self.assertEqual(self.request("bootstrap")["active_project"]["path"], str(target))
+            self.assertEqual(self.request("projects/remove", {"path": str(target)})["active_project"]["path"], str(root))
         self.assertNotIn(str(target), [r["path"] for r in self.service.roots()])
 
     def test_memory_setup_does_not_block_active_reads(self):
@@ -156,13 +166,13 @@ class NetworkConcurrencyTests(unittest.TestCase):
             self.assertEqual(result["clients"], [])
 
     def test_waiting_event_connection_does_not_occupy_event_loop(self):
-        original = self.service.context
+        original = self.service.bound_context
 
-        def waiting_context(*args):
+        def waiting_context(*args, **kwargs):
             self.started.set()
-            return original(*args)
+            return original(*args, **kwargs)
 
-        with patch.object(self.service, "context", side_effect=waiting_context), \
+        with patch.object(self.service, "bound_context", side_effect=waiting_context), \
                 patch("desktop_routes.client_routes", return_value={"clients": []}):
             with self.service.lock:
                 stream = self.workers.submit(self.request, "events")

@@ -52,7 +52,14 @@ class ProjectCache:
             yield
         finally:
             self._operations.lease = previous
-            self._release(lease)
+            # This lease is thread-local and no longer reachable by _touch.
+            # A project-independent route has no pins to release. Avoid waiting
+            # on a concurrent project open. Explicit SSE leases still use the
+            # locked _release path even when empty, including cancellation.
+            if lease:
+                self._release(lease)
+            else:
+                lease.released = True
 
     def _protected(self, key, ctx):
         # Called with service.lock. Never wait on a worker that may need it.
