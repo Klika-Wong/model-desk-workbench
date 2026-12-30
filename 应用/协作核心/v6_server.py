@@ -314,6 +314,14 @@ class WorkbenchService(ProjectCache, ResourceControl):
                                         default_effort="default" if host in ("local", "gemini") else "medium", enabled=True))
         return dict(host=host, models=models, pool=store.pool())
 
+    def desktop_native(self, data, receipt=None):
+        """Qt only. Do not route single-use desktop consent through HTTP dispatch."""
+        from native_desktop import perform
+        with self._operation(), self.project_lock:
+            if data.get("project") != str(self.active_project) or self._desktop_exiting:
+                raise ValueError("请切回原生会话所属项目")
+            return perform(self.context()["store"], data, receipt, connected=self.native_sessions)
+
     def dispatch(self, method, path, query, data):
         with self._operation():
             result = self._dispatch_guarded(method, path, query, data)

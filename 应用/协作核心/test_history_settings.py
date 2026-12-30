@@ -35,6 +35,30 @@ class HistorySettingsTests(unittest.TestCase):
         self.app.processEvents()
         self.assertFalse(self.page.busy)
 
+    def test_native_panel_confirms_each_read_and_clears_on_scope_change(self):
+        from PySide6.QtWidgets import QMessageBox
+        self.active_project = self.project.resolve()
+        panel = self.page.native_panel
+        self.page.native_toggle.click()
+        panel.session.setText("fixture")
+        panel.action.setCurrentIndex(panel.action.findData("read"))
+        result = dict(api="ok", turns=[dict(index=0, question="Question", answer="Fixture answer")])
+        with patch.object(self, "desktop_native", return_value=result, create=True) as invoke:
+            with patch.object(QMessageBox, "exec", return_value=QMessageBox.StandardButton.Cancel):
+                panel.run.click()
+                invoke.assert_not_called()
+            with patch.object(QMessageBox, "exec", return_value=QMessageBox.StandardButton.Yes):
+                panel.run.click()
+            deadline = time.monotonic() + 4
+            while not panel.isEnabled() and time.monotonic() < deadline:
+                self.app.processEvents()
+                time.sleep(.005)
+            self.assertIn("Fixture answer", panel.result.toPlainText())
+            invoke.assert_called_once()
+            panel.source.setCurrentIndex(1)
+            self.assertEqual(panel.result.toPlainText(), "")
+            self.assertEqual(panel.action.findData("sync"), -1)
+
     def dispatch(self, method, path, query, data):
         payload = query if method == "GET" else data
         self.calls.append((method, path, payload))

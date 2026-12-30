@@ -68,13 +68,14 @@ def identifier(value):
     return isinstance(value, str) and 0 < len(value) <= 200 and value.isprintable() and value == value.strip()
 
 
-def check_thread(target, row):
+def check_thread(target, row, *, allow_unknown_source=False):
     """Check ownership on every read, including lookup by section after a move."""
     if (not valid_reply(row) or row.get("id") != target.session
             or (row.get("section") is not None and not valid_reply(row["section"]))
             or row.get("cwd") != target.project or not identifier(row.get("sessionId"))
             or "projectId" not in row or (row["projectId"] is not None and not identifier(row["projectId"]))
-            or row.get("threadSource") not in ("user", "agent_created_thread")
+            or (row.get("threadSource") not in ("user", "agent_created_thread")
+                and not (allow_unknown_source and row.get("threadSource", False) is None))
             or row.get("source") not in ("appServer", "cli", "vscode", "exec")
             or any(row.get(k) is not None for k in ("parentThreadId", "attachedToThreadId",
                                                      "agentRole", "forkedFromId"))):
@@ -104,7 +105,22 @@ def lookup(host, target, action, *, archived=False, section_id=None):
         raise ThreadNotFound("source_missing")
     if not isinstance(rows, list) or len(rows) != 1 or page.get("nextCursor") is not None:
         raise ValueError("not_unique")
-    row = check_thread(target, rows[0])
+    row = rows[0]
+    # The indexed App Server view can omit threadSource even for a delegated
+    # root. Verify all other ownership fields before asking for exact metadata.
+    if valid_reply(row) and row.get("threadSource", False) is None:
+        if row.get("archived", archived) is not archived:
+            raise ValueError("wrong_archive_scope")
+        check_thread(target, row, allow_unknown_source=True)
+        detail = host.call(target, action, "thread/read", threadId=target.session,
+                           includeTurns=False).get("thread")
+        check_thread(target, detail)
+        if (thread_identity(detail)[:4] != thread_identity(row)[:4]
+                or detail["source"] != row["source"]
+                or detail.get("archived", archived) is not archived):
+            raise ValueError("owner_changed")
+        row = dict(row, threadSource=detail["threadSource"])
+    row = check_thread(target, row)
     if row.get("archived", archived) is not archived:
         raise ValueError("wrong_archive_scope")
     return row
