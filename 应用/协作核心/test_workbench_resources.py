@@ -171,11 +171,13 @@ class Resources(unittest.TestCase):
     def test_managed_launcher_is_bound_only_while_live(self):
         from task_process import TaskProcess, live_executor_pids
 
-        command = [sys.executable, "-B", "-I", "-c", "import sys;sys.stdin.readline()"]
-        options = dict(stdin=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
+        command = [sys.executable, "-B", "-I", "-c", "import sys;print('ready',flush=True);sys.stdin.readline()"]
+        options = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
         with subprocess.Popen(command, **options) as helper, TaskProcess(command, **options) as cli:
             owner = weakref.ref(cli)
             try:
+                self.assertEqual(helper.stdout.readline().strip(), b"ready")
+                self.assertEqual(cli.stdout.readline().strip(), b"ready")
                 roots = live_executor_pids()
                 self.assertIn(cli.pid, roots)
                 self.assertNotIn(helper.pid, roots)
@@ -193,9 +195,11 @@ class Resources(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "Windows only")
     def test_windows_child_accounting(self):
-        with subprocess.Popen([sys.executable, "-B", "-I", "-c", "import sys;sys.stdin.readline()"],
-                              stdin=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW) as child:
+        with subprocess.Popen([sys.executable, "-B", "-I", "-c", "import sys;print('ready',flush=True);sys.stdin.readline()"],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW) as child:
             try:
+                # Wait for the interpreter, not just the Windows venv launcher.
+                self.assertEqual(child.stdout.readline().strip(), b"ready")
                 data = ResourceMonitor(executor_pids=[child.pid]).snapshot()
             finally:
                 child.stdin.close()

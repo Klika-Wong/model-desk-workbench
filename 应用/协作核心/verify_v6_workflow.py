@@ -49,7 +49,16 @@ def verify(live=False):
     git("commit", "-m", "baseline")
 
     app = QApplication.instance() or QApplication([])
-    win = WorkbenchV6Window(project)
+    if live:
+        win = WorkbenchV6Window(project)
+    else:
+        # A clean Windows runner has no Codex installation. Advertise only
+        # the fixture host to the real server when using the offline executor.
+        from functools import partial
+        from unittest.mock import patch
+        from v6_server import ServerHandle
+        with patch("v6_window.ServerHandle", partial(ServerHandle, hosts_override={"codex": True})):
+            win = WorkbenchV6Window(project)
     win.resize(1440, 980)
     manager = win.server.app.state.service.context()["runs"]
     store = manager.store
