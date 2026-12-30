@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        revision: [7901ebe7bb67385f6957e9f5a2ef2dc5394f145f]
+        revision: [5dac785c4f85aecd1deba94bb1a0c1e5794f7501]
         group: [core-0, core-1, core-2, core-3, core-4, integration]
     env:
       PYTHONUTF8: '1'
