@@ -53,7 +53,7 @@ class TaskProjectConflict(ValueError):
 
 class WorkbenchService(ProjectCache, ResourceControl):
     def __init__(self, project, *, runner_override=None, hosts_override=None, pick_directory=None,
-                 sessions_root=None, stats_runner=None):
+                 sessions_root=None, stats_runner=None, native_sessions=None):
         self.root = _validated_project(project)
         self.active_project = self.root
         from knowledge_library import KnowledgeLibrary
@@ -80,6 +80,7 @@ class WorkbenchService(ProjectCache, ResourceControl):
         self.company_usage = CompanyUsage(codex_root=sessions_root, roots=self.roots)
         self.sessions_root = sessions_root
         self.stats_runner = stats_runner
+        self.native_sessions = native_sessions
         workspace_hub.import_desktop_projects(self.context(self.root)["store"])
         recover_stage_context(self.root)
 
@@ -573,6 +574,12 @@ class WorkbenchService(ProjectCache, ResourceControl):
             args = dict(query if method == "GET" else data)
             args["_project"] = str(store.project)
             return self.knowledge.dispatch(method, path.split("/", 1)[1], args)
+        if path == "history/native-session" and method == "POST":
+            from native_sessions import handle
+            with self.project_lock:
+                if data.get("project") != str(store.project) or self.active_project != store.project:
+                    raise TaskProjectConflict("请切回原生会话所属项目")
+                return handle(store, self.native_sessions, data)
         if path.startswith("history/"):
             from history_retention import manage, status, task_cache
             with self.lock:
@@ -1091,10 +1098,11 @@ def _room_artwork(path: str) -> bool:
 
 
 def create_app(project, *, auth_nonce=None, runner_override=None, hosts_override=None,
-               pick_directory=None, dist_dir=None, sessions_root=None, stats_runner=None):
+               pick_directory=None, dist_dir=None, sessions_root=None, stats_runner=None, native_sessions=None):
     auth_nonce = auth_nonce or secrets.token_hex(32)
     service = WorkbenchService(project, runner_override=runner_override, hosts_override=hosts_override,
-                               pick_directory=pick_directory, sessions_root=sessions_root, stats_runner=stats_runner)
+                               pick_directory=pick_directory, sessions_root=sessions_root, stats_runner=stats_runner,
+                               native_sessions=native_sessions)
     dist = Path(dist_dir) if dist_dir else Path(__file__).resolve().parents[1] / "前端v6/dist"
 
     @asynccontextmanager

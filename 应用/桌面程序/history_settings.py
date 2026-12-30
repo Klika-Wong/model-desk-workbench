@@ -26,6 +26,7 @@ class HistorySettings(QScrollArea):
         self.state = self.preview = self.notice = None
         self.busy = False
         self.history = None
+        self.archive_check = None
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setObjectName("ProgramScroll")
@@ -75,6 +76,15 @@ class HistorySettings(QScrollArea):
         self.history_list.setMinimumHeight(150)
         self.history_list.setAccessibleName("历史任务缓存")
         layout.addWidget(self.history_list)
+        self.archive_button = QPushButton("核验已授权的原生会话归档")
+        self.archive_button.clicked.connect(self.check_archives)
+        layout.addWidget(self.archive_button, 0, Qt.AlignmentFlag.AlignLeft)
+        self.archive_filter = QComboBox()
+        self.archive_filter.addItems(["全部已授权会话", "仅已核验的活跃会话"])
+        self.archive_filter.currentIndexChanged.connect(self.render_archives)
+        layout.addWidget(self.archive_filter)
+        self.archive_result = self.label(layout)
+        self.render_archives()
         layout.addStretch()
         self.finished.connect(self.complete, Qt.ConnectionType.QueuedConnection)
         self.mode.currentIndexChanged.connect(self.changed)
@@ -142,6 +152,26 @@ class HistorySettings(QScrollArea):
         else:
             self.start("preview", "POST", "history/preview", self.parameters())
 
+    def check_archives(self):
+        self.archive_check = None
+        self.render_archives()
+        self.start("archives", "POST", "history/native-session",
+                   {"project": str(self.project), "action": "inventory"})
+
+    def render_archives(self):
+        result = self.archive_check
+        self.archive_filter.setVisible(bool(result and result.get("sessions")))
+        self.archive_result.setVisible(result is not None)
+        if result is None:
+            self.archive_result.clear()
+            return
+        from native_archive import display_lines
+        if result.get("api") != "ok":
+            self.archive_result.setText("WorkBuddy · 未知\nAntigravity CLI · 未知\nAntigravity 桌面端 · 未知")
+            return
+        lines = display_lines(result, active_only=bool(self.archive_filter.currentIndex()))
+        self.archive_result.setText("\n".join(lines) or "此范围没有可显示的会话。")
+
     def toggle_history(self, checked):
         if checked:
             self.start("tasks", "GET", "history/tasks", {"project": str(self.project)})
@@ -164,6 +194,9 @@ class HistorySettings(QScrollArea):
             if operation == "save":
                 self.preview = None
                 self.notice = ("保留策略已保存。", {})
+        elif operation == "archives":
+            self.archive_check = value
+            self.render_archives()
         elif operation == "tasks":
             self.history = value["items"]
         elif operation == "preview":
@@ -224,6 +257,7 @@ class HistorySettings(QScrollArea):
         self.results.setVisible(bool(result))
         self.status.setText(t(self.notice[0]).format(**self.notice[1]) if self.notice else "")
         self.status.setVisible(bool(self.notice))
+        self.archive_button.setEnabled(ready)
         self.history_button.setEnabled(ready)
         expanded = self.history_button.isChecked()
         self.history_button.setText(t("收起历史任务缓存" if expanded else "查看历史任务缓存"))
