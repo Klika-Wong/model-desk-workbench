@@ -22,8 +22,10 @@ def directory(project):
 
 
 def validate(policy):
-    if not isinstance(policy, dict) or set(policy) - {"limits", "shadow"}:
+    if not isinstance(policy, dict) or set(policy) - {"limits", "shadow", "pricing", "calibration"}:
         raise ValueError("expected limits and/or shadow")
+    if "pricing" in policy:
+        PriceCatalog(Price(**row) for row in policy["pricing"]["prices"])
     if "limits" in policy:
         limits = policy["limits"]
         if set(limits) != {"currency", "cost", "retries", "elapsed_ms", "max_attempt_cost", "max_attempt_ms"}:
@@ -63,7 +65,7 @@ def report(project):
                     "SELECT task,step,started,data FROM attempts ORDER BY id DESC LIMIT 100")]
 
 
-def compare(snapshot, pool, pins, review):
+def compare(snapshot, pool, pins, review, *, project=None, calibration=None):
     try:
         now = datetime.now(timezone.utc).isoformat()
         if not instant(snapshot["as_of"]) <= now < instant(snapshot["expires"]):
@@ -77,9 +79,22 @@ def compare(snapshot, pool, pins, review):
         task = snapshot["review"] if review else snapshot["task"]
         if review and task["kind"] != "critical_review":
             raise ValueError("review requires independent evidence")
-        return recommend(task, pool.list_ordered_candidates(), checks=checks,
+        entries = pool.list_ordered_candidates()
+        advice = recommend(task, entries, checks=checks,
                          observations=snapshot["observations"], at=now, override=pins,
                          catalog=PriceCatalog(Price(**item) for item in snapshot["prices"]))
+        if calibration and advice.get("recommended"):
+            try:
+                from benefits.runtime import calibrate
+                rank = calibrate(project, pool, task, entries, advice, calibration)
+                advice["calibration"] = rank
+                if rank["mode"] == "shadow":
+                    advice["uncalibrated"] = advice["recommended"]
+                    advice["recommended"] = dict(zip(("host", "model", "effort"), rank["selection"]))
+                    advice["reason"] = "historical_completion_cost"
+            except Exception:
+                advice["calibration"] = dict(mode="capability_rules", reason="history_unavailable")
+        return advice
     except Exception:
         return dict(reason="incomplete_snapshot", recommended=None)
 
@@ -110,6 +125,7 @@ def selection(value):
 
 class Control:
     def __init__(self, project, task, step, pool, *, pinned=True, review=False):
+        self.project = project
         self.folder = directory(project)
         self.task, self.step = task, step
         self.pool, self.pinned, self.review = pool, pinned, review
@@ -174,7 +190,8 @@ class Control:
             data = dict(actual=chosen, state="dispatched_unconfirmed", next_check="check_native_receipt",
                         held="0", in_progress=True)
             if "shadow" in self.policy:
-                data["shadow"] = compare(self.policy["shadow"], self.pool, pins, self.review)
+                data["shadow"] = compare(self.policy["shadow"], self.pool, pins, self.review,
+                                         project=self.project, calibration=self.policy.get("calibration"))
             try:
                 with closing(connect(self.folder)) as db, localcontext() as ctx:
                     ctx.prec = 64

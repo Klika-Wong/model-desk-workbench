@@ -1479,8 +1479,9 @@ class RunManager:
                              quality="actual", source="v6-executor"),
                         dict(id=cid + ":duration", metric="duration_ms", value=duration, quality="actual", source="v6-executor")])
             audit_route = {k: route[k] for k in ("logical_call_id", "requested_config", "applied_config", "failover_attempts")}
+            from benefits.costs import charges
             self.store.ledger.finish(cid, "interrupted" if cancel.is_set() else "completed" if result.get("ok") else "failed",
-                                     duration, obs, route=audit_route)
+                                     duration, obs, route=audit_route, charges=charges(result))
         result = route.get("runner_result") or {}
         if (result.get("cli_status") or {}).get("invocation") == "rejected":
             chunks.clear()
