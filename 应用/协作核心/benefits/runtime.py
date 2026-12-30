@@ -29,7 +29,14 @@ def history(store, subjects):
             cohort = Cohort(spec["kind"], stage["host"], stage["model"], stage["effort"],
                             scope(spec), spec["version"], spec["currency"])
             records = list(task_records(db, rid))
-            rows.append(join_run(run, records, cohort, authorized=True))
+            phases = spec.get("overheads", {})
+            if not isinstance(phases, dict) or not set(phases) <= {r["id"] for r in records} or any(
+                    name not in ("tool", "split", "handoff", "reload") for name in phases.values()):
+                raise ValueError("unknown receipt or overhead category")
+            base = join_run(run, records, cohort, authorized=True)
+            if any(call.call_id in phases and call.phase != "initial" for call in base.calls):
+                raise ValueError("cannot relabel a retry, rework or review")
+            rows.append(join_run(run, records, cohort, authorized=True, phases=phases) if phases else base)
     return distinct_tasks(rows)
 
 

@@ -22,7 +22,7 @@ def directory(project):
 
 
 def validate(policy):
-    if not isinstance(policy, dict) or set(policy) - {"limits", "shadow", "pricing", "calibration"}:
+    if not isinstance(policy, dict) or set(policy) - {"limits", "shadow", "pricing", "calibration", "continuation"}:
         raise ValueError("expected limits and/or shadow")
     if "pricing" in policy:
         PriceCatalog(Price(**row) for row in policy["pricing"]["prices"])
@@ -138,7 +138,8 @@ class Control:
             self.policy = None
         else:
             try:
-                self.policy = validate(json.loads(raw))
+                from policy_review import effective
+                self.policy = validate(effective(project, validate(json.loads(raw))))
             except Exception:
                 self.policy = None
 

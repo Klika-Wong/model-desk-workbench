@@ -17,7 +17,7 @@ METRICS = {"input_tokens", "output_tokens", "reasoning_tokens", "cache_read_toke
            "cache_write_tokens", "duration_ms", "requests"}
 CONTROLS = ("task_digest", "prompt_digest", "rubric_digest", "environment_digest")
 REQUIRED = {"task_id", "phase", "attempt", "agent", "model", "usage_profile"}
-OPTIONAL = set(CONTROLS) | {"billing_plan", "configuration_digest", "task_kind", "difficulty", "executor", "version", "thinking", "experiment_id", "arm", "account_alias", "record_origin"}
+OPTIONAL = set(CONTROLS) | {"session_load", "billing_plan", "configuration_digest", "task_kind", "difficulty", "executor", "version", "thinking", "experiment_id", "arm", "account_alias", "record_origin"}
 
 
 def undispatched(result):

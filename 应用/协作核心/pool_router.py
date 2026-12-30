@@ -317,6 +317,12 @@ def _run_route(project_root, *, host, model, effort, account_ref, allow_failover
     effort = str(effort or "medium").strip()
     if type(max_attempts) is not int or max_attempts < 1:
         raise ValueError("max_attempts must be a positive integer")
+    if allow_failover:
+        from policy_review import active
+        try:
+            allow_failover = bool(active(project_root).get("recovery", True))
+        except Exception:
+            allow_failover = False
     gate = gate or evaluate_dispatch
     logical_call_id = str(logical_call_id or uuid.uuid4().hex)
 
