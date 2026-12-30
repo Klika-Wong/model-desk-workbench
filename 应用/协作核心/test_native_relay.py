@@ -70,6 +70,21 @@ class Continuation(unittest.TestCase):
         self.assertEqual(self.read()["state"], "none")
         self.assertEqual(relay.grants("workbuddy"), {})
 
+    def test_natural_anchor_and_interrupted_list(self):
+        self.turn("A1")
+        self.action("share")
+        for anchor in ("继续晨间清单", "resume 晨间清单", "Resume   晨间清单"):
+            out = self.read(anchor)
+            self.assertEqual(out["state"], "ready")
+            self.assertEqual(out["items"][0]["answer"], "A1")
+        out = self.read("哪些对话中断了")
+        self.assertEqual(out["state"], "interrupted")
+        self.assertEqual(out["items"], [])
+        self.assertEqual(out["candidates"][0]["title"], "晨间清单")
+        out = self.read("list interrupted")
+        self.assertEqual(out["state"], "interrupted")
+        self.assertEqual(out["candidates"][0]["workspace"], "pine")
+
     def test_same_title_shows_labels_only(self):
         other = self.make("birch")
         self.turn("A1")
