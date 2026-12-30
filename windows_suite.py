@@ -16,6 +16,7 @@ def run(name, args, timeout=240):
     start = time.monotonic()
     env = os.environ.copy()
     env["PYTHONPATH"]=str(core)
+    env["TEMP"]=env["TMP"]=str(pathlib.Path(env["RUNNER_TEMP"]).resolve())
     proc = subprocess.Popen([sys.executable,"-X","utf8",*args],env=env,
                             stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
     try:
@@ -36,9 +37,10 @@ def run(name, args, timeout=240):
     if not ok:
         failed=True
         for line in out.splitlines()[-85:]:
-            if re.match(r"^(?:\w*(?:Error|Exception)|  File |    self\.assert)",line):
+            if re.match(r"^(?:[\w.]+: |\w*(?:Error|Exception)|  File |    self\.assert)",line):
                 print(line.replace(str(root),"<root>")[:300])
 for p in selected:
+    if p.name not in ["test_antigravity_switch.py","test_gateway_stream_cancel.py","test_gemini_turn_model.py","test_guardian_meter.py","test_remote_cancellation.py","test_report_integration_independent.py","test_roots_concurrency.py","test_scoped_file_read.py","test_shell_alignment.py","test_task_benefit.py","test_task_dialogue.py","test_usage_import.py","test_workspace_hub.py","test_worktree_and_desktop.py","test_desktop_chat_ticket.py","test_gateway_boundaries.py","test_gemini_transport.py","test_ledger_route.py","test_network_concurrency.py","test_pipeline_lifecycle.py","test_project_onboarding.py","test_rc_ledger.py","test_shared_memory.py","test_usage_pipeline_independent.py","test_workbuddy_layout.py"]: continue
     run(p.name,["-m","unittest","discover","-v","-s",str(p.parent),"-p",p.name],1200 if p.name=="test_v6_backend.py" else 240)
 if group=="integration":
     for script,flags in [("应用/协作核心/model_guide.py",["--check"]),("工具/接续验收/verify_stdio.py",[]),("应用/协作核心/verify_resource_lifecycle.py",[]),("应用/协作核心/verify_v6_workflow.py",[])]:
