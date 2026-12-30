@@ -1,13 +1,17 @@
-name: Isolated offline baseline
+name: Windows isolated public release checks
 on:
   push:
     branches: [codex/wb-audit-macos-1230]
 permissions:
   contents: read
 jobs:
-  offline:
-    runs-on: macos-latest
-    timeout-minutes: 45
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 28
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      QT_QPA_PLATFORM: offscreen
     steps:
       - uses: actions/checkout@v4
         with:
@@ -19,33 +23,30 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Install pinned dependencies
+      - name: Install Windows runtime from the lock
         run: |
-          sw_vers
           python -m venv .runtime/venv
-          .runtime/venv/bin/python -m pip install -c .runtime/requirements.lock mcp httpx starlette sse-starlette uvicorn psutil
-          cd 应用/前端v6
+          .runtime/venv/Scripts/python.exe -m pip install -r .runtime/requirements.lock
+      - name: Run public V6 backend
+        run: .runtime/venv/Scripts/python.exe -m unittest discover -s 应用/协作核心 -p test_v6_backend.py -v
+      - name: Check desktop fixtures
+        if: success() || failure()
+        run: |
+          $env:PYTHONPATH=(Resolve-Path 应用/协作核心).Path
+          .runtime/venv/Scripts/python.exe -m unittest discover -s 应用/桌面程序 -v
+      - name: Check tray fixtures
+        if: success() || failure()
+        run: .runtime/venv/Scripts/python.exe -m unittest discover -s 应用/前端v6/tests -p test_usage_tray_hidden.py -v
+      - name: Verify frontend tests and build from public tree
+        if: success() || failure()
+        working-directory: 应用/前端v6
+        run: |
           npm ci --no-audit --no-fund
-      - name: POSIX fixtures and native temporary paths
-        run: |
-          cd 应用/协作核心
-          ../../.runtime/venv/bin/python -m unittest -v test_folder_intake test_storage_audit test_macos_v6
-      - name: Verify project cache lifecycle in an isolated home
-        if: success() || failure()
-        run: |
-          mkdir "$RUNNER_TEMP/synthetic-home"
-          HOME="$RUNNER_TEMP/synthetic-home" .runtime/venv/bin/python 应用/协作核心/verify_resource_lifecycle.py
-      - name: Verify frontend without the offline sweep's 251 MiB cap
-        if: success() || failure()
-        run: |
-          cd 应用/前端v6
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm run build
-      - name: Run controller feedback with the desktop libraries
-        if: success() || failure()
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: |
-          .runtime/venv/bin/python -m pip install -c .runtime/requirements.lock PySide6_Essentials PySide6_Addons PySide6_WebEngine
-          cd 应用/协作核心
-          ../../.runtime/venv/bin/python -m unittest -v test_feedback_regressions.ExecutionFeedbackTests.test_web_stage_runs_using_real_controller
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git add --force -A -- dist
+          git diff --cached --exit-code --stat HEAD -- dist
 
