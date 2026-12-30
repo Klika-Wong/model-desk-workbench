@@ -1396,7 +1396,8 @@ class RunManager:
                     options = dict(resume_id=turn.native, prepared_context=True)
                 self.store.ledger.begin(cid, dict(task_id=f"{rid}:{sid}", phase="review" if read_only else "implement",
                         attempt=len(attempts) + 1, agent=selection["host"], model=selection["model"],
-                        usage_profile="v6-native-stream", record_origin="instrumented", prompt_digest=digest(forwarded)))
+                        usage_profile="v6-native-stream", record_origin="instrumented", prompt_digest=digest(forwarded),
+                        **({"session_load": "followup" if turn.native else "initial"} if turn else {})))
             if not read_only:
                 # Keep a reservation separate from proof that the executor got the prompt.
                 try:

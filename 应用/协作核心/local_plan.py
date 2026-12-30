@@ -22,6 +22,9 @@ def prepare(session, task, claim, stage):
         return None
     if not isinstance(plan, LocalPlan):
         raise ValueError("trusted plan required")
+    from policy_review import active
+    if not active(session.project_root).get("split", True):
+        return dict(plan="single", reason="disabled")
     choice = choose_plan(plan.steps, plan.single, plan.split, simple=plan.simple)
     if choice["plan"] != "split":
         return choice

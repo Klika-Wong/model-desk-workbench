@@ -133,7 +133,7 @@ class ShellAlignmentTests(unittest.TestCase):
 
         shell.open_native_workbench()
         self.assertEqual(len(created), 1, "reopening must reuse the same native window")
-        native.close()
+        self._await_close(native)
         shell.close()
         self.assertFalse(shell.isVisible())
         self.assertFalse(native.isVisible())
@@ -348,6 +348,9 @@ class ShellAlignmentTests(unittest.TestCase):
         self.assertFalse(win.dock_body.isVisible())
         self.assertEqual(win.height(), win_h)
         self.assertIn("展开终端", win.dock_collapse_bar_btn.text())
+        self._await_close(win)
+
+    def _await_close(self, win):
         # closeEvent defers closure while the workspace scan owns its SQLite writer.
         import time
         win.close()

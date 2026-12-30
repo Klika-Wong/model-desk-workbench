@@ -95,7 +95,8 @@ def estimate(store, run_id, *, connector=False):
     saving = None
     if baseline and tokens is not None and eligible_for_saving:
         saving = round(100 * (baseline - tokens) / baseline, 1)
-    return dict(costs=costs, tokens=tokens, calls=sum(g["calls"] for g in by_model), by_model=by_model, accepted=accepted, stages=stage_count, partial=connector,
+    from benefits.forecast import insight
+    return dict(costs=costs, insight={} if connector else insight(store, run), tokens=tokens, calls=sum(g["calls"] for g in by_model), by_model=by_model, accepted=accepted, stages=stage_count, partial=connector,
                 turn_count=turn_count, pending_turns=pending_turns, samples=samples, minimum=MIN_SAMPLES, baseline=baseline,
                 token_range=[min(totals), max(totals)] if totals else None, saving=saving,
                 completion_delta=decision - median(decisions) if decision is not None and len(decisions) >= MIN_SAMPLES else None)
