@@ -1,0 +1,26 @@
+:root { color-scheme: light dark; --accent: light-dark(#00625d, #80e2ce); --line: light-dark(#d4dfdd, #425656); font: 15px/1.55 system-ui, sans-serif; }
+body { margin: 0; background: light-dark(#f6f8f6, #15212a); color: light-dark(#192934, #ecf4f5); }
+main { max-width: 1050px; margin: auto; padding: clamp(12px, 3vw, 32px); }
+header, .options, .actions { display: flex; align-items: center; flex-wrap: wrap; gap: .7rem; }
+header, .actions { justify-content: space-between; }
+header strong { font-size: 1.4rem; }
+header span, small, #reason, #result { color: var(--accent); }
+.options, .columns section { padding: 1rem; background: light-dark(white, #1b2a35); border: 1px solid var(--line); border-radius: .8rem; }
+.options { align-items: end; }
+h1 { font-size: 1.25rem; }
+h2 { font-size: 1rem; margin: 0; }
+small { font-size: .8rem; font-weight: normal; }
+.columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr)); gap: 1rem; }
+button, input, select { font: inherit; border: 1px solid var(--line); border-radius: .4rem; padding: .35rem .55rem; background: transparent; color: inherit; }
+button, select, input[type=checkbox] { cursor: pointer; }
+input[type=checkbox] { accent-color: var(--accent); width: 1rem; height: 1rem; }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
+select, input:not([type=checkbox]) { box-sizing: border-box; width: 100%; display: block; margin-top: .35rem; }
+.actions { margin: .65rem 0; }
+#start, #confirm { background: var(--accent); color: light-dark(white, #112927); font-weight: 600; }
+#files { height: 15rem; overflow: auto; padding: 0; list-style: none; }
+li { padding: .55rem .2rem; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+ol { padding-left: 1.5rem; }
+li button { margin: .3rem .2rem 0 0; padding: .15rem .45rem; font-size: .9rem; }
+pre { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; padding: 1rem; border-inline-start: 3px solid var(--accent); background: light-dark(#f1f6f5, #122129); }
