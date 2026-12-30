@@ -5,28 +5,28 @@
     "src": "../文档/界面英文.json",
     "isDynamicEntry": true
   },
-  "_Composer-CZawv0qJ.js": {
-    "file": "assets/Composer-CZawv0qJ.js",
+  "_Composer-DAzfe655.js": {
+    "file": "assets/Composer-DAzfe655.js",
     "name": "Composer",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_plus-BtI8R1-E.js",
-      "_shield-check-BISDuIeb.js"
+      "_plus-C367UeVY.js",
+      "_shield-check-CWMjG9p1.js"
     ]
   },
   "_ContextStudio-CBS1dQcm.css": {
     "file": "assets/ContextStudio-CBS1dQcm.css",
     "src": "_ContextStudio-CBS1dQcm.css"
   },
-  "_ContextStudio-ld04p2H9.js": {
-    "file": "assets/ContextStudio-ld04p2H9.js",
+  "_ContextStudio-CfLd9vxv.js": {
+    "file": "assets/ContextStudio-CfLd9vxv.js",
     "name": "ContextStudio",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_ProjectArchive-BnSqfKLT.js",
-      "_plus-BtI8R1-E.js"
+      "_ProjectArchive-CGyhCHFq.js",
+      "_plus-C367UeVY.js"
     ],
     "dynamicImports": [
       "src/components/MemoryCanvas.tsx"
@@ -35,86 +35,86 @@
       "assets/ContextStudio-CBS1dQcm.css"
     ]
   },
-  "_PoolMetering-CBC1OkfI.js": {
-    "file": "assets/PoolMetering-CBC1OkfI.js",
+  "_PoolMetering-Bae_AnvD.js": {
+    "file": "assets/PoolMetering-Bae_AnvD.js",
     "name": "PoolMetering",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_nativeUsage-OIV0yJmU.js",
-      "_plus-BtI8R1-E.js",
-      "_shield-check-BISDuIeb.js",
-      "_chevron-left-BjAJEebj.js"
+      "_nativeUsage-CcNIc-N_.js",
+      "_plus-C367UeVY.js",
+      "_shield-check-CWMjG9p1.js",
+      "_chevron-left-Bzkq0aJ_.js"
     ],
     "dynamicImports": [
       "src/components/CollaborationMap.tsx"
     ]
   },
-  "_ProjectArchive-BnSqfKLT.js": {
-    "file": "assets/ProjectArchive-BnSqfKLT.js",
+  "_ProjectArchive-CGyhCHFq.js": {
+    "file": "assets/ProjectArchive-CGyhCHFq.js",
     "name": "ProjectArchive",
     "imports": [
       "index.html"
     ]
   },
-  "_TaskBenefit-ChNIHE1U.js": {
-    "file": "assets/TaskBenefit-ChNIHE1U.js",
+  "_TaskBenefit-j70r4PtG.js": {
+    "file": "assets/TaskBenefit-j70r4PtG.js",
     "name": "TaskBenefit",
     "imports": [
       "index.html"
     ]
   },
-  "_chevron-left-BjAJEebj.js": {
-    "file": "assets/chevron-left-BjAJEebj.js",
+  "_chevron-left-Bzkq0aJ_.js": {
+    "file": "assets/chevron-left-Bzkq0aJ_.js",
     "name": "chevron-left",
     "imports": [
       "index.html"
     ]
   },
-  "_index-CED4-Ahx.js": {
-    "file": "assets/index-CED4-Ahx.js",
+  "_index-DO11fALd.js": {
+    "file": "assets/index-DO11fALd.js",
     "name": "index",
     "imports": [
       "index.html"
     ]
   },
-  "_nativeUsage-OIV0yJmU.js": {
-    "file": "assets/nativeUsage-OIV0yJmU.js",
+  "_nativeUsage-CcNIc-N_.js": {
+    "file": "assets/nativeUsage-CcNIc-N_.js",
     "name": "nativeUsage",
     "imports": [
       "index.html"
     ]
   },
-  "_panel-right-open-C7C_13D-.js": {
-    "file": "assets/panel-right-open-C7C_13D-.js",
+  "_panel-right-open-CMF__VSX.js": {
+    "file": "assets/panel-right-open-CMF__VSX.js",
     "name": "panel-right-open",
     "imports": [
       "index.html"
     ]
   },
-  "_plus-BtI8R1-E.js": {
-    "file": "assets/plus-BtI8R1-E.js",
+  "_plus-C367UeVY.js": {
+    "file": "assets/plus-C367UeVY.js",
     "name": "plus",
     "imports": [
       "index.html"
     ]
   },
-  "_shield-check-BISDuIeb.js": {
-    "file": "assets/shield-check-BISDuIeb.js",
+  "_shield-check-CWMjG9p1.js": {
+    "file": "assets/shield-check-CWMjG9p1.js",
     "name": "shield-check",
     "imports": [
       "index.html"
     ]
   },
-  "_useTranscriptOutput-TqlqE_BZ.js": {
-    "file": "assets/useTranscriptOutput-TqlqE_BZ.js",
+  "_useTranscriptOutput-pqWBrfdD.js": {
+    "file": "assets/useTranscriptOutput-pqWBrfdD.js",
     "name": "useTranscriptOutput",
     "imports": [
       "index.html"
     ]
   },
   "index.html": {
-    "file": "assets/index-Dezo3Fgf.js",
+    "file": "assets/index-C9JcfrCx.js",
     "name": "index",
     "src": "index.html",
     "isEntry": true,
@@ -127,9 +127,9 @@
       "src/components/ProjectResources.tsx",
       "src/components/AntigravityChat.tsx",
       "src/cabin/RoomDesk.tsx",
-      "_PoolMetering-CBC1OkfI.js",
+      "_PoolMetering-Bae_AnvD.js",
       "src/components/McpCenter.tsx",
-      "_ContextStudio-ld04p2H9.js",
+      "_ContextStudio-CfLd9vxv.js",
       "src/components/MissionControl.tsx",
       "src/components/UsageAtlas.tsx",
       "src/components/NativeUsage.tsx",
@@ -142,33 +142,33 @@
     ]
   },
   "src/cabin/RoomDesk.tsx": {
-    "file": "assets/RoomDesk-BTGT22pT.js",
+    "file": "assets/RoomDesk-CrbCSWup.js",
     "name": "RoomDesk",
     "src": "src/cabin/RoomDesk.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_panel-right-open-C7C_13D-.js"
+      "_panel-right-open-CMF__VSX.js"
     ],
     "dynamicImports": [
-      "_Composer-CZawv0qJ.js"
+      "_Composer-DAzfe655.js"
     ],
     "css": [
       "assets/RoomDesk-Cw5J45d_.css"
     ]
   },
   "src/components/AntigravityChat.tsx": {
-    "file": "assets/AntigravityChat-CZmjGOH_.js",
+    "file": "assets/AntigravityChat-0z82H-0E.js",
     "name": "AntigravityChat",
     "src": "src/components/AntigravityChat.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_useTranscriptOutput-TqlqE_BZ.js"
+      "_useTranscriptOutput-pqWBrfdD.js"
     ]
   },
   "src/components/AntigravityQuota.tsx": {
-    "file": "assets/AntigravityQuota-DA5F12fY.js",
+    "file": "assets/AntigravityQuota-l0sPsZa6.js",
     "name": "AntigravityQuota",
     "src": "src/components/AntigravityQuota.tsx",
     "isDynamicEntry": true,
@@ -177,22 +177,22 @@
     ]
   },
   "src/components/CollaborationMap.tsx": {
-    "file": "assets/CollaborationMap-BTxZsrEj.js",
+    "file": "assets/CollaborationMap-DIj8umBS.js",
     "name": "CollaborationMap",
     "src": "src/components/CollaborationMap.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_index-CED4-Ahx.js",
-      "_PoolMetering-CBC1OkfI.js",
-      "_nativeUsage-OIV0yJmU.js",
-      "_plus-BtI8R1-E.js",
-      "_shield-check-BISDuIeb.js",
-      "_chevron-left-BjAJEebj.js"
+      "_index-DO11fALd.js",
+      "_PoolMetering-Bae_AnvD.js",
+      "_nativeUsage-CcNIc-N_.js",
+      "_plus-C367UeVY.js",
+      "_shield-check-CWMjG9p1.js",
+      "_chevron-left-Bzkq0aJ_.js"
     ]
   },
   "src/components/GatewaySettings.tsx": {
-    "file": "assets/GatewaySettings-BpY-6Y7B.js",
+    "file": "assets/GatewaySettings-lXoxn000.js",
     "name": "GatewaySettings",
     "src": "src/components/GatewaySettings.tsx",
     "isDynamicEntry": true,
@@ -201,7 +201,7 @@
     ]
   },
   "src/components/MachineSettings.tsx": {
-    "file": "assets/MachineSettings-fNOYXS1q.js",
+    "file": "assets/MachineSettings-Ag-yE05t.js",
     "name": "MachineSettings",
     "src": "src/components/MachineSettings.tsx",
     "isDynamicEntry": true,
@@ -213,7 +213,7 @@
     ]
   },
   "src/components/McpCenter.tsx": {
-    "file": "assets/McpCenter-aedVJi8W.js",
+    "file": "assets/McpCenter-BB60j6jW.js",
     "name": "McpCenter",
     "src": "src/components/McpCenter.tsx",
     "isDynamicEntry": true,
@@ -225,61 +225,61 @@
     ]
   },
   "src/components/MemoryCanvas.tsx": {
-    "file": "assets/MemoryCanvas-2fkeB7u2.js",
+    "file": "assets/MemoryCanvas-DB24mjtM.js",
     "name": "MemoryCanvas",
     "src": "src/components/MemoryCanvas.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_index-CED4-Ahx.js",
-      "_ContextStudio-ld04p2H9.js",
-      "_ProjectArchive-BnSqfKLT.js",
-      "_plus-BtI8R1-E.js"
+      "_index-DO11fALd.js",
+      "_ContextStudio-CfLd9vxv.js",
+      "_ProjectArchive-CGyhCHFq.js",
+      "_plus-C367UeVY.js"
     ]
   },
   "src/components/MissionControl.tsx": {
-    "file": "assets/MissionControl-D-yjnOtg.js",
+    "file": "assets/MissionControl-kMFK4lVX.js",
     "name": "MissionControl",
     "src": "src/components/MissionControl.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_Composer-CZawv0qJ.js",
-      "_TaskBenefit-ChNIHE1U.js",
-      "_ProjectArchive-BnSqfKLT.js",
-      "_plus-BtI8R1-E.js",
-      "_panel-right-open-C7C_13D-.js",
-      "_shield-check-BISDuIeb.js"
+      "_Composer-DAzfe655.js",
+      "_TaskBenefit-j70r4PtG.js",
+      "_ProjectArchive-CGyhCHFq.js",
+      "_plus-C367UeVY.js",
+      "_panel-right-open-CMF__VSX.js",
+      "_shield-check-CWMjG9p1.js"
     ],
     "css": [
       "assets/MissionControl-vLSLDO-z.css"
     ]
   },
   "src/components/NativeTaskChat.tsx": {
-    "file": "assets/NativeTaskChat-P-Jsk4CA.js",
+    "file": "assets/NativeTaskChat-BAFwpNul.js",
     "name": "NativeTaskChat",
     "src": "src/components/NativeTaskChat.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_useTranscriptOutput-TqlqE_BZ.js"
+      "_useTranscriptOutput-pqWBrfdD.js"
     ],
     "css": [
       "assets/NativeTaskChat-B0wrhrC_.css"
     ]
   },
   "src/components/NativeUsage.tsx": {
-    "file": "assets/NativeUsage-BOfKwMeY.js",
+    "file": "assets/NativeUsage-CdIGwZMk.js",
     "name": "NativeUsage",
     "src": "src/components/NativeUsage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_nativeUsage-OIV0yJmU.js"
+      "_nativeUsage-CcNIc-N_.js"
     ]
   },
   "src/components/PersonalKnowledge.tsx": {
-    "file": "assets/PersonalKnowledge-bgvfivCW.js",
+    "file": "assets/PersonalKnowledge-CZfGPqCg.js",
     "name": "PersonalKnowledge",
     "src": "src/components/PersonalKnowledge.tsx",
     "isDynamicEntry": true,
@@ -291,7 +291,7 @@
     ]
   },
   "src/components/ProjectResources.tsx": {
-    "file": "assets/ProjectResources-8d4ZyIx6.js",
+    "file": "assets/ProjectResources-BGb7OzcY.js",
     "name": "ProjectResources",
     "src": "src/components/ProjectResources.tsx",
     "isDynamicEntry": true,
@@ -300,20 +300,20 @@
     ]
   },
   "src/components/UsageAtlas.tsx": {
-    "file": "assets/UsageAtlas-DSXhiEtn.js",
+    "file": "assets/UsageAtlas-Cdko9EUh.js",
     "name": "UsageAtlas",
     "src": "src/components/UsageAtlas.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_chevron-left-BjAJEebj.js"
+      "_chevron-left-Bzkq0aJ_.js"
     ],
     "dynamicImports": [
-      "_PoolMetering-CBC1OkfI.js"
+      "_PoolMetering-Bae_AnvD.js"
     ]
   },
   "src/components/WorkspaceCatalog.tsx": {
-    "file": "assets/WorkspaceCatalog-CloFcjV7.js",
+    "file": "assets/WorkspaceCatalog-BmH6K3tU.js",
     "name": "WorkspaceCatalog",
     "src": "src/components/WorkspaceCatalog.tsx",
     "isDynamicEntry": true,
@@ -325,13 +325,13 @@
     ]
   },
   "src/components/WorkspaceTaskResults.tsx": {
-    "file": "assets/WorkspaceTaskResults-BkjLERwX.js",
+    "file": "assets/WorkspaceTaskResults-fNbl6qMA.js",
     "name": "WorkspaceTaskResults",
     "src": "src/components/WorkspaceTaskResults.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_TaskBenefit-ChNIHE1U.js"
+      "_TaskBenefit-j70r4PtG.js"
     ]
   }
 }

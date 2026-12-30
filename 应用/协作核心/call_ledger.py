@@ -245,6 +245,11 @@ class CallLedger:
                     saved["price_version"] = self.catalog.snapshot(
                         metadata["agent"], metadata["model"], metadata["billing_plan"], stamp
                     ) if self.catalog else None
+                elif metadata.get("record_origin") in ("single_run", "instrumented"):
+                    from benefits.costs import pinned
+                    price = pinned(self.exchange.project, metadata["agent"], metadata["model"], stamp)
+                    if price:
+                        saved["price_version"] = price
                 db.execute("INSERT INTO call_records(id,metadata,recorded_at) VALUES (?,?,?)",
                            (call_id, encoded(saved), stamp))
         return self.get(call_id)
@@ -314,7 +319,7 @@ class CallLedger:
             if not isinstance(route, dict):
                 raise ValueError("route must be a dict")
             _assert_no_credentials(route)
-            for key in ("logical_call_id", "requested_config", "applied_config", "failover_attempts"):
+            for key in ("logical_call_id", "requested_config", "applied_config", "failover_attempts", "plan_receipt"):
                 if key in route and route[key] is not None:
                     result_dict[key] = route[key]
         payload = encoded(result_dict)

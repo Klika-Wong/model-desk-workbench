@@ -185,7 +185,7 @@ class SingleRunSession:
                  call_id: str | None = None, attempt: int = 1,
                  account_ref: str | None = None, timeout: int = 180,
                  phase: str = "implement", runner=None,
-                 allow_failover: bool = False, max_attempts: int = 3):
+                 allow_failover: bool = False, max_attempts: int = 3, local_plan=None):
         self.project_root = Path(project_root).resolve(strict=True)
         self.host = str(host or "").strip().casefold()
         self.model = str(model or "").strip()
@@ -207,6 +207,7 @@ class SingleRunSession:
         self.account_ref = account_ref
         self.timeout = timeout
         self.phase = phase
+        self.local_plan = local_plan
         self.runner = runner or default_runner
         self.allow_failover = bool(allow_failover)
         if type(max_attempts) is not int or max_attempts < 1:
@@ -282,11 +283,11 @@ class SingleRunSession:
 
     def _finish_ledger(self, ledger: CallLedger, call_id: str, outcome: str,
                        duration_ms: int, observations: list[dict],
-                       route: dict | None = None) -> dict | None:
+                       route: dict | None = None, charges=None) -> dict | None:
         record = ledger.get(call_id)
         if record.get("result") is not None:
             return record["result"]
-        ledger.finish(call_id, outcome, duration_ms, observations, route=route)
+        ledger.finish(call_id, outcome, duration_ms, observations, route=route, charges=charges)
         return ledger.get(call_id)["result"]
 
     def _task_for(self, exchange: Exchange) -> dict:
@@ -462,12 +463,20 @@ class SingleRunSession:
         }
         runner_result: dict = {}
         failure: BaseException | None = None
+        from benefits.costs import charges
         routing: dict | None = None
+        plan = None
+        local_uncertain = False
         try:
             from dispatch_control import Control
             from model_pool import ModelPoolStore
             control = Control(self.project_root, task["id"], "single",
                               ModelPoolStore(self.project_root), pinned=not self.allow_failover)
+            if self.local_plan is not None:
+                from local_plan import prepare
+                local_uncertain = True
+                plan = prepare(self, task, claim, stage)
+                local_uncertain = bool(plan and plan["plan"] == "split")
             if self.allow_failover:
                 routing = self._route(stage, ledger, call_id, task, control)
                 runner_result = routing.get("runner_result") or {}
@@ -497,7 +506,7 @@ class SingleRunSession:
             outcome = "completed"
 
         output = str(runner_result.get("output") or "")
-        needs_manual_recovery = bool((routing and routing.get("needs_manual_recovery"))
+        needs_manual_recovery = bool((local_uncertain and (failure is not None or not runner_result.get('ok'))) or (routing and routing.get("needs_manual_recovery"))
                                      or runner_result.get("dispatch_blocked")
                                      or (runner_result and not runner_result.get("ok")
                                          and pool_router.classify_failure(runner_result)[0] == pool_router.TIMEOUT_OR_UNKNOWN))
@@ -538,7 +547,9 @@ class SingleRunSession:
             outcome,
             duration_ms,
             observations,
+            charges=charges(runner_result) if len(measurements) <= 1 else None,
             route={
+                "plan_receipt": plan,
                 "logical_call_id": self.logical_call_id,
                 "requested_config": requested,
                 "applied_config": applied,
@@ -576,6 +587,7 @@ class SingleRunSession:
             task_id=task["id"],
             call_id=call_id,
             outcome=outcome,
+            plan_receipt=plan,
             route_outcome=route_outcome,
             task_state=task_state,
             submitted=task_state == "review",
@@ -606,13 +618,25 @@ class SingleRunSession:
             attempt_stage = dict(stage, executor=selection["host"], model=selection["model"],
                                  effort=selection["effort"])
             candidate_id = uuid.uuid4().hex if measured else call_id
+            from benefits.costs import pinned, charges
+            from pricing_catalog import accounting
+            version = pinned(self.project_root, selection["host"], selection["model"])
             result = None
             try:
                 result = self._call_runner(attempt_stage, ledger, candidate_id, task)
                 return result
             finally:
-                measured[candidate_key(selection)] = dict(
-                    call_id=candidate_id, observations=_observations(candidate_id, selection["host"], result))
+                obs = _observations(candidate_id, selection["host"], result)
+                part = dict(call_id=candidate_id, observations=obs)
+                if version or charges(result):
+                    if version:
+                        from pricing_catalog import METERS
+                        part["price_version"] = dict(
+                            terms={k: v for k, v in version.items() if k not in METERS},
+                            rates=[dict(metric=m, rate=version[m]) for m in METERS])
+                    part["accounting"] = accounting(dict(price_version=version, usage_profile="single"),
+                                                    dict(observations=obs, charges=charges(result) or {}))
+                measured[candidate_key(selection)] = part
 
         route = pool_router.route_with_failover(
             self.project_root,
