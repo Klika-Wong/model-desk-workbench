@@ -1,3 +1,4 @@
+import PolicyInsight, { type Insight } from './PolicyInsight';
 import TaskCostsPanel, { type TaskCosts } from './TaskCostsPanel';
 import { uiError, uiText, uiLocale } from '../i18n';
 import { useEffect, useState } from 'react';
@@ -6,6 +7,7 @@ import ShadowComparison from './ShadowComparison';
 
 type Estimate = {
   costs?: TaskCosts;
+  insight?: Insight;
   tokens: number | null; turn_count: number; pending_turns: number; calls: number; accepted: number; stages: number;
   by_model: {host: string; model: string; calls: number; tokens: number | null}[];
   samples: {session: string; similarity: number; tokens: number | null; decision: number | null}[];
@@ -35,6 +37,7 @@ export default function TaskBenefit({ project, runId, updated, connector = false
     {error && <p role="alert">{uiError(error)}</p>}
     {!data && !error && <p>{uiText("正在读取项目台账…")}</p>}
     {data && <>
+      {data.insight && <PolicyInsight data={data.insight}/>}
       {data.costs && <TaskCostsPanel costs={data.costs}/>}
       {connector && <p>{uiText("仅统计已关联的调用。整单用量覆盖未知，暂不计算整单节省率。")}</p>}
       {connector && data.turn_count > 0 && <p>{uiText("反重力已登记 ")}{data.turn_count}{uiText(" 条任务消息，")}{data.pending_turns}{uiText(" 条尚未匹配到宿主记录。")}</p>}
