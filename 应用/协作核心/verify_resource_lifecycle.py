@@ -14,6 +14,13 @@ from v6_server import WorkbenchService
 from workbench_resources import ResourceMonitor
 
 
+def memory_summary(samples):
+    # macOS reports RSS but does not supply private memory. A missing sample
+    # also makes the peak for the full run unknown.
+    return dict(initial_mb=samples[0], peak_mb=None if None in samples else max(samples),
+                final_mb=samples[-1])
+
+
 def verify(count, cycles, seconds, pause, baseline=False):
     with tempfile.TemporaryDirectory(prefix="v6-life-") as tmp, \
             patch("workspace_hub.import_desktop_projects", new=lambda *_: None), \
@@ -70,7 +77,7 @@ def verify(count, cycles, seconds, pause, baseline=False):
                 assert svc.context()["store"].get_value("life_marker") == i
             print(json.dumps(dict(done=True, switches=n, elapsed=round(time.monotonic()-started, 2),
                                   cached=len(svc.projects), samples=len(sample),
-                                  initial_mb=sample[0], peak_mb=max(sample), final_mb=sample[-1])), flush=True)
+                                  **memory_summary(sample))), flush=True)
         finally:
             svc.shutdown()
 

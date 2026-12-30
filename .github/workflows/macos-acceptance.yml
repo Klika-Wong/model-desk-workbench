@@ -24,6 +24,11 @@ jobs:
           .runtime/venv/bin/python -m pip install -c .runtime/requirements.lock mcp httpx starlette sse-starlette uvicorn psutil
       - name: Check the launcher, local server, project paths and MCP
         run: ./start-workbench.command --check
+      - name: Check project cache lifecycle with unavailable private memory
+        run: |
+          .runtime/venv/bin/python -m unittest discover -s 应用/协作核心 -p test_resource_lifecycle_summary.py -v
+          mkdir "$RUNNER_TEMP/lifecycle-home"
+          HOME="$RUNNER_TEMP/lifecycle-home" .runtime/venv/bin/python 应用/协作核心/verify_resource_lifecycle.py
       - name: Verify offline handoff and POSIX directory handling
         if: success() || failure()
         run: |
